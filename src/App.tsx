@@ -303,8 +303,8 @@ export default function App() {
               className="hidden md:flex items-center gap-1.5 whitespace-nowrap"
               title={
                 bridge.connected
-                  ? `Chrome Extension v${bridge.version || '1.3.5'} เชื่อมต่อแล้ว`
-                  : 'ยังไม่ตรวจพบ Extension Bridge (ดาวน์โหลด v1.3.5 และ Reload ใน chrome://extensions)'
+                  ? `Chrome Extension v${bridge.version || '1.3.6'} เชื่อมต่อแล้ว`
+                  : 'ยังไม่ตรวจพบ Extension Bridge (ดาวน์โหลด v1.3.6 และ Reload ใน chrome://extensions)'
               }
             >
               <span

@@ -340,7 +340,8 @@ export interface ExtensionConfigResponse {
 }
 
 export function fetchExtensionConfig(): Promise<ExtensionConfigResponse> {
-  return apiRequest<ExtensionConfigResponse>('/api/extension/config');
+  const origin = encodeURIComponent(window.location.origin);
+  return apiRequest<ExtensionConfigResponse>(`/api/extension/config?origin=${origin}`);
 }
 
 export function updateExtensionSettings(payload: Partial<PipelineSettings>): Promise<{ settings: PipelineSettings }> {
@@ -359,7 +360,8 @@ export async function downloadExtensionZip(): Promise<void> {
   if (inMemoryToken) {
     headers.set('Authorization', `Bearer ${inMemoryToken}`);
   }
-  const res = await fetch('/api/extension/download', { headers });
+  const origin = encodeURIComponent(window.location.origin);
+  const res = await fetch(`/api/extension/download?origin=${origin}`, { headers });
   if (!res.ok) {
     throw new Error('ไม่สามารถดาวน์โหลดไฟล์ Chrome Extension ได้');
   }

@@ -114,6 +114,7 @@ function clearLoginFailures(key: string): void {
 // Restricted CORS only for Chrome Extension ingestion routes authenticated via X-Extension-Token
 function extensionCors(req: express.Request, res: express.Response, next: express.NextFunction) {
   const origin = req.headers.origin;
+  res.setHeader('Vary', 'Origin');
   if (origin && origin.startsWith('chrome-extension://')) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
@@ -191,13 +192,64 @@ function parseGroupInput(
   };
 }
 
-function getServerOrigin(req: express.Request): string {
-  if (process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL') {
-    return process.env.APP_URL.replace(/\/+$/, '');
+function parseValidOrigin(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed.origin.replace(/\/+$/, '');
+  } catch {
+    return null;
   }
-  const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
-  const host = (req.headers['x-forwarded-host'] as string) || req.headers.host || `localhost:${PORT}`;
-  return `${proto}://${host}`;
+}
+
+function firstForwardedValue(headerVal: string | string[] | undefined): string {
+  const raw = Array.isArray(headerVal) ? headerVal[0] : headerVal;
+  if (!raw) return '';
+  return raw.split(',')[0].trim();
+}
+
+function getServerOrigin(req: express.Request): string {
+  const queryOrigin = parseValidOrigin(req.query.origin);
+  if (queryOrigin && !queryOrigin.startsWith('https://aistudio.google.com')) {
+    return queryOrigin;
+  }
+
+  const headerOrigin = parseValidOrigin(req.headers.origin);
+  if (
+    headerOrigin &&
+    !headerOrigin.startsWith('chrome-extension://') &&
+    !headerOrigin.startsWith('https://aistudio.google.com')
+  ) {
+    return headerOrigin;
+  }
+
+  const forwardedProto = firstForwardedValue(req.headers['x-forwarded-proto']) || req.protocol || 'https';
+  const forwardedHost = firstForwardedValue(req.headers['x-forwarded-host']);
+  if (
+    forwardedHost &&
+    !forwardedHost.startsWith('localhost') &&
+    !forwardedHost.startsWith('127.0.0.1')
+  ) {
+    const candidate = parseValidOrigin(`${forwardedProto}://${forwardedHost}`);
+    if (candidate) return candidate;
+  }
+
+  const host = req.headers.host;
+  if (host && !host.startsWith('localhost') && !host.startsWith('127.0.0.1')) {
+    const candidate = parseValidOrigin(`${forwardedProto}://${host}`);
+    if (candidate) return candidate;
+  }
+
+  if (process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL') {
+    const envOrigin = parseValidOrigin(process.env.APP_URL);
+    if (envOrigin) return envOrigin;
+  }
+
+  return `${forwardedProto}://${host || `localhost:${PORT}`}`;
 }
 
 function retagAllPosts() {

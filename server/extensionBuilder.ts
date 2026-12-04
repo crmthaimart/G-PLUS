@@ -10,23 +10,41 @@ export interface ExtensionFileEntry {
 export function getExtensionFiles(serverOrigin: string, extensionToken: string): ExtensionFileEntry[] {
   const cleanOrigin = serverOrigin.replace(/\/+$/, '');
 
+  const hostPermissions = Array.from(
+    new Set([
+      'https://www.facebook.com/*',
+      'https://web.facebook.com/*',
+      'https://m.facebook.com/*',
+      'https://aistudio.google.com/*',
+      'https://*.run.app/*',
+      'https://*.vercel.app/*',
+      'https://*.usercontent.goog/*',
+      'http://localhost/*',
+      'http://127.0.0.1/*',
+      `${cleanOrigin}/*`,
+    ])
+  );
+
+  const bridgeMatches = Array.from(
+    new Set([
+      'https://*.run.app/*',
+      'https://*.vercel.app/*',
+      'https://*.usercontent.goog/*',
+      'http://localhost/*',
+      'http://127.0.0.1/*',
+      `${cleanOrigin}/*`,
+    ])
+  );
+
   const manifestJson = JSON.stringify(
     {
       manifest_version: 3,
       name: 'G-PLUS Facebook Group Collector',
-      version: '1.3.5',
+      version: '1.3.6',
       description:
         'ดึงโพสต์ คอมเมนต์ รูปภาพ และสติกเกอร์จากกลุ่ม/เพจ Facebook ทั้งกลุ่มปิดและสาธารณะส่งเข้า G-PLUS อัตโนมัติ',
       permissions: ['storage', 'alarms', 'tabs', 'scripting', 'windows'],
-      host_permissions: [
-        'https://www.facebook.com/*',
-        'https://web.facebook.com/*',
-        'https://m.facebook.com/*',
-        'https://aistudio.google.com/*',
-        'https://*.run.app/*',
-        'https://*.vercel.app/*',
-        `${cleanOrigin}/*`,
-      ],
+      host_permissions: hostPermissions,
       background: {
         service_worker: 'background.js',
       },
@@ -45,12 +63,7 @@ export function getExtensionFiles(serverOrigin: string, extensionToken: string):
           run_at: 'document_idle',
         },
         {
-          matches: [
-            'https://*.run.app/*',
-            'https://*.vercel.app/*',
-            'http://localhost:3000/*',
-            `${cleanOrigin}/*`,
-          ],
+          matches: bridgeMatches,
           js: ['bridge.js'],
           run_at: 'document_idle',
           all_frames: true,
@@ -141,23 +154,153 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   }
 });
 
+function isValidServerOrigin(url) {
+  if (!url || typeof url !== 'string') return false;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch (_e) {
+    return false;
+  }
+}
+
+function sendMessageToTab(tabId, message, frameId) {
+  return new Promise((resolve) => {
+    try {
+      const cb = (resp) => {
+        if (chrome.runtime.lastError) {
+          resolve(null);
+          return;
+        }
+        resolve(resp || null);
+      };
+      if (typeof frameId === 'number') {
+        chrome.tabs.sendMessage(tabId, message, { frameId }, cb);
+      } else {
+        chrome.tabs.sendMessage(tabId, message, cb);
+      }
+    } catch (_e) {
+      resolve(null);
+    }
+  });
+}
+
 async function fetchViaOpenTabFrame(cfg, apiPath, options) {
   const method = (options && options.method) || 'GET';
   const bodyStr = options && options.body ? String(options.body) : '';
+  const storedMeta = await chrome.storage.local.get(['bridgeTabId', 'bridgeFrameId']);
   const allTabs = await chrome.tabs.query({});
-  const candidateTabs = allTabs.filter(
-    (t) =>
-      t.id &&
-      t.url &&
-      (t.url.startsWith(cfg.serverUrl) || t.url.startsWith('https://aistudio.google.com/'))
-  );
+
+  const isFbOrInternal = (url) =>
+    !url ||
+    url.startsWith('chrome://') ||
+    url.startsWith('chrome-extension://') ||
+    url.startsWith('edge://') ||
+    url.startsWith('about:') ||
+    url.includes('facebook.com/');
+
+  const scoreTab = (t) => {
+    if (!t || !t.id || isFbOrInternal(t.url)) return -1;
+    let score = 0;
+    if (storedMeta.bridgeTabId && t.id === storedMeta.bridgeTabId) score += 100;
+    if (t.url.startsWith(cfg.serverUrl)) score += 80;
+    if (
+      t.url.includes('.run.app/') ||
+      t.url.includes('.vercel.app/') ||
+      t.url.includes('.usercontent.goog/') ||
+      t.url.startsWith('http://localhost') ||
+      t.url.startsWith('http://127.0.0.1')
+    ) {
+      score += 60;
+    }
+    if (t.url.startsWith('https://aistudio.google.com/')) score += 50;
+    if (t.active) score += 10;
+    return score;
+  };
+
+  const candidateTabs = allTabs
+    .map((t) => ({ tab: t, score: scoreTab(t) }))
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .map((item) => item.tab);
+
+  const sawCandidateTab = candidateTabs.length > 0;
+  let sawAuthRedirect = false;
+
+  const handleProxyResult = async (val, tabId) => {
+    if (!val || typeof val !== 'object') return { handled: false };
+    if (val.ct && val.ct.includes('application/json')) {
+      let parsed;
+      try {
+        parsed = JSON.parse(val.text);
+      } catch (_e) {
+        return { handled: false };
+      }
+      if (val.origin && isValidServerOrigin(val.origin) && val.origin !== cfg.serverUrl) {
+        cfg.serverUrl = val.origin;
+        await chrome.storage.local.set({ serverUrl: val.origin, bridgeTabId: tabId }).catch(() => {});
+      } else if (tabId) {
+        await chrome.storage.local.set({ bridgeTabId: tabId }).catch(() => {});
+      }
+      if (val.ok) {
+        return { handled: true, data: parsed };
+      }
+      const err = new Error(
+        val.status === 401
+          ? 'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณาดาวน์โหลด Chrome Extension v1.3.6 ใหม่หรือนำ Token จากหน้า Chrome Extension มาบันทึก'
+          : parsed.error || 'HTTP ' + val.status
+      );
+      err.isHttpClientError = val.status >= 400 && val.status < 500;
+      throw err;
+    }
+    if (val.isGplusFrame) {
+      sawAuthRedirect = true;
+    }
+    return { handled: false };
+  };
 
   for (const tab of candidateTabs) {
+    // Strategy 1: Direct message to already-injected bridge.js inside G-PLUS iframe/tab
+    const bridgePayload = {
+      type: 'PROXY_API_FETCH',
+      targetOrigin: cfg.serverUrl,
+      apiPath,
+      method,
+      extensionToken: cfg.extensionToken,
+      body: bodyStr
+    };
+    const preferredFrameId =
+      storedMeta.bridgeTabId === tab.id && typeof storedMeta.bridgeFrameId === 'number'
+        ? storedMeta.bridgeFrameId
+        : undefined;
+    let bridgeResp = await sendMessageToTab(tab.id, bridgePayload, preferredFrameId);
+    if (!bridgeResp && preferredFrameId !== undefined) {
+      bridgeResp = await sendMessageToTab(tab.id, bridgePayload);
+    }
+    if (bridgeResp) {
+      const outcome = await handleProxyResult(bridgeResp, tab.id);
+      if (outcome.handled) return outcome.data;
+    }
+
+    // Strategy 2: Inject & execute across permitted frames (works even if tab was not refreshed after reload)
     try {
       const results = await chrome.scripting.executeScript({
         target: { tabId: tab.id, allFrames: true },
         func: async (targetOrigin, reqPath, reqMethod, token, payloadStr) => {
-          if (window.location.origin !== targetOrigin) return null;
+          const origin = window.location.origin;
+          const title = document.title || '';
+          const hasRoot = Boolean(document.getElementById('root'));
+          const isExactOrigin = origin === targetOrigin;
+          const isGplusApp =
+            title.includes('G-PLUS') &&
+            hasRoot &&
+            (origin.endsWith('.run.app') ||
+              origin.endsWith('.vercel.app') ||
+              origin.endsWith('.usercontent.goog') ||
+              origin.startsWith('http://localhost') ||
+              origin.startsWith('http://127.0.0.1'));
+          if (!isExactOrigin && !isGplusApp) return null;
+
           const headers = { 'X-Extension-Token': token };
           if (payloadStr) headers['Content-Type'] = 'application/json';
           const res = await fetch(reqPath, {
@@ -168,7 +311,14 @@ async function fetchViaOpenTabFrame(cfg, apiPath, options) {
           });
           const ct = res.headers.get('content-type') || '';
           const text = await res.text();
-          return { ok: res.ok, status: res.status, ct, text };
+          return {
+            ok: res.ok,
+            status: res.status,
+            ct,
+            text,
+            origin,
+            isGplusFrame: title.includes('G-PLUS') || hasRoot
+          };
         },
         args: [cfg.serverUrl, apiPath, method, cfg.extensionToken, bodyStr]
       });
@@ -176,17 +326,24 @@ async function fetchViaOpenTabFrame(cfg, apiPath, options) {
       for (const frameRes of results || []) {
         const val = frameRes && frameRes.result;
         if (!val) continue;
-        if (val.ct.includes('application/json')) {
-          const parsed = JSON.parse(val.text);
-          if (val.ok) return parsed;
-          throw new Error(parsed.error || 'HTTP ' + val.status);
-        }
+        const outcome = await handleProxyResult(val, tab.id);
+        if (outcome.handled) return outcome.data;
       }
     } catch (e) {
-      // Try next candidate tab
+      if (e && e.isHttpClientError) throw e;
     }
   }
 
+  if (!sawCandidateTab) {
+    throw new Error(
+      'ไม่พบแท็บเว็บ G-PLUS ที่เปิดอยู่ (กรุณาเปิดหน้าเว็บ G-PLUS ค้างไว้ 1 แท็บใน Chrome นี้)'
+    );
+  }
+  if (sawAuthRedirect) {
+    throw new Error(
+      'เซสชันแท็บเว็บ G-PLUS หมดอายุหรือยังไม่ผ่านหน้ายืนยันตัวตน กรุณารีเฟรชแท็บเว็บ G-PLUS 1 ครั้ง'
+    );
+  }
   throw new Error(
     'ไม่สามารถเชื่อมต่อ G-PLUS Server (กรุณาเปิดแท็บเว็บ G-PLUS ค้างไว้ 1 แท็บใน Chrome นี้แล้วรีเฟรช 1 ครั้ง)'
   );
@@ -209,16 +366,23 @@ async function apiFetch(cfg, apiPath, options = {}) {
     if (ct.includes('application/json')) {
       const data = await res.json();
       if (res.ok) return data;
+      if (res.status === 401 && data && data.error && data.error.includes('Extension Token')) {
+        const tokenErr = new Error(
+          'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณาดาวน์โหลด Chrome Extension v1.3.6 ใหม่หรือนำ Token จากหน้า Chrome Extension มาบันทึก'
+        );
+        tokenErr.isHttpClientError = true;
+        throw tokenErr;
+      }
       const err = new Error(data.error || 'HTTP ' + res.status);
       err.isHttpClientError = res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 403;
       throw err;
     }
-    // Redirected to proxy auth HTML (e.g. AI Studio Partitioned cookie check) -> fallback to open tab frame
-    return await fetchViaOpenTabFrame(cfg, apiPath, options);
   } catch (err) {
     if (err && err.isHttpClientError) throw err;
-    return await fetchViaOpenTabFrame(cfg, apiPath, options);
   }
+
+  // Redirected to proxy auth HTML or network/CORS fallback -> execute inside open G-PLUS tab/iframe
+  return await fetchViaOpenTabFrame(cfg, apiPath, options);
 }
 
 async function fetchWithRetry(cfg, apiPath, options, maxRetries = 3) {
@@ -877,7 +1041,26 @@ async function runScheduledSync(forceAll = false, targetGroupId = null) {
   }
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.type === 'BRIDGE_SYNC_ORIGIN' && isValidServerOrigin(msg.serverUrl)) {
+    const liveOrigin = new URL(msg.serverUrl).origin.replace(/\\/+$/, '');
+    const tabId = sender && sender.tab && sender.tab.id ? sender.tab.id : null;
+    const frameId = sender && typeof sender.frameId === 'number' ? sender.frameId : null;
+    chrome.storage.local
+      .get(['serverUrl'])
+      .then((stored) => {
+        const updates = { lastBridgeAt: Date.now() };
+        if (tabId) updates.bridgeTabId = tabId;
+        if (frameId !== null) updates.bridgeFrameId = frameId;
+        if (liveOrigin && stored.serverUrl !== liveOrigin) {
+          updates.serverUrl = liveOrigin;
+        }
+        return chrome.storage.local.set(updates);
+      })
+      .then(() => sendResponse({ ok: true, serverUrl: liveOrigin }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
   if (msg.type === 'UPDATE_CONFIG') {
     chrome.storage.local.set(msg.config).then(() => {
       setupAlarm(Boolean(msg.config.autoEnabled));
@@ -2317,67 +2500,112 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       description: 'Web-to-Extension command bridge enabling 1-click sync from G-PLUS Web UI',
       content: `// G-PLUS Web App <-> Extension Command Bridge
 (function () {
-  function postBridgeState() {
-    chrome.storage.local
-      .get([
-        'syncState',
-        'syncProgress',
-        'lastSyncAt',
-        'lastSyncSummary',
-        'lastError',
-        'autoEnabled',
-        'frequencyMinutes'
-      ])
-      .then((state) => {
-        window.postMessage(
-          {
-            source: 'GPLUS_EXTENSION_BRIDGE',
-            type: 'BRIDGE_STATE',
-            payload: {
-              connected: true,
-              version: '1.3.5',
-              syncState: state.syncState || 'idle',
-              syncProgress: state.syncProgress || '',
-              lastSyncAt: state.lastSyncAt || null,
-              lastSyncSummary: state.lastSyncSummary || null,
-              lastError: state.lastError || null,
-              autoEnabled: state.autoEnabled !== false,
-              frequencyMinutes: Number(state.frequencyMinutes) || 15
-            }
-          },
-          window.location.origin
-        );
-      })
-      .catch(() => {});
+  function isGplusFrame() {
+    return (
+      (document.title || '').includes('G-PLUS') ||
+      Boolean(document.getElementById('root'))
+    );
   }
+
+  function syncOriginWithBackground() {
+    if (!isGplusFrame()) return;
+    try {
+      const p = chrome.runtime.sendMessage({
+        type: 'BRIDGE_SYNC_ORIGIN',
+        serverUrl: window.location.origin
+      });
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch (_e) {}
+  }
+
+  function postBridgeState() {
+    try {
+      chrome.storage.local
+        .get([
+          'syncState',
+          'syncProgress',
+          'lastSyncAt',
+          'lastSyncSummary',
+          'lastError',
+          'autoEnabled',
+          'frequencyMinutes'
+        ])
+        .then((state) => {
+          window.postMessage(
+            {
+              source: 'GPLUS_EXTENSION_BRIDGE',
+              type: 'BRIDGE_STATE',
+              payload: {
+                connected: true,
+                version: '1.3.6',
+                syncState: state.syncState || 'idle',
+                syncProgress: state.syncProgress || '',
+                lastSyncAt: state.lastSyncAt || null,
+                lastSyncSummary: state.lastSyncSummary || null,
+                lastError: state.lastError || null,
+                autoEnabled: state.autoEnabled !== false,
+                frequencyMinutes: Number(state.frequencyMinutes) || 15
+              }
+            },
+            window.location.origin
+          );
+        })
+        .catch(() => {});
+    } catch (_e) {}
+  }
+
+  try {
+    chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+      if (!msg || msg.type !== 'PROXY_API_FETCH') return false;
+      if (!isGplusFrame() && window.location.origin !== msg.targetOrigin) {
+        return false;
+      }
+      const headers = { 'X-Extension-Token': msg.extensionToken || '' };
+      if (msg.body) headers['Content-Type'] = 'application/json';
+      fetch(msg.apiPath, {
+        method: msg.method || 'GET',
+        credentials: 'include',
+        headers,
+        body: msg.body || undefined
+      })
+        .then(async (res) => {
+          const ct = res.headers.get('content-type') || '';
+          const text = await res.text();
+          sendResponse({
+            ok: res.ok,
+            status: res.status,
+            ct,
+            text,
+            origin: window.location.origin,
+            isGplusFrame: isGplusFrame()
+          });
+        })
+        .catch((err) => {
+          sendResponse({
+            ok: false,
+            status: 0,
+            ct: '',
+            text: '',
+            error: err && err.message ? err.message : 'fetch failed',
+            origin: window.location.origin,
+            isGplusFrame: isGplusFrame()
+          });
+        });
+      return true;
+    });
+  } catch (_e) {}
 
   window.addEventListener('message', (event) => {
     if (event.source !== window || !event.data || event.data.source !== 'GPLUS_WEB_APP') return;
     const msg = event.data;
     if (msg.type === 'PING_EXTENSION') {
+      syncOriginWithBackground();
       postBridgeState();
       return;
     }
     if (msg.type === 'CMD_SYNC_ALL') {
-      chrome.runtime.sendMessage({ type: 'START_SYNC_NOW' }, (resp) => {
-        window.postMessage(
-          {
-            source: 'GPLUS_EXTENSION_BRIDGE',
-            type: 'CMD_ACK',
-            requestId: msg.requestId || null,
-            ok: Boolean(resp && resp.started),
-            error: chrome.runtime.lastError ? chrome.runtime.lastError.message : null
-          },
-          window.location.origin
-        );
-        postBridgeState();
-      });
-      return;
-    }
-    if (msg.type === 'CMD_SYNC_GROUP' && msg.groupId) {
-      chrome.runtime.sendMessage(
-        { type: 'START_SYNC_GROUP', groupId: String(msg.groupId) },
-        (resp) => {
+      try {
+        chrome.runtime.sendMessage({ type: 'START_SYNC_NOW' }, (resp) => {
           window.postMessage(
             {
               source: 'GPLUS_EXTENSION_BRIDGE',
@@ -2389,17 +2617,41 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             window.location.origin
           );
           postBridgeState();
-        }
-      );
+        });
+      } catch (_e) {}
+      return;
+    }
+    if (msg.type === 'CMD_SYNC_GROUP' && msg.groupId) {
+      try {
+        chrome.runtime.sendMessage(
+          { type: 'START_SYNC_GROUP', groupId: String(msg.groupId) },
+          (resp) => {
+            window.postMessage(
+              {
+                source: 'GPLUS_EXTENSION_BRIDGE',
+                type: 'CMD_ACK',
+                requestId: msg.requestId || null,
+                ok: Boolean(resp && resp.started),
+                error: chrome.runtime.lastError ? chrome.runtime.lastError.message : null
+              },
+              window.location.origin
+            );
+            postBridgeState();
+          }
+        );
+      } catch (_e) {}
     }
   });
 
-  chrome.storage.onChanged.addListener((_changes, area) => {
-    if (area === 'local') {
-      postBridgeState();
-    }
-  });
+  try {
+    chrome.storage.onChanged.addListener((_changes, area) => {
+      if (area === 'local') {
+        postBridgeState();
+      }
+    });
+  } catch (_e) {}
 
+  syncOriginWithBackground();
   postBridgeState();
 })();
 `,
