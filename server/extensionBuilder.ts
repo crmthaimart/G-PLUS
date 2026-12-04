@@ -24,6 +24,7 @@ export function getExtensionFiles(serverOrigin: string, extensionToken: string):
         'https://m.facebook.com/*',
         'https://aistudio.google.com/*',
         'https://*.run.app/*',
+        'https://*.vercel.app/*',
         `${cleanOrigin}/*`,
       ],
       background: {
@@ -46,6 +47,7 @@ export function getExtensionFiles(serverOrigin: string, extensionToken: string):
         {
           matches: [
             'https://*.run.app/*',
+            'https://*.vercel.app/*',
             'http://localhost:3000/*',
             `${cleanOrigin}/*`,
           ],

@@ -30,8 +30,17 @@ export interface GPlusDatabase {
   settings: PipelineSettings;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DB_FILE = path.join(DATA_DIR, 'gplus-db.json');
+const SEED_DATA_DIR = path.resolve(process.cwd(), 'data');
+const SEED_DB_FILE = path.join(SEED_DATA_DIR, 'gplus-db.json');
+const TMP_DATA_DIR = path.join('/tmp', 'gplus-data');
+const TMP_DB_FILE = path.join(TMP_DATA_DIR, 'gplus-db.json');
+
+const IS_SERVERLESS = Boolean(
+  process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME
+);
+
+let activeDataDir = IS_SERVERLESS ? TMP_DATA_DIR : SEED_DATA_DIR;
+let activeDbFile = IS_SERVERLESS ? TMP_DB_FILE : SEED_DB_FILE;
 
 export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, RolePermissionMap> = {
   admin: {
@@ -441,54 +450,88 @@ function createInitialDatabase(): GPlusDatabase {
 
 let cachedDb: GPlusDatabase | null = null;
 
-function ensureDir() {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+function ensureDir(dir: string) {
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
   }
+}
+
+function hydrateParsedDb(parsed: Partial<GPlusDatabase>): GPlusDatabase {
+  const initial = createInitialDatabase();
+  return {
+    ...initial,
+    ...parsed,
+    rolePermissions: {
+      admin: {
+        ...DEFAULT_ROLE_PERMISSIONS.admin,
+        ...(parsed.rolePermissions?.admin ?? {}),
+        users: 'edit',
+      },
+      viewer: {
+        ...DEFAULT_ROLE_PERMISSIONS.viewer,
+        ...(parsed.rolePermissions?.viewer ?? {}),
+      },
+    },
+    settings: {
+      ...initial.settings,
+      ...(parsed.settings ?? {}),
+    },
+  };
 }
 
 export function loadDb(): GPlusDatabase {
   if (cachedDb) {
     return cachedDb;
   }
-  ensureDir();
-  if (fs.existsSync(DB_FILE)) {
+
+  if (fs.existsSync(activeDbFile)) {
     try {
-      const raw = fs.readFileSync(DB_FILE, 'utf8');
-      const parsed = JSON.parse(raw) as GPlusDatabase;
-      cachedDb = {
-        ...createInitialDatabase(),
-        ...parsed,
-        rolePermissions: {
-          admin: {
-            ...DEFAULT_ROLE_PERMISSIONS.admin,
-            ...(parsed.rolePermissions?.admin ?? {}),
-            users: 'edit',
-          },
-          viewer: {
-            ...DEFAULT_ROLE_PERMISSIONS.viewer,
-            ...(parsed.rolePermissions?.viewer ?? {}),
-          },
-        },
-        settings: {
-          ...createInitialDatabase().settings,
-          ...(parsed.settings ?? {}),
-        },
-      };
+      const raw = fs.readFileSync(activeDbFile, 'utf8');
+      cachedDb = hydrateParsedDb(JSON.parse(raw) as Partial<GPlusDatabase>);
       return cachedDb;
     } catch {
       // Fallback if file corrupted
     }
   }
+
+  if (activeDbFile !== SEED_DB_FILE && fs.existsSync(SEED_DB_FILE)) {
+    try {
+      const raw = fs.readFileSync(SEED_DB_FILE, 'utf8');
+      cachedDb = hydrateParsedDb(JSON.parse(raw) as Partial<GPlusDatabase>);
+      saveDb(cachedDb);
+      return cachedDb;
+    } catch {
+      // Fallback to fresh initial DB
+    }
+  }
+
   cachedDb = createInitialDatabase();
   saveDb(cachedDb);
   return cachedDb;
 }
 
+function writeDbTo(dir: string, filePath: string, db: GPlusDatabase): void {
+  ensureDir(dir);
+  const tmpPath = `${filePath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
+  fs.renameSync(tmpPath, filePath);
+}
+
 export function saveDb(db: GPlusDatabase): void {
   cachedDb = db;
-  ensureDir();
-  const tmpPath = `${DB_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
-  fs.renameSync(tmpPath, DB_FILE);
+  try {
+    writeDbTo(activeDataDir, activeDbFile, db);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (
+      activeDataDir !== TMP_DATA_DIR &&
+      (code === 'EROFS' || code === 'EACCES' || code === 'EPERM')
+    ) {
+      activeDataDir = TMP_DATA_DIR;
+      activeDbFile = TMP_DB_FILE;
+      writeDbTo(activeDataDir, activeDbFile, db);
+      return;
+    }
+    throw err;
+  }
 }

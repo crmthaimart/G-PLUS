@@ -3,7 +3,6 @@ import dotenv from 'dotenv';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import type {
   AlertChannelConfig,
   DashboardMetrics,
@@ -1607,11 +1606,16 @@ app.post('/api/extension/report-failure', extensionCors, requireExtensionToken, 
   res.json({ ok: true });
 });
 
+app.all('/api/*', (_req, res) => {
+  res.status(404).json({ error: 'ไม่พบ API endpoint ที่ร้องขอ' });
+});
+
 async function startServer() {
   // Ensure database initialized on boot
   loadDb();
 
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -1632,6 +1636,15 @@ async function startServer() {
   });
 }
 
-startServer();
+const isServerless = Boolean(
+  process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME
+);
+
+if (!isServerless) {
+  startServer();
+}
+
+export { app };
+export default app;
 
 void (DEFAULT_ROLE_PERMISSIONS);

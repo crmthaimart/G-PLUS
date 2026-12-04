@@ -42,6 +42,7 @@ const NAV_ITEMS: NavItem[] = [
 
 export default function App() {
   const [booting, setBooting] = useState(true);
+  const [bootError, setBootError] = useState<string | null>(null);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [envPasscodeConfigured, setEnvPasscodeConfigured] = useState(false);
   const [user, setUser] = useState<UserAccount | null>(null);
@@ -61,6 +62,7 @@ export default function App() {
   useEffect(() => {
     fetchAuthStatus()
       .then((status) => {
+        setBootError(null);
         setNeedsSetup(status.needsSetup);
         setEnvPasscodeConfigured(status.envPasscodeConfigured);
         if (status.authenticated && status.user && status.permissions) {
@@ -68,8 +70,13 @@ export default function App() {
           setPermissions(status.permissions);
         }
       })
-      .catch(() => {
+      .catch((err) => {
         setNeedsSetup(false);
+        setBootError(
+          err instanceof Error
+            ? `ไม่สามารถเชื่อมต่อระบบหลังบ้านได้ (${err.message})`
+            : 'ไม่สามารถเชื่อมต่อระบบหลังบ้านได้'
+        );
       })
       .finally(() => {
         setBooting(false);
@@ -119,6 +126,7 @@ export default function App() {
       <AuthGate
         needsSetup={needsSetup}
         envPasscodeConfigured={envPasscodeConfigured}
+        initialError={bootError}
         onAuthenticated={handleAuthenticated}
       />
     );

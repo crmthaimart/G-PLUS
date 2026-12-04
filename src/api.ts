@@ -43,7 +43,12 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
   try {
     data = text ? JSON.parse(text) : {};
   } catch {
-    data = { error: text || 'Invalid server response' };
+    const looksLikeHtml = /^\s*</.test(text);
+    data = {
+      error: looksLikeHtml
+        ? `เซิร์ฟเวอร์ตอบกลับผิดปกติ (HTTP ${res.status})`
+        : text || `Invalid server response (HTTP ${res.status})`,
+    };
   }
 
   if (!res.ok) {

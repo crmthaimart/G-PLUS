@@ -6,19 +6,21 @@ import type { RolePermissionMap, UserAccount } from '../types';
 interface AuthGateProps {
   needsSetup: boolean;
   envPasscodeConfigured: boolean;
+  initialError?: string | null;
   onAuthenticated: (user: UserAccount, permissions: RolePermissionMap) => void;
 }
 
 export function AuthGate({
   needsSetup,
   envPasscodeConfigured,
+  initialError = null,
   onAuthenticated,
 }: AuthGateProps) {
   const [name, setName] = useState('System Admin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -104,9 +106,9 @@ export function AuthGate({
             />
           </div>
 
-          {error && (
+          {(error || initialError) && (
             <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">
-              {error}
+              {error || initialError}
             </div>
           )}
 
