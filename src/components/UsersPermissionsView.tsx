@@ -23,6 +23,8 @@ interface UsersPermissionsViewProps {
 
 const MENU_ROWS: Array<{ key: MenuKey; label: string; description: string }> = [
   { key: 'dashboard', label: 'Dashboard & Live Feed', description: 'ภาพรวมสถิติ ฟีดโพสต์ วิเคราะห์ AI และ Export' },
+  { key: 'new_comments', label: 'คอมเมนต์ใหม่ (New Comments)', description: 'รวมคอมเมนต์ล่าสุดจากทุกโพสต์และเพจเป้าหมาย เรียงตามเวลาที่ตรวจพบเพื่อป้องกันคอมเมนต์ตกหล่น' },
+  { key: 'trends', label: 'Trend Analytics', description: 'วิเคราะห์แนวโน้ม Sentiment, Crisis Timeline และกลุ่มยอดนิยม' },
   { key: 'groups', label: 'จัดการกลุ่มเป้าหมาย', description: 'เพิ่ม แก้ไข ลบ และเปิด-ปิดการดึงข้อมูลกลุ่ม Facebook' },
   { key: 'keywords', label: 'คำสำคัญและกฎ AI', description: 'กำหนดคำสำคัญสำหรับติดแท็กและตรวจจับวิกฤต' },
   { key: 'alerts', label: 'ระบบแจ้งเตือน (Alerts)', description: 'ตั้งค่า LINE OA, Slack, Email Webhook และดู Log' },

@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
-import type { MenuKey, PermissionLevel, RolePermissionMap, UserAccount, UserRole } from '../src/types.ts';
-import { getOrCreateSessionSecret, loadDb, saveDb, type StoredUser } from './db.ts';
+import type { MenuKey, PermissionLevel, RolePermissionMap, UserAccount, UserRole } from '../src/types.js';
+import { getOrCreateSessionSecret, loadDb, saveDb, type StoredUser } from './db.js';
 
 function getSessionSecret(): string {
   return process.env.GPLUS_SESSION_SECRET?.trim() || getOrCreateSessionSecret();

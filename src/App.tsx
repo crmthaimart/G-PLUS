@@ -7,13 +7,14 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageSquare,
   RefreshCw,
   ShieldCheck,
   Tag,
   TrendingUp,
   X,
 } from 'lucide-react';
-import { fetchAuthStatus, setAuthToken } from './api';
+import { fetchAuthStatus, fetchNewCommentsCount, setAuthToken } from './api';
 import { AlertsView } from './components/AlertsView';
 import { AuthGate } from './components/AuthGate';
 import { DashboardView } from './components/DashboardView';
@@ -21,6 +22,7 @@ import { DocsView } from './components/DocsView';
 import { ExtensionView } from './components/ExtensionView';
 import { GroupsView } from './components/GroupsView';
 import { KeywordsView } from './components/KeywordsView';
+import { NewCommentsView } from './components/NewCommentsView';
 import { TrendsView } from './components/TrendsView';
 import { UsersPermissionsView } from './components/UsersPermissionsView';
 import { useExtensionSync } from './hooks/useExtensionSync';
@@ -34,6 +36,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { key: 'new_comments', label: 'คอมเมนต์ใหม่', icon: MessageSquare },
   { key: 'trends', label: 'Trend Analytics', icon: TrendingUp },
   { key: 'groups', label: 'กลุ่มเป้าหมาย', icon: FolderKanban },
   { key: 'keywords', label: 'คำสำคัญ & AI', icon: Tag },
@@ -52,6 +55,7 @@ export default function App() {
   const [permissions, setPermissions] = useState<RolePermissionMap | null>(null);
   const [activeMenu, setActiveMenu] = useState<MenuKey>('dashboard');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [todayCommentCount, setTodayCommentCount] = useState(0);
   const {
     bridge,
     triggering,
@@ -85,6 +89,16 @@ export default function App() {
         setBooting(false);
       });
   }, []);
+
+  useEffect(() => {
+    if (!user || !permissions || permissions.new_comments === 'hidden') {
+      setTodayCommentCount(0);
+      return;
+    }
+    fetchNewCommentsCount()
+      .then((res) => setTodayCommentCount(res.todayCount))
+      .catch(() => {});
+  }, [user, permissions, syncCompletedTick]);
 
   const visibleNavItems = useMemo(() => {
     if (!permissions) return [];
@@ -158,6 +172,7 @@ export default function App() {
           {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const active = activeMenu === item.key;
+            const showTodayCount = item.key === 'new_comments' && todayCommentCount > 0;
             return (
               <button
                 key={item.key}
@@ -170,6 +185,15 @@ export default function App() {
               >
                 <Icon className="w-4 h-4 shrink-0" />
                 <span className="truncate">{item.label}</span>
+                {showTodayCount && (
+                  <span
+                    className={`ml-auto px-1.5 py-0.5 rounded text-[11px] font-mono tabular-nums font-semibold shrink-0 ${
+                      active ? 'bg-white text-slate-900' : 'bg-blue-700 text-white'
+                    }`}
+                  >
+                    {todayCommentCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -213,6 +237,7 @@ export default function App() {
               {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeMenu === item.key;
+                const showTodayCount = item.key === 'new_comments' && todayCommentCount > 0;
                 return (
                   <button
                     key={item.key}
@@ -225,7 +250,16 @@ export default function App() {
                     }`}
                   >
                     <Icon className="w-4 h-4 shrink-0" />
-                    <span>{item.label}</span>
+                    <span className="truncate">{item.label}</span>
+                    {showTodayCount && (
+                      <span
+                        className={`ml-auto px-1.5 py-0.5 rounded text-[11px] font-mono tabular-nums font-semibold shrink-0 ${
+                          active ? 'bg-white text-slate-900' : 'bg-blue-700 text-white'
+                        }`}
+                      >
+                        {todayCommentCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -269,8 +303,8 @@ export default function App() {
               className="hidden md:flex items-center gap-1.5 whitespace-nowrap"
               title={
                 bridge.connected
-                  ? `Chrome Extension v${bridge.version || '1.3.2'} เชื่อมต่อแล้ว`
-                  : 'ยังไม่ตรวจพบ Extension Bridge (ดาวน์โหลด v1.3.2 และ Reload ใน chrome://extensions)'
+                  ? `Chrome Extension v${bridge.version || '1.3.4'} เชื่อมต่อแล้ว`
+                  : 'ยังไม่ตรวจพบ Extension Bridge (ดาวน์โหลด v1.3.4 และ Reload ใน chrome://extensions)'
               }
             >
               <span
@@ -357,7 +391,16 @@ export default function App() {
                   isSyncRunning={isSyncRunning}
                 />
               )}
-              {activeMenu === 'trends' && <TrendsView />}
+              {activeMenu === 'new_comments' && (
+                <NewCommentsView
+                  canEdit={canEdit}
+                  syncCompletedTick={syncCompletedTick}
+                  onTriggerAllSync={canTriggerAnySync ? triggerAllSync : undefined}
+                  isSyncRunning={isSyncRunning}
+                  onTodayCountChange={setTodayCommentCount}
+                />
+              )}
+              {activeMenu === 'trends' && <TrendsView syncCompletedTick={syncCompletedTick} />}
               {activeMenu === 'groups' && (
                 <GroupsView
                   canEdit={canEdit}

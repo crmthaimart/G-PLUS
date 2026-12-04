@@ -21,35 +21,39 @@ const RANGES = [
   { id: 'all', label: 'ทั้งหมด' },
 ];
 
-function toDateKey(iso: string): string {
-  const d = new Date(iso);
+const BKK_DATE_FORMAT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Bangkok',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+function toDateKey(isoOrDate: string | Date): string {
+  const d = typeof isoOrDate === 'string' ? new Date(isoOrDate) : isoOrDate;
   if (Number.isNaN(d.getTime())) return '';
-  return d.toISOString().slice(0, 10);
+  return BKK_DATE_FORMAT.format(d);
 }
 
 function dayLabel(key: string): string {
-  const d = new Date(`${key}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return key;
-  return `${d.getUTCDate()}/${d.getUTCMonth() + 1}`;
+  const parts = key.split('-');
+  if (parts.length !== 3) return key;
+  return `${Number(parts[2])}/${Number(parts[1])}`;
 }
 
 function buildDateRange(range: string): string[] {
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
   let days = 7;
   if (range === '15d') days = 15;
   else if (range === '30d') days = 30;
   else if (range === 'all') return [];
+  const nowMs = Date.now();
   const out: string[] = [];
   for (let i = days - 1; i >= 0; i--) {
-    const d = new Date(today);
-    d.setUTCDate(d.getUTCDate() - i);
-    out.push(d.toISOString().slice(0, 10));
+    out.push(toDateKey(new Date(nowMs - i * 86400000)));
   }
-  return out;
+  return Array.from(new Set(out));
 }
 
-export function TrendsView() {
+export function TrendsView({ syncCompletedTick = 0 }: { syncCompletedTick?: number }) {
   const [posts, setPosts] = useState<FbPost[]>([]);
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
   const [groupOptions, setGroupOptions] = useState<Array<{ groupId: string; name: string; type: GroupType }>>([]);
@@ -76,7 +80,7 @@ export function TrendsView() {
 
   useEffect(() => {
     loadData();
-  }, [loadData]);
+  }, [loadData, syncCompletedTick]);
 
   const sentimentSeries = useMemo<DayBucket[]>(() => {
     const map = new Map<string, DayBucket>();
@@ -254,14 +258,18 @@ export function TrendsView() {
               const negH = d.total > 0 ? (d.negative / d.total) * h : 0;
               const penH = d.total > 0 ? (d.pending / d.total) * h : 0;
               return (
-                <div key={d.date} className="flex flex-col items-center gap-1 min-w-[28px]">
-                  <div className="w-6 bg-slate-100 rounded-t flex flex-col-reverse overflow-hidden" style={{ height: '100%' }}>
+                <div
+                  key={d.date}
+                  className="flex flex-col items-center gap-1 min-w-[28px] h-full"
+                  title={`${d.label}: ทั้งหมด ${d.total} (บวก ${d.positive} · กลาง ${d.neutral} · ลบ ${d.negative} · รอ ${d.pending})`}
+                >
+                  <div className="w-6 flex-1 bg-slate-100 rounded-t flex flex-col-reverse overflow-hidden">
                     <div style={{ height: `${posH}%` }} className="bg-emerald-600" />
                     <div style={{ height: `${neuH}%` }} className="bg-slate-400" />
                     <div style={{ height: `${negH}%` }} className="bg-red-600" />
                     <div style={{ height: `${penH}%` }} className="bg-amber-400" />
                   </div>
-                  <span className="text-[10px] text-slate-500 font-mono">{d.label}</span>
+                  <span className="text-[10px] text-slate-500 font-mono shrink-0">{d.label}</span>
                 </div>
               );
             })}
@@ -280,11 +288,15 @@ export function TrendsView() {
             {sentimentSeries.map((d) => {
               const h = (d.crisis / maxCrisis) * 100;
               return (
-                <div key={d.date} className="flex flex-col items-center gap-1 min-w-[28px]">
-                  <div className="w-6 bg-slate-100 rounded-t flex items-end" style={{ height: '100%' }}>
+                <div
+                  key={d.date}
+                  className="flex flex-col items-center gap-1 min-w-[28px] h-full"
+                  title={`${d.label}: วิกฤต ${d.crisis} โพสต์`}
+                >
+                  <div className="w-6 flex-1 bg-slate-100 rounded-t flex items-end">
                     <div style={{ height: `${h}%` }} className="w-full bg-red-600 rounded-t" />
                   </div>
-                  <span className="text-[10px] text-slate-500 font-mono">{d.label}</span>
+                  <span className="text-[10px] text-slate-500 font-mono shrink-0">{d.label}</span>
                 </div>
               );
             })}

@@ -398,10 +398,18 @@ export function DashboardView({
     }
   }, [currentPage, totalPages]);
 
+  const sortedPosts = useMemo(() => {
+    return [...posts].sort((a, b) => {
+      const diff = (Date.parse(b.postedAt) || 0) - (Date.parse(a.postedAt) || 0);
+      if (diff !== 0) return diff;
+      return (Date.parse(b.scrapedAt) || 0) - (Date.parse(a.scrapedAt) || 0);
+    });
+  }, [posts]);
+
   const paginatedPosts = useMemo(() => {
     const startIdx = (safePage - 1) * PAGE_SIZE;
-    return posts.slice(startIdx, startIdx + PAGE_SIZE);
-  }, [posts, safePage]);
+    return sortedPosts.slice(startIdx, startIdx + PAGE_SIZE);
+  }, [sortedPosts, safePage]);
 
   const pageRangeStart = posts.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1;
   const pageRangeEnd = Math.min(posts.length, safePage * PAGE_SIZE);
@@ -809,7 +817,14 @@ export function DashboardView({
               const ageHours = (Date.now() - Date.parse(post.postedAt)) / 3600000;
               const within24h = ageHours <= 24;
               const postStickers = post.stickerUrls || [];
-              const postComments = post.comments || [];
+              const postComments = [...(post.comments || [])].sort((a, b) => {
+                const diff = (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
+                if (diff !== 0) return diff;
+                return (
+                  (Date.parse(b.firstSeenAt || b.createdAt) || 0) -
+                  (Date.parse(a.firstSeenAt || a.createdAt) || 0)
+                );
+              });
               const isCommentsExpanded =
                 expandedComments[post.id] ?? postComments.length <= 2;
 

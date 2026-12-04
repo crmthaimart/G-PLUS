@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import net from 'net';
-import type { AlertChannelConfig, AlertLog, SentimentLabel } from '../src/types.ts';
-import { loadDb, saveDb } from './db.ts';
+import type { AlertChannelConfig, AlertLog, SentimentLabel } from '../src/types.js';
+import { loadDb, saveDb } from './db.js';
 
 function isPrivateOrLoopbackHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();

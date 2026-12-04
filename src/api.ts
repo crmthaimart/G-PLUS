@@ -12,6 +12,7 @@ import type {
   IngestionRun,
   KeywordCategory,
   KeywordRule,
+  NewCommentItem,
   PipelineSettings,
   RolePermissionMap,
   UserAccount,
@@ -113,6 +114,51 @@ export function fetchDashboard(params: {
   }
   const query = qs.toString();
   return apiRequest<DashboardResponse>(`/api/dashboard${query ? `?${query}` : ''}`);
+}
+
+export interface NewCommentsResponse {
+  items: NewCommentItem[];
+  counts: {
+    totalMatched: number;
+    totalComments: number;
+    todayCount: number;
+    last24hCount: number;
+    crisisCount: number;
+  };
+  groupOptions: Array<{ groupId: string; name: string; type: GroupType }>;
+}
+
+export function fetchNewCommentsCount(): Promise<{
+  totalComments: number;
+  todayCount: number;
+  last24hCount: number;
+  crisisCount: number;
+}> {
+  return apiRequest<{
+    totalComments: number;
+    todayCount: number;
+    last24hCount: number;
+    crisisCount: number;
+  }>('/api/comments/new/count');
+}
+
+export function fetchNewComments(params: {
+  range?: 'today' | '24h' | '7d' | '15d' | 'all';
+  groupId?: string;
+  search?: string;
+  crisisOnly?: boolean;
+  from?: string;
+  to?: string;
+}): Promise<NewCommentsResponse> {
+  const qs = new URLSearchParams();
+  if (params.range) qs.set('range', params.range);
+  if (params.groupId) qs.set('groupId', params.groupId);
+  if (params.search) qs.set('search', params.search);
+  if (params.crisisOnly) qs.set('crisisOnly', 'true');
+  if (params.from) qs.set('from', params.from);
+  if (params.to) qs.set('to', params.to);
+  const query = qs.toString();
+  return apiRequest<NewCommentsResponse>(`/api/comments/new${query ? `?${query}` : ''}`);
 }
 
 export function analyzePost(id: string): Promise<{ post: FbPost }> {

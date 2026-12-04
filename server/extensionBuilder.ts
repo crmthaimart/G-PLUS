@@ -14,7 +14,7 @@ export function getExtensionFiles(serverOrigin: string, extensionToken: string):
     {
       manifest_version: 3,
       name: 'G-PLUS Facebook Group Collector',
-      version: '1.3.2',
+      version: '1.3.4',
       description:
         'ดึงโพสต์ คอมเมนต์ รูปภาพ และสติกเกอร์จากกลุ่ม/เพจ Facebook ทั้งกลุ่มปิดและสาธารณะส่งเข้า G-PLUS อัตโนมัติ',
       permissions: ['storage', 'alarms', 'tabs', 'scripting'],
@@ -306,11 +306,17 @@ async function scrapeTabHistory(cfg, tabId, fallbackGroupId, fallbackGroupName, 
   let resolvedGroupName = fallbackGroupName;
 
   for (let step = 0; step < 120; step++) {
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      func: () => (window.__gplusExpandComments ? window.__gplusExpandComments() : 0)
-    });
-    await new Promise((r) => setTimeout(r, step === 0 ? 2000 : 1400));
+    for (let expRound = 0; expRound < 5; expRound++) {
+      const expRes = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => (window.__gplusExpandComments ? window.__gplusExpandComments() : 0)
+      });
+      const clickedCount = (expRes && expRes[0] && expRes[0].result) || 0;
+      await new Promise((r) =>
+        setTimeout(r, clickedCount > 0 ? 1100 : expRound === 0 && step === 0 ? 1800 : 650)
+      );
+      if (clickedCount === 0) break;
+    }
 
     const results = await chrome.scripting.executeScript({
       target: { tabId },
@@ -347,9 +353,29 @@ async function scrapeTabHistory(cfg, tabId, fallbackGroupId, fallbackGroupName, 
         for (const c of existing.comments || []) commentMap.set(c.commentId, c);
         for (const c of p.comments || []) {
           const prev = commentMap.get(c.commentId);
-          commentMap.set(c.commentId, prev ? { ...prev, ...c } : c);
+          if (prev) {
+            commentMap.set(c.commentId, {
+              ...prev,
+              ...c,
+              authorName:
+                c.authorName && c.authorName !== 'ผู้แสดงความคิดเห็น'
+                  ? c.authorName
+                  : prev.authorName,
+              content:
+                c.content && (!prev.content || c.content.length >= prev.content.length)
+                  ? c.content
+                  : prev.content,
+              createdAt:
+                c.hasParsedTimestamp || !prev.hasParsedTimestamp ? c.createdAt : prev.createdAt,
+              hasParsedTimestamp: Boolean(c.hasParsedTimestamp || prev.hasParsedTimestamp)
+            });
+          } else {
+            commentMap.set(c.commentId, c);
+          }
         }
-        const mergedComments = Array.from(commentMap.values());
+        const mergedComments = Array.from(commentMap.values()).sort(
+          (a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0)
+        );
         const mergedMedia = Array.from(new Set([...(existing.mediaUrls || []), ...(p.mediaUrls || [])])).slice(0, 30);
         const mergedStickers = Array.from(new Set([...(existing.stickerUrls || []), ...(p.stickerUrls || [])])).slice(0, 12);
         const mergedStickerLabels = Array.from(new Set([...(existing.stickerLabels || []), ...(p.stickerLabels || [])])).slice(0, 12);
@@ -803,74 +829,100 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   };
 
   function parseTimePart(str) {
-    const m = str.match(/(\\d{1,2}):(\\d{2})(?:\\s*(AM|PM))?/i);
-    if (!m) return { h: 12, min: 0 };
-    let h = parseInt(m[1], 10);
-    const min = parseInt(m[2], 10);
-    const ap = m[3] ? m[3].toUpperCase() : '';
+    const colonMatch = str.match(/(\\d{1,2}):(\\d{2})(?:\\s*(AM|PM))?/i);
+    const dotMatch = str.match(/(?:เวลา\\s*)(\\d{1,2})\\.(\\d{2})(?:\\s*(AM|PM|น\\.?))?|(\\d{1,2})\\.(\\d{2})\\s*(?:น\\.?|AM|PM)/i);
+    const m = colonMatch || dotMatch;
+    if (!m) return { h: 12, min: 0, found: false };
+    let h = parseInt(m[1] || m[4], 10);
+    const min = parseInt(m[2] || m[5], 10);
+    const ap = (m[3] || '').toUpperCase();
     if (ap === 'PM' && h < 12) h += 12;
     if (ap === 'AM' && h === 12) h = 0;
-    return { h, min };
+    if (Number.isNaN(h) || Number.isNaN(min) || h > 23 || min > 59) return { h: 12, min: 0, found: false };
+    return { h, min, found: true };
+  }
+
+  function cleanTimeText(raw) {
+    return String(raw || '')
+      .replace(/[\\u200B-\\u200D\\uFEFF\\u00A0]/g, ' ')
+      .replace(/\\s+/g, ' ')
+      .trim();
   }
 
   function parseFacebookTimestamp(rawText) {
     if (!rawText) return null;
-    const text = String(rawText).replace(/\\s+/g, ' ').trim();
-    if (!text || text.length > 90) return null;
+    const cleaned = cleanTimeText(rawText);
+    if (!cleaned || cleaned.length > 100) return null;
+    const text = cleaned.replace(/^(?:เมื่อ|ประมาณ|โพสต์เมื่อ|posted\\s+on|commented\\s+on)\\s+/i, '').trim();
     const now = Date.now();
 
-    if (/^(?:เมื่อสักครู่|เมื่อครู่|just now|now)$/i.test(text)) {
+    // ISO date string
+    if (/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}/.test(text)) {
+      const isoMs = Date.parse(text);
+      if (!Number.isNaN(isoMs)) return new Date(isoMs).toISOString();
+    }
+
+    if (/^(?:เมื่อสักครู่|เมื่อครู่|สักครู่|just now|now)$/i.test(text)) {
       return new Date(now).toISOString();
     }
 
-    const secMatch = text.match(/^(\\d+)\\s*(?:วินาที|วินาทีที่แล้ว|secs?|seconds?|s)$/i);
+    const secMatch = text.match(/^(\\d+)\\s*(?:วินาที|วินาทีที่แล้ว|secs?|seconds?|s)(?:\\s*ที่แล้ว|\\s*ago)?$/i);
     if (secMatch) {
       return new Date(now - parseInt(secMatch[1], 10) * 1000).toISOString();
     }
 
-    const minMatch = text.match(/^(\\d+)\\s*(?:นาที|นาทีที่แล้ว|mins?|minutes?|m)$/i);
+    const minMatch = text.match(/^(\\d+)\\s*(?:นาที|น\\.|mins?|minutes?|m)(?:\\s*ที่แล้ว|\\s*ago)?$/i);
     if (minMatch) {
       return new Date(now - parseInt(minMatch[1], 10) * 60 * 1000).toISOString();
     }
 
-    const hrMatch = text.match(/^(\\d+)\\s*(?:ชม\\.?|ชั่วโมง|ชั่วโมงที่แล้ว|hrs?|hours?|h)$/i);
+    const hrMatch = text.match(/^(\\d+)\\s*(?:ชม\\.?|ชั่วโมง|hrs?|hours?|h)(?:\\s*ที่แล้ว|\\s*ago)?$/i);
     if (hrMatch) {
       return new Date(now - parseInt(hrMatch[1], 10) * 3600 * 1000).toISOString();
     }
 
-    const dayRelMatch = text.match(/^(\\d+)\\s*(?:วัน|วันที่แล้ว|days?|d)$/i);
+    const dayRelMatch = text.match(/^(\\d+)\\s*(?:วัน|days?|d)(?:\\s*ที่แล้ว|\\s*ago)?$/i);
     if (dayRelMatch) {
       return new Date(now - parseInt(dayRelMatch[1], 10) * 86400 * 1000).toISOString();
     }
 
-    const wkRelMatch = text.match(/^(\\d+)\\s*(?:สัปดาห์|สัปดาห์ที่แล้ว|wks?|weeks?|w)$/i);
+    const wkRelMatch = text.match(/^(\\d+)\\s*(?:สัปดาห์|อาทิตย์|wks?|weeks?|w)(?:\\s*ที่แล้ว|\\s*ago)?$/i);
     if (wkRelMatch) {
       return new Date(now - parseInt(wkRelMatch[1], 10) * 7 * 86400 * 1000).toISOString();
+    }
+
+    const yrRelMatch = text.match(/^(\\d+)\\s*(?:ปี|yrs?|years?|y)(?:\\s*ที่แล้ว|\\s*ago)?$/i);
+    if (yrRelMatch) {
+      return new Date(now - parseInt(yrRelMatch[1], 10) * 365 * 86400 * 1000).toISOString();
     }
 
     if (/^(?:วันนี้|today)/i.test(text)) {
       const d = new Date(now);
       const t = parseTimePart(text);
-      if (/\\d{1,2}:\\d{2}/.test(text)) d.setHours(t.h, t.min, 0, 0);
+      if (t.found) d.setHours(t.h, t.min, 0, 0);
       return d.toISOString();
     }
 
-    if (/^(?:เมื่อวาน|yesterday)/i.test(text)) {
+    if (/^(?:เมื่อวาน(?:นี้)?|yesterday)/i.test(text)) {
       const d = new Date(now - 86400 * 1000);
       const t = parseTimePart(text);
-      if (/\\d{1,2}:\\d{2}/.test(text)) d.setHours(t.h, t.min, 0, 0);
+      if (t.found) d.setHours(t.h, t.min, 0, 0);
       return d.toISOString();
     }
 
-    // Thai date format: "28 พ.ย.", "28 พฤศจิกายน เวลา 14:30 น.", "28 พ.ย. 2569", "28 พ.ย. ค.ศ. 2026"
+    // Thai date format: "28 พ.ย.", "วันพุธที่ 4 ธันวาคม 2026 เวลา 14:30 น.", "28 พ.ย. 2569", "4 ธ.ค. 69"
     const thDateMatch = text.match(
-      /(\\d{1,2})\\s+(มกราคม|กุมภาพันธ์|มีนาคม|เมษายน|พฤษภาคม|มิถุนายน|กรกฎาคม|สิงหาคม|กันยายน|ตุลาคม|พฤศจิกายน|ธันวาคม|ม\\.ค\\.|ก\\.พ\\.|มี\\.ค\\.|เม\\.ย\\.|พ\\.ค\\.|มิ\\.ย\\.|ก\\.ค\\.|ส\\.ค\\.|ก\\.ย\\.|ต\\.ค\\.|พ\\.ย\\.|ธ\\.ค\\.|มค|กพ|มีค|เมย|พค|มิย|กค|สค|กย|ตค|พย|ธค)(?:\\s*(?:ค\\.ศ\\.|พ\\.ศ\\.)?\\s*(\\d{4}))?/
+      /(\\d{1,2})\\s+(มกราคม|กุมภาพันธ์|มีนาคม|เมษายน|พฤษภาคม|มิถุนายน|กรกฎาคม|สิงหาคม|กันยายน|ตุลาคม|พฤศจิกายน|ธันวาคม|ม\\.ค\\.|ก\\.พ\\.|มี\\.ค\\.|เม\\.ย\\.|พ\\.ค\\.|มิ\\.ย\\.|ก\\.ค\\.|ส\\.ค\\.|ก\\.ย\\.|ต\\.ค\\.|พ\\.ย\\.|ธ\\.ค\\.|มค|กพ|มีค|เมย|พค|มิย|กค|สค|กย|ตค|พย|ธค)(?:\\s*(?:ค\\.ศ\\.|พ\\.ศ\\.)?\\s*(\\d{2,4})(?!\\s*[:.]\\d{2}))?/
     );
     if (thDateMatch) {
       const day = parseInt(thDateMatch[1], 10);
       const month = THAI_MONTHS[thDateMatch[2]];
-      let year = thDateMatch[3] ? parseInt(thDateMatch[3], 10) : new Date().getFullYear();
-      if (year >= 2400) year -= 543;
+      let year = new Date().getFullYear();
+      if (thDateMatch[3]) {
+        year = parseInt(thDateMatch[3], 10);
+        if (year < 100) year += 2500;
+        if (year >= 2400) year -= 543;
+      }
       const t = parseTimePart(text);
       const candidate = new Date(year, month, day, t.h, t.min, 0, 0);
       if (!thDateMatch[3] && candidate.getTime() > now + 2 * 86400 * 1000) {
@@ -879,18 +931,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (!Number.isNaN(candidate.getTime())) return candidate.toISOString();
     }
 
-    // English date format: "November 28 at 2:30 PM", "28 Nov 2026"
+    // English date format: "November 28 at 2:30 PM", "28 Nov 2026", "Thursday, December 3, 2026 at 11:45 PM"
     const enMatch1 = text.match(
       /(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\s+(\\d{1,2})(?:,?\\s+(\\d{4}))?/i
     );
     const enMatch2 = text.match(
-      /(\\d{1,2})\\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\\s+(\\d{4}))?/i
+      /(\\d{1,2})\\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:,?\\s+(\\d{4}))?/i
     );
     if (enMatch1 || enMatch2) {
       const mName = (enMatch1 ? enMatch1[1] : enMatch2[2]).toLowerCase();
       const day = parseInt(enMatch1 ? enMatch1[2] : enMatch2[1], 10);
       const yrStr = enMatch1 ? enMatch1[3] : enMatch2[3];
-      let year = yrStr ? parseInt(yrStr, 10) : new Date().getFullYear();
+      const year = yrStr ? parseInt(yrStr, 10) : new Date().getFullYear();
       const month = EN_MONTHS[mName];
       if (month !== undefined) {
         const t = parseTimePart(text);
@@ -915,6 +967,28 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     }
 
     return null;
+  }
+
+  function collectNodeTimeStrings(el) {
+    const out = [];
+    if (!el) return out;
+    const push = (v) => {
+      const c = cleanTimeText(v);
+      if (c && out.indexOf(c) === -1) out.push(c);
+    };
+    push(el.getAttribute('aria-label'));
+    push(el.getAttribute('title'));
+    push(el.getAttribute('data-tooltip-content'));
+    if (el.querySelectorAll) {
+      const labeled = el.querySelectorAll('[aria-label], [title], abbr, time');
+      for (const child of labeled) {
+        push(child.getAttribute('aria-label'));
+        push(child.getAttribute('title'));
+        push(child.innerText);
+      }
+    }
+    push(el.innerText);
+    return out;
   }
 
   function extractPostTimestamp(postRoot, commentRoots) {
@@ -946,12 +1020,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     ).filter((el) => !isNodeInsideComment(el, commentRoots));
 
     for (const el of permalinkCandidates) {
-      const rawOptions = [
-        el.getAttribute('aria-label') || '',
-        el.getAttribute('title') || '',
-        el.innerText || ''
-      ];
-      for (const raw of rawOptions) {
+      for (const raw of collectNodeTimeStrings(el)) {
         const parsed = parseFacebookTimestamp(raw);
         if (parsed) return { iso: parsed, parsed: true };
       }
@@ -959,7 +1028,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
     // Pass 2: Header timestamp tags outside post body text
     const fallbackCandidates = Array.from(
-      postRoot.querySelectorAll('abbr, a[role="link"], span[id], a[href*="/photo"]')
+      postRoot.querySelectorAll('abbr, a[role="link"], span[id], a[href*="/photo"], span[aria-label], div[aria-label]')
     ).filter(
       (el) =>
         !isNodeInsideComment(el, commentRoots) &&
@@ -967,12 +1036,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     );
 
     for (const el of fallbackCandidates) {
-      const rawOptions = [
-        el.getAttribute('aria-label') || '',
-        el.getAttribute('title') || '',
-        el.innerText || ''
-      ];
-      for (const raw of rawOptions) {
+      for (const raw of collectNodeTimeStrings(el)) {
         const parsed = parseFacebookTimestamp(raw);
         if (parsed) return { iso: parsed, parsed: true };
       }
@@ -981,22 +1045,57 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return { iso: new Date().toISOString(), parsed: false };
   }
 
-  function extractCommentTimestamp(commentEl) {
-    const timeNodes = Array.from(
-      commentEl.querySelectorAll('a[href*="comment_id="], a[href*="/posts/"], abbr, time, a[role="link"]')
-    );
-    for (const el of timeNodes) {
-      if (el.hasAttribute('data-utime')) {
-        const sec = parseInt(el.getAttribute('data-utime') || '', 10);
-        if (!Number.isNaN(sec) && sec > 1000000000) return new Date(sec * 1000).toISOString();
-      }
-      const rawOptions = [el.getAttribute('aria-label') || '', el.innerText || ''];
-      for (const raw of rawOptions) {
-        const parsed = parseFacebookTimestamp(raw);
-        if (parsed) return parsed;
+  function extractCommentTimestamp(commentEl, commentRootSet) {
+    const isOwnNode = (node) => !commentRootSet || !isInsideNestedComment(node, commentEl, commentRootSet);
+    const utimeEl = Array.from(commentEl.querySelectorAll('[data-utime]')).find(isOwnNode);
+    if (utimeEl) {
+      const sec = parseInt(utimeEl.getAttribute('data-utime') || '', 10);
+      if (!Number.isNaN(sec) && sec > 1000000000) {
+        return { iso: new Date(sec * 1000).toISOString(), parsed: true };
       }
     }
-    return new Date().toISOString();
+
+    const timeEl = Array.from(commentEl.querySelectorAll('time[datetime]')).find(isOwnNode);
+    if (timeEl) {
+      const dt = Date.parse(timeEl.getAttribute('datetime') || '');
+      if (!Number.isNaN(dt)) {
+        return { iso: new Date(dt).toISOString(), parsed: true };
+      }
+    }
+
+    // Prioritize explicit comment timestamp links before general role=link elements
+    const primaryNodes = Array.from(
+      commentEl.querySelectorAll(
+        'a[href*="reply_comment_id="], a[href*="comment_id="], a[href*="/posts/"], abbr, time, [aria-label][role="link"], ul li a, a[role="link"]'
+      )
+    ).filter((el) => {
+      if (!isOwnNode(el)) return false;
+      if (el.tagName === 'A') {
+        const href = el.getAttribute('href') || '';
+        if (isProfileHref(href) && !href.includes('comment_id=') && !href.includes('/posts/')) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    for (const el of primaryNodes) {
+      for (const raw of collectNodeTimeStrings(el)) {
+        const parsed = parseFacebookTimestamp(raw);
+        if (parsed) return { iso: parsed, parsed: true };
+      }
+    }
+
+    // Fallback: any short span/aria-label inside comment meta bar
+    const metaSpans = Array.from(commentEl.querySelectorAll('span[aria-label], span[title], span')).filter(isOwnNode);
+    for (const el of metaSpans) {
+      const txt = cleanTimeText(el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText);
+      if (!txt || txt.length > 50) continue;
+      const parsed = parseFacebookTimestamp(txt);
+      if (parsed) return { iso: parsed, parsed: true };
+    }
+
+    return { iso: new Date().toISOString(), parsed: false };
   }
 
   function extractTargetIdFromLocation() {
@@ -1128,20 +1227,50 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   const NOISE_RE = /^(ถูกใจ|แสดงความคิดเห็น|แชร์|ส่ง|ดูเพิ่มเติม|ติดตาม|เข้าร่วม|ได้รับการสนับสนุน|ผู้มีส่วนร่วมยอดนิยม|ผู้เขียน|ผู้ดูแล|Like|Comment|Share|Send|See more|Follow|Join|Sponsored|Top fan|Top contributor|Author|Admin|Reply|ตอบกลับ|\\d+\\s*(?:นาที|ชม\\.|ชั่วโมง|วัน|สัปดาห์|m|h|d|w)|เมื่อสักครู่|Just now)$/i;
 
+  function readTextWithEmojis(node) {
+    if (!node) return '';
+    const clone = node.cloneNode(true);
+    const imgs = clone.querySelectorAll('img[alt]');
+    for (const img of imgs) {
+      const alt = (img.getAttribute('alt') || '').trim();
+      const src = (img.getAttribute('src') || '').toLowerCase();
+      if (alt && (src.includes('emoji') || src.includes('/rsrc.php/') || alt.length <= 4)) {
+        img.replaceWith(document.createTextNode(alt));
+      }
+    }
+    return (clone.innerText || clone.textContent || '').trim();
+  }
+
+  function isInsideNestedComment(node, currentCommentEl, commentRootSet) {
+    let cur = node && node.parentElement;
+    while (cur && cur !== currentCommentEl) {
+      if (commentRootSet.has(cur)) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
   function extractCommentsFromPost(postRoot, groupId, commentRoots) {
     const seenIds = new Set();
     const comments = [];
+    const commentRootSet = new Set(commentRoots);
 
     for (const commentEl of commentRoots) {
-      const links = Array.from(commentEl.querySelectorAll('a[href]'));
+      const nestedRoots = commentRoots.filter((cr) => cr !== commentEl && commentEl.contains(cr));
+      const links = Array.from(commentEl.querySelectorAll('a[href]')).filter(
+        (a) => !isInsideNestedComment(a, commentEl, commentRootSet)
+      );
       let commentId = '';
       let authorName = '';
       let authorUrl = '';
 
       for (const a of links) {
         const href = a.href || '';
-        const cidMatch = href.match(/[?&](?:comment_id|reply_comment_id)=([^&#]+)/);
-        if (cidMatch && !commentId) {
+        const replyMatch = href.match(/[?&]reply_comment_id=([^&#]+)/);
+        const cidMatch = href.match(/[?&]comment_id=([^&#]+)/);
+        if (replyMatch && (!commentId || !commentId.startsWith('r_'))) {
+          commentId = 'r_' + replyMatch[1];
+        } else if (cidMatch && !commentId) {
           commentId = cidMatch[1];
         }
         if (
@@ -1160,11 +1289,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         }
       }
 
-      const textBlocks = Array.from(commentEl.querySelectorAll('div[dir="auto"], span[dir="auto"]'));
+      const textBlocks = Array.from(commentEl.querySelectorAll('div[dir="auto"], span[dir="auto"]')).filter(
+        (blk) => !isInsideNestedComment(blk, commentEl, commentRootSet)
+      );
       const textParts = [];
       for (const blk of textBlocks) {
         if (blk.closest('a[href]') && (blk.textContent || '').trim() === authorName) continue;
-        const t = (blk.innerText || blk.textContent || '').trim();
+        const t = readTextWithEmojis(blk);
         if (
           t &&
           t !== authorName &&
@@ -1176,7 +1307,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         }
       }
       const content = textParts.join(' ').trim();
-      const assets = collectMediaAndStickers(commentEl, null);
+      const assets = collectMediaAndStickers(commentEl, nestedRoots);
 
       if (!content && assets.mediaUrls.length === 0 && assets.stickerUrls.length === 0) {
         continue;
@@ -1195,6 +1326,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (seenIds.has(commentId)) continue;
       seenIds.add(commentId);
 
+      const commentTs = extractCommentTimestamp(commentEl, commentRootSet);
       comments.push({
         commentId,
         authorName: authorName || 'ผู้แสดงความคิดเห็น',
@@ -1203,11 +1335,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         mediaUrls: assets.mediaUrls,
         stickerUrls: assets.stickerUrls,
         stickerLabels: assets.stickerLabels,
-        createdAt: extractCommentTimestamp(commentEl)
+        createdAt: commentTs.iso,
+        hasParsedTimestamp: commentTs.parsed
       });
     }
 
-    return comments.slice(0, 300);
+    comments.sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+    return comments.slice(0, 1000);
   }
 
   function pickBestFeedScope() {
@@ -1304,13 +1438,49 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   function expandComments() {
     let clicked = 0;
+
+    // 1. If a comment filter menu ("ความคิดเห็นทั้งหมด" / "All comments") is currently open, select it first
+    const menuItems = Array.from(
+      document.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"]')
+    );
+    for (const mi of menuItems) {
+      if (mi.dataset && mi.dataset.gplusExpanded === '1') continue;
+      const txt = (mi.textContent || '').replace(/\\s+/g, ' ').trim();
+      if (/^(?:ความคิดเห็นทั้งหมด|All comments)/i.test(txt)) {
+        try {
+          if (mi.dataset) mi.dataset.gplusExpanded = '1';
+          mi.click();
+          clicked++;
+          return clicked;
+        } catch (e) {}
+      }
+    }
+
+    // 2. Switch "เกี่ยวข้องที่สุด" / "Most relevant" dropdowns to reveal hidden comments
+    const filterButtons = Array.from(document.querySelectorAll('[role="button"], span[role="button"]'));
+    for (const btn of filterButtons) {
+      if (clicked >= 12) break;
+      if (btn.dataset && btn.dataset.gplusFilterClicked === '1') continue;
+      const txt = (btn.textContent || '').replace(/\\s+/g, ' ').trim();
+      if (/^(?:เกี่ยวข้องที่สุด|ความคิดเห็นที่เกี่ยวข้องมากที่สุด|Most relevant|Top comments)$/i.test(txt)) {
+        try {
+          if (btn.dataset) btn.dataset.gplusFilterClicked = '1';
+          btn.click();
+          clicked++;
+          return clicked;
+        } catch (e) {}
+      }
+    }
+
+    // 3. Expand all inline "View more comments", "View replies", and "See more" controls
     const buttons = Array.from(document.querySelectorAll('[role="button"], span[role="button"]'));
     for (const btn of buttons) {
-      if (clicked >= 120) break;
+      if (clicked >= 150) break;
       if (btn.dataset && btn.dataset.gplusExpanded === '1') continue;
-      const txt = (btn.textContent || '').trim();
+      if (btn.closest('a[href]')) continue;
+      const txt = (btn.textContent || '').replace(/\\s+/g, ' ').trim();
       if (
-        /^(ดูความคิดเห็นก่อนหน้า|ดูความคิดเห็นก่อนหน้านี้|แสดงความคิดเห็นก่อนหน้า|ดูความคิดเห็นทั้งหมด|ดูการตอบกลับก่อนหน้า|ดูการตอบกลับทั้งหมด|View previous comments|View all comments|View previous replies|View all replies|View more replies|More replies|More comments|ดูความคิดเห็นเพิ่มเติม|ดูอีก \\d+ ความคิดเห็น|View more comments|View \\d+ more comments|ดูเพิ่มเติม|See more|ดูการตอบกลับ \\d+ รายการ|View \\d+ repl(?:y|ies))$/i.test(
+        /^(?:ดูความคิดเห็นก่อนหน้า|ดูความคิดเห็นก่อนหน้านี้|แสดงความคิดเห็นก่อนหน้า|ดูความคิดเห็นทั้งหมด|ดูความคิดเห็นเพิ่มเติม|ดูความคิดเห็นทั้งหมด\\s*\\d+\\s*รายการ|ดูอีก\\s*\\d+\\s*(?:ความคิดเห็น|รายการ)|ดูความคิดเห็นอีก\\s*\\d+\\s*(?:รายการ|ความคิดเห็น)|แสดงความคิดเห็นเพิ่มเติม|ความคิดเห็นก่อนหน้า|ดูการตอบกลับก่อนหน้า|ดูการตอบกลับทั้งหมด|ดูการตอบกลับเพิ่มเติม|ดูการตอบกลับอีก\\s*\\d+\\s*(?:รายการ|คำตอบ)|ดูการตอบกลับ\\s*\\d+\\s*รายการ|ดู\\s*\\d+\\s*การตอบกลับ|ตอบกลับ\\s*\\d+\\s*รายการ|\\d+\\s*การตอบกลับ|View previous comments|View all comments|View more comments|View\\s+\\d+\\s+more comments|More comments|Show more comments|View all\\s+\\d+\\s+comments|View previous replies|View all replies|View more replies|More replies|View\\s+\\d+\\s+(?:more\\s+)?repl(?:y|ies)|\\d+\\s+repl(?:y|ies)|ดูเพิ่มเติม|See more)$/i.test(
           txt
         )
       ) {
@@ -1321,6 +1491,28 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         } catch (e) {}
       }
     }
+
+    // 4. For visible posts with a comment counter but zero rendered comments yet, click inline comment count toggle
+    const postContainers = findPostContainers();
+    for (const postRoot of postContainers) {
+      if (clicked >= 150) break;
+      if (getCommentRoots(postRoot).length > 0) continue;
+      const toggles = Array.from(postRoot.querySelectorAll('[role="button"], span[role="button"]'));
+      for (const btn of toggles) {
+        if (btn.dataset && btn.dataset.gplusToggleComments === '1') continue;
+        if (btn.closest('a[href]')) continue;
+        const txt = (btn.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (/^\\d+(?:[.,]\\d+)?[KkMm]?\\s*(?:ความคิดเห็น|Comments?)$/i.test(txt)) {
+          try {
+            if (btn.dataset) btn.dataset.gplusToggleComments = '1';
+            btn.click();
+            clicked++;
+            break;
+          } catch (e) {}
+        }
+      }
+    }
+
     return clicked;
   }
 
@@ -1496,11 +1688,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       const likeCount = likeMatch ? parseCount(likeMatch[1]) : 0;
       const commentCount = commentMatch ? parseCount(commentMatch[1]) : comments.length;
       const shareCount = shareMatch ? parseCount(shareMatch[1]) : 0;
+      const commentSig = comments.map((c) => c.commentId + ':' + (c.content || '').length).join(',');
       const snapshot = [
         postContent.length,
         postAssets.mediaUrls.length,
         postAssets.stickerUrls.length,
         comments.length,
+        commentSig,
         likeCount,
         commentCount,
         shareCount
@@ -1774,7 +1968,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             type: 'BRIDGE_STATE',
             payload: {
               connected: true,
-              version: '1.3.2',
+              version: '1.3.4',
               syncState: state.syncState || 'idle',
               syncProgress: state.syncProgress || '',
               lastSyncAt: state.lastSyncAt || null,

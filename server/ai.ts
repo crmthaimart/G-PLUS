@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { GoogleGenAI, Type } from '@google/genai';
-import type { KeywordRule, PostComment, SentimentLabel } from '../src/types.ts';
+import type { KeywordRule, PostComment, SentimentLabel } from '../src/types.js';
 
 export interface KeywordMatchResult {
   matchedTags: string[];
@@ -66,7 +66,7 @@ const MODELS_PRIORITY: string[] = process.env.GEMINI_MODELS
   ? process.env.GEMINI_MODELS.split(',')
       .map((model) => model.trim())
       .filter(Boolean)
-  : ['gemini-2.5-flash', 'gemini-2.0-flash'];
+  : ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
 const modelCooldownUntil = new Map<string, number>();
 
 function getCooldownKey(apiKey: string, model: string): string {

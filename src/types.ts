@@ -10,6 +10,7 @@ export type SentimentAnalysisState = 'analyzed' | 'pending' | 'error';
 export type UserRole = 'admin' | 'viewer';
 export type MenuKey =
   | 'dashboard'
+  | 'new_comments'
   | 'trends'
   | 'groups'
   | 'keywords'
@@ -63,6 +64,24 @@ export interface PostComment {
   stickerUrls: string[];
   stickerLabels?: string[];
   createdAt: string;
+  hasParsedTimestamp?: boolean;
+  firstSeenAt?: string;
+}
+
+export interface NewCommentItem {
+  postId: string;
+  fbPostId: string;
+  groupId: string;
+  groupName: string;
+  groupType: GroupType;
+  postAuthorName: string;
+  postContent: string;
+  postUrl: string;
+  postedAt: string;
+  postSentiment: SentimentLabel | null;
+  postIsCrisis: boolean;
+  postMatchedTags: string[];
+  comment: PostComment;
 }
 
 export interface FbPost {

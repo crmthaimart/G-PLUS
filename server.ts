@@ -20,15 +20,15 @@ import type {
   RolePermissionMap,
   SourceKind,
   UserRole,
-} from './src/types.ts';
+} from './src/types.js';
 import {
   analyzePostSentimentWithGemini,
   analyzePostsBatchWithGemini,
   GeminiQuotaError,
   isGeminiCooldownActive,
   matchKeywords,
-} from './server/ai.ts';
-import { dispatchAlerts, validateExternalWebhookUrl } from './server/alerts.ts';
+} from './server/ai.js';
+import { dispatchAlerts, validateExternalWebhookUrl } from './server/alerts.js';
 import {
   type AuthenticatedRequest,
   getEnvAdminPasscode,
@@ -42,16 +42,16 @@ import {
   sanitizeUser,
   signSessionToken,
   verifyPassword,
-} from './server/auth.ts';
-import { DEFAULT_ROLE_PERMISSIONS, loadDb, saveDb } from './server/db.ts';
-import { buildExtensionZipBuffer, getExtensionFiles } from './server/extensionBuilder.ts';
+} from './server/auth.js';
+import { DEFAULT_ROLE_PERMISSIONS, loadDb, saveDb } from './server/db.js';
+import { buildExtensionZipBuffer, getExtensionFiles } from './server/extensionBuilder.js';
 
 dotenv.config();
 
 const app = express();
 const requestedPort = Number(process.env.PORT || process.env.GPLUS_PORT);
 const PORT = Number.isInteger(requestedPort) && requestedPort > 0 && requestedPort < 65536 ? requestedPort : 3000;
-const HOST = process.env.HOST || process.env.GPLUS_HOST || '127.0.0.1';
+const HOST = process.env.HOST || process.env.GPLUS_HOST || '0.0.0.0';
 const MAX_INGEST_POSTS = 500;
 
 process.on('unhandledRejection', (reason) => {
@@ -60,7 +60,6 @@ process.on('unhandledRejection', (reason) => {
 
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'no-referrer');
   if (req.path.startsWith('/api/')) {
     res.setHeader('Cache-Control', 'no-store');
@@ -219,6 +218,7 @@ interface IncomingCommentPayload {
   stickerUrls?: string[];
   stickerLabels?: string[];
   createdAt?: string;
+  hasParsedTimestamp?: boolean;
 }
 
 interface IncomingPostPayload {
@@ -297,10 +297,12 @@ function sanitizeComments(rawComments: unknown, groupId: string): PostComment[] 
         item.createdAt && !Number.isNaN(Date.parse(item.createdAt))
           ? new Date(item.createdAt).toISOString()
           : new Date().toISOString(),
+      hasParsedTimestamp: Boolean(item.hasParsedTimestamp),
     });
   }
 
-  return result.slice(0, 300);
+  result.sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+  return result.slice(0, 1000);
 }
 
 let bgAiRunning = false;
@@ -471,14 +473,77 @@ async function processIngestedBatch(
       if (incomingComments.length > 0) {
         const existingComments = existing.comments || [];
         const commentMap = new Map(existingComments.map((c) => [c.commentId, c]));
+        let commentsChanged = false;
         for (const c of incomingComments) {
-          commentMap.set(c.commentId, c);
+          const prev = commentMap.get(c.commentId);
+          if (prev) {
+            const mergedMedia = Array.from(
+              new Set([...(prev.mediaUrls || []), ...(c.mediaUrls || [])])
+            ).slice(0, 12);
+            const mergedStickers = Array.from(
+              new Set([...(prev.stickerUrls || []), ...(c.stickerUrls || [])])
+            ).slice(0, 10);
+            const mergedStickerLabels = Array.from(
+              new Set([...(prev.stickerLabels || []), ...(c.stickerLabels || [])])
+            ).slice(0, 10);
+            const nextAuthorName =
+              c.authorName && c.authorName !== 'ผู้แสดงความคิดเห็น'
+                ? c.authorName
+                : prev.authorName;
+            const nextContent =
+              c.content && c.content.length > prev.content.length ? c.content : prev.content;
+            const nextCreatedAt =
+              c.hasParsedTimestamp || !prev.hasParsedTimestamp ? c.createdAt : prev.createdAt;
+            const nextHasParsedTimestamp = Boolean(
+              c.hasParsedTimestamp || prev.hasParsedTimestamp
+            );
+
+            if (
+              nextAuthorName !== prev.authorName ||
+              nextContent !== prev.content ||
+              mergedMedia.length !== (prev.mediaUrls || []).length ||
+              mergedStickers.length !== (prev.stickerUrls || []).length ||
+              (c.hasParsedTimestamp &&
+                (!prev.hasParsedTimestamp || nextCreatedAt !== prev.createdAt))
+            ) {
+              commentsChanged = true;
+            }
+
+            commentMap.set(c.commentId, {
+              ...prev,
+              authorName: nextAuthorName,
+              authorUrl: c.authorUrl || prev.authorUrl,
+              content: nextContent,
+              mediaUrls: mergedMedia,
+              stickerUrls: mergedStickers,
+              stickerLabels: mergedStickerLabels,
+              createdAt: nextCreatedAt,
+              hasParsedTimestamp: nextHasParsedTimestamp,
+              firstSeenAt: prev.firstSeenAt || prev.createdAt || nowIso,
+            });
+          } else {
+            commentMap.set(c.commentId, {
+              ...c,
+              firstSeenAt: nowIso,
+            });
+            commentsChanged = true;
+          }
         }
-        existing.comments = Array.from(commentMap.values()).slice(0, 300);
+        const mergedComments = Array.from(commentMap.values()).sort((a, b) => {
+          const diff = (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
+          if (diff !== 0) return diff;
+          return (
+            (Date.parse(b.firstSeenAt || b.createdAt) || 0) -
+            (Date.parse(a.firstSeenAt || a.createdAt) || 0)
+          );
+        });
+        existing.comments = mergedComments.length > 1000 ? mergedComments.slice(0, 1000) : mergedComments;
         const kwMerged = matchKeywords(existing.postContent, db.keywords, existing.comments);
         existing.matchedTags = kwMerged.matchedTags;
         existing.isCrisis = kwMerged.isCrisis;
-        didUpdate = true;
+        if (commentsChanged) {
+          didUpdate = true;
+        }
       }
 
       if (didUpdate) updated++;
@@ -492,6 +557,13 @@ async function processIngestedBatch(
       (targetGroup?.sourceKind === 'page'
         ? `https://www.facebook.com/${groupIdInput}`
         : `https://www.facebook.com/groups/${groupIdInput}/`);
+
+    const trackedComments: PostComment[] = incomingComments
+      .map((c) => ({
+        ...c,
+        firstSeenAt: nowIso,
+      }))
+      .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
 
     const newPost: FbPost = {
       id: `post-${crypto.randomBytes(6).toString('hex')}`,
@@ -508,7 +580,7 @@ async function processIngestedBatch(
       mediaUrls: safeMediaUrls,
       stickerUrls: safeStickerUrls,
       stickerLabels: safeStickerLabels,
-      comments: incomingComments,
+      comments: trackedComments,
       postUrl:
         typeof item.postUrl === 'string' && /^https?:\/\//i.test(item.postUrl)
           ? item.postUrl
@@ -863,7 +935,17 @@ app.put('/api/permissions', requirePermission('users', 'edit'), (req, res) => {
   }
 
   const db = loadDb();
-  const validMenus: MenuKey[] = ['dashboard', 'trends', 'groups', 'keywords', 'alerts', 'extension', 'docs', 'users'];
+  const validMenus: MenuKey[] = [
+    'dashboard',
+    'new_comments',
+    'trends',
+    'groups',
+    'keywords',
+    'alerts',
+    'extension',
+    'docs',
+    'users',
+  ];
   const validLevels: PermissionLevel[] = ['edit', 'view', 'hidden'];
 
   for (const role of ['admin', 'viewer'] as UserRole[]) {
@@ -929,7 +1011,22 @@ app.get('/api/dashboard', requirePermission('dashboard', 'view'), (req, res) => 
       }
       return true;
     })
-    .sort((a, b) => Date.parse(b.postedAt) - Date.parse(a.postedAt));
+    .sort((a, b) => {
+      const diff = (Date.parse(b.postedAt) || 0) - (Date.parse(a.postedAt) || 0);
+      if (diff !== 0) return diff;
+      return (Date.parse(b.scrapedAt) || 0) - (Date.parse(a.scrapedAt) || 0);
+    })
+    .map((p) => ({
+      ...p,
+      comments: [...(p.comments || [])].sort((a, b) => {
+        const diff = (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
+        if (diff !== 0) return diff;
+        return (
+          (Date.parse(b.firstSeenAt || b.createdAt) || 0) -
+          (Date.parse(a.firstSeenAt || a.createdAt) || 0)
+        );
+      }),
+    }));
 
   const groupMap = new Map<
     string,
@@ -1001,6 +1098,141 @@ app.get('/api/dashboard', requirePermission('dashboard', 'view'), (req, res) => 
     metrics,
     groupOptions: db.groups.map((g) => ({ groupId: g.groupId, name: g.name, type: g.type })),
     tagOptions: Array.from(new Set(db.keywords.map((k) => k.tagLabel || k.keyword))),
+  });
+});
+
+// ---------- New Comments Feed (ป้องกันคอมเมนต์หลุด) ----------
+const bangkokDateFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok' });
+
+function toBangkokDateKey(iso: string): string {
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return '';
+  return bangkokDateFormatter.format(new Date(ms));
+}
+
+function getNewCommentsSummary(posts: FbPost[]) {
+  const nowMs = Date.now();
+  const todayKey = bangkokDateFormatter.format(new Date(nowMs));
+  const cutoff24h = nowMs - 24 * 3600 * 1000;
+  let totalComments = 0;
+  let todayCount = 0;
+  let last24hCount = 0;
+  let crisisCount = 0;
+
+  for (const post of posts) {
+    for (const c of post.comments || []) {
+      totalComments++;
+      const commentIso = c.createdAt || c.firstSeenAt || '';
+      const commentMs = Date.parse(commentIso);
+      if (toBangkokDateKey(commentIso) === todayKey) {
+        todayCount++;
+      }
+      if (!Number.isNaN(commentMs) && commentMs >= cutoff24h) {
+        last24hCount++;
+      }
+      if (post.isCrisis) {
+        crisisCount++;
+      }
+    }
+  }
+
+  return { totalComments, todayCount, last24hCount, crisisCount };
+}
+
+app.get('/api/comments/new/count', requirePermission('new_comments', 'view'), (_req, res) => {
+  const db = loadDb();
+  res.json(getNewCommentsSummary(db.posts));
+});
+
+app.get('/api/comments/new', requirePermission('new_comments', 'view'), (req, res) => {
+  const db = loadDb();
+  const range = String(req.query.range || 'all').trim();
+  const groupId = String(req.query.groupId || '').trim();
+  const search = String(req.query.search || '').trim().toLowerCase();
+  const crisisOnly = req.query.crisisOnly === 'true';
+  const from = String(req.query.from || '').trim();
+  const to = String(req.query.to || '').trim();
+
+  const nowMs = Date.now();
+  const todayKey = bangkokDateFormatter.format(new Date(nowMs));
+  let cutoffMs = 0;
+  if (range === '24h') cutoffMs = nowMs - 24 * 3600 * 1000;
+  else if (range === '7d') cutoffMs = nowMs - 7 * 24 * 3600 * 1000;
+  else if (range === '15d') cutoffMs = nowMs - 15 * 24 * 3600 * 1000;
+
+  const summary = getNewCommentsSummary(db.posts);
+
+  const items: Array<{
+    postId: string;
+    fbPostId: string;
+    groupId: string;
+    groupName: string;
+    groupType: GroupType;
+    postAuthorName: string;
+    postContent: string;
+    postUrl: string;
+    postedAt: string;
+    postSentiment: FbPost['sentiment'];
+    postIsCrisis: boolean;
+    postMatchedTags: string[];
+    comment: PostComment;
+  }> = [];
+
+  for (const post of db.posts) {
+    for (const c of post.comments || []) {
+      const commentIso = c.createdAt || c.firstSeenAt || '';
+      const commentMs = Date.parse(commentIso);
+      const commentDateKey = toBangkokDateKey(commentIso);
+      if (range === 'today' && commentDateKey !== todayKey) continue;
+      if (cutoffMs && (Number.isNaN(commentMs) || commentMs < cutoffMs)) continue;
+      if (from && (!commentDateKey || commentDateKey < from)) continue;
+      if (to && (!commentDateKey || commentDateKey > to)) continue;
+      if (groupId && post.groupId !== groupId) continue;
+      if (crisisOnly && !post.isCrisis) continue;
+      if (search) {
+        const hay = `${c.authorName} ${c.content} ${post.postContent} ${post.groupName} ${post.authorName}`.toLowerCase();
+        if (!hay.includes(search)) continue;
+      }
+
+      items.push({
+        postId: post.id,
+        fbPostId: post.postId,
+        groupId: post.groupId,
+        groupName: post.groupName,
+        groupType: post.groupType,
+        postAuthorName: post.authorName,
+        postContent: post.postContent,
+        postUrl: post.postUrl,
+        postedAt: post.postedAt,
+        postSentiment: post.sentiment,
+        postIsCrisis: post.isCrisis,
+        postMatchedTags: post.matchedTags,
+        comment: {
+          ...c,
+          createdAt: commentIso,
+          firstSeenAt: c.firstSeenAt || commentIso,
+        },
+      });
+    }
+  }
+
+  items.sort((a, b) => {
+    const ta = Date.parse(a.comment.createdAt);
+    const tb = Date.parse(b.comment.createdAt);
+    const diff = (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+    if (diff !== 0) return diff;
+    const sa = Date.parse(a.comment.firstSeenAt || a.comment.createdAt);
+    const sb = Date.parse(b.comment.firstSeenAt || b.comment.createdAt);
+    return (Number.isNaN(sb) ? 0 : sb) - (Number.isNaN(sa) ? 0 : sa);
+  });
+
+  res.json({
+    items,
+    counts: {
+      totalMatched: items.length,
+      ...summary,
+    },
+    groupOptions: db.groups.map((g) => ({ groupId: g.groupId, name: g.name, type: g.type })),
   });
 });
 
@@ -1726,7 +1958,8 @@ async function startServer() {
   loadDb();
 
   if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
+    const viteModuleName = 'vite';
+    const { createServer: createViteServer } = await import(/* @vite-ignore */ viteModuleName);
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

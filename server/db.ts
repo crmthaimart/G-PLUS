@@ -13,7 +13,7 @@ import {
   RolePermissionMap,
   UserAccount,
   UserRole,
-} from '../src/types.ts';
+} from '../src/types.js';
 
 export interface StoredUser extends UserAccount {
   passwordHash: string;
@@ -144,6 +144,7 @@ export function getOrCreateSessionSecret(): string {
 export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, RolePermissionMap> = {
   admin: {
     dashboard: 'edit',
+    new_comments: 'edit',
     trends: 'edit',
     groups: 'edit',
     keywords: 'edit',
@@ -154,6 +155,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, RolePermissionMap> = {
   },
   viewer: {
     dashboard: 'view',
+    new_comments: 'view',
     trends: 'view',
     groups: 'view',
     keywords: 'view',
