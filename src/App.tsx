@@ -10,6 +10,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Tag,
+  TrendingUp,
   X,
 } from 'lucide-react';
 import { fetchAuthStatus, setAuthToken } from './api';
@@ -20,6 +21,7 @@ import { DocsView } from './components/DocsView';
 import { ExtensionView } from './components/ExtensionView';
 import { GroupsView } from './components/GroupsView';
 import { KeywordsView } from './components/KeywordsView';
+import { TrendsView } from './components/TrendsView';
 import { UsersPermissionsView } from './components/UsersPermissionsView';
 import { useExtensionSync } from './hooks/useExtensionSync';
 import type { MenuKey, RolePermissionMap, UserAccount, UserRole } from './types';
@@ -32,6 +34,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { key: 'trends', label: 'Trend Analytics', icon: TrendingUp },
   { key: 'groups', label: 'กลุ่มเป้าหมาย', icon: FolderKanban },
   { key: 'keywords', label: 'คำสำคัญ & AI', icon: Tag },
   { key: 'alerts', label: 'แจ้งเตือน', icon: Bell },
@@ -266,8 +269,8 @@ export default function App() {
               className="hidden md:flex items-center gap-1.5 whitespace-nowrap"
               title={
                 bridge.connected
-                  ? `Chrome Extension v${bridge.version || '1.3.1'} เชื่อมต่อแล้ว`
-                  : 'ยังไม่ตรวจพบ Extension Bridge (ดาวน์โหลด v1.3.1 และ Reload ใน chrome://extensions)'
+                  ? `Chrome Extension v${bridge.version || '1.3.2'} เชื่อมต่อแล้ว`
+                  : 'ยังไม่ตรวจพบ Extension Bridge (ดาวน์โหลด v1.3.2 และ Reload ใน chrome://extensions)'
               }
             >
               <span
@@ -354,6 +357,7 @@ export default function App() {
                   isSyncRunning={isSyncRunning}
                 />
               )}
+              {activeMenu === 'trends' && <TrendsView />}
               {activeMenu === 'groups' && (
                 <GroupsView
                   canEdit={canEdit}

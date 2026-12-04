@@ -14,7 +14,7 @@ export function getExtensionFiles(serverOrigin: string, extensionToken: string):
     {
       manifest_version: 3,
       name: 'G-PLUS Facebook Group Collector',
-      version: '1.3.1',
+      version: '1.3.2',
       description:
         'ดึงโพสต์ คอมเมนต์ รูปภาพ และสติกเกอร์จากกลุ่ม/เพจ Facebook ทั้งกลุ่มปิดและสาธารณะส่งเข้า G-PLUS อัตโนมัติ',
       permissions: ['storage', 'alarms', 'tabs', 'scripting'],
@@ -267,7 +267,7 @@ async function waitInitialFeed(tabId) {
   await chrome.scripting.executeScript({
     target: { tabId },
     func: async () => {
-      const deadline = Date.now() + 11500;
+      const deadline = Date.now() + 20000;
       let nudged = false;
       while (Date.now() < deadline) {
         const hasPosts = document.querySelector(
@@ -275,7 +275,7 @@ async function waitInitialFeed(tabId) {
         );
         const hasLogin = document.querySelector('form[action*="login"], input[name="pass"], #login_form');
         if (hasPosts || hasLogin) break;
-        if (!nudged && Date.now() > deadline - 7500) {
+        if (!nudged && Date.now() > deadline - 14000) {
           nudged = true;
           try { window.scrollBy(0, 450); } catch (_e) {}
         }
@@ -290,6 +290,13 @@ async function scrapeTabHistory(cfg, tabId, fallbackGroupId, fallbackGroupName, 
   await waitInitialFeed(tabId);
   await ensureContentScript(tabId);
 
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    func: () => {
+      window.__gplusIncremental = true;
+    }
+  });
+
   const days = Math.max(15, Number(historyDays) || 15);
   const cutoffMs = Date.now() - days * 24 * 60 * 60 * 1000;
   const collectedMap = new Map();
@@ -298,12 +305,12 @@ async function scrapeTabHistory(cfg, tabId, fallbackGroupId, fallbackGroupName, 
   let resolvedGroupId = fallbackGroupId;
   let resolvedGroupName = fallbackGroupName;
 
-  for (let step = 0; step < 48; step++) {
+  for (let step = 0; step < 120; step++) {
     await chrome.scripting.executeScript({
       target: { tabId },
       func: () => (window.__gplusExpandComments ? window.__gplusExpandComments() : 0)
     });
-    await new Promise((r) => setTimeout(r, step === 0 ? 1500 : 1100));
+    await new Promise((r) => setTimeout(r, step === 0 ? 2000 : 1400));
 
     const results = await chrome.scripting.executeScript({
       target: { tabId },
@@ -336,15 +343,29 @@ async function scrapeTabHistory(cfg, tabId, fallbackGroupId, fallbackGroupName, 
       if (!existing) {
         collectedMap.set(p.postId, p);
       } else {
-        const mergedComments = Array.isArray(p.comments) && p.comments.length >= (existing.comments ? existing.comments.length : 0)
-          ? p.comments
-          : existing.comments || [];
+        const commentMap = new Map();
+        for (const c of existing.comments || []) commentMap.set(c.commentId, c);
+        for (const c of p.comments || []) {
+          const prev = commentMap.get(c.commentId);
+          commentMap.set(c.commentId, prev ? { ...prev, ...c } : c);
+        }
+        const mergedComments = Array.from(commentMap.values());
+        const mergedMedia = Array.from(new Set([...(existing.mediaUrls || []), ...(p.mediaUrls || [])])).slice(0, 30);
+        const mergedStickers = Array.from(new Set([...(existing.stickerUrls || []), ...(p.stickerUrls || [])])).slice(0, 12);
+        const mergedStickerLabels = Array.from(new Set([...(existing.stickerLabels || []), ...(p.stickerLabels || [])])).slice(0, 12);
         collectedMap.set(p.postId, {
           ...existing,
           ...p,
+          authorName:
+            p.authorName && p.authorName !== 'สมาชิกกลุ่ม/เพจ Facebook'
+              ? p.authorName
+              : existing.authorName,
           postedAt: p.hasParsedTimestamp ? p.postedAt : existing.postedAt,
           hasParsedTimestamp: p.hasParsedTimestamp || existing.hasParsedTimestamp,
-          comments: mergedComments
+          comments: mergedComments,
+          mediaUrls: mergedMedia,
+          stickerUrls: mergedStickers,
+          stickerLabels: mergedStickerLabels
         });
       }
     }
@@ -392,19 +413,19 @@ async function scrapeTabHistory(cfg, tabId, fallbackGroupId, fallbackGroupName, 
       stallCount = 0;
     }
     lastScrollHeight = Math.max(lastScrollHeight, curHeight);
-    if (stallCount >= 5) {
+    if (stallCount >= 8) {
       break;
     }
 
     await chrome.scripting.executeScript({
       target: { tabId },
       func: (stepIdx) => {
-        const jump = stepIdx === 0 ? 1000 : 1800;
+        const jump = stepIdx === 0 ? 1400 : 2400;
         window.scrollBy({ top: jump, behavior: 'auto' });
       },
       args: [step]
     });
-    await new Promise((r) => setTimeout(r, stallCount > 0 ? 2500 : 1800));
+    await new Promise((r) => setTimeout(r, stallCount > 0 ? 3200 : 2200));
   }
 
   const allPosts = Array.from(collectedMap.values())
@@ -1099,9 +1120,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     }
 
     return {
-      mediaUrls: Array.from(mediaSet).slice(0, 10),
-      stickerUrls: Array.from(stickerSet).slice(0, 6),
-      stickerLabels: Array.from(stickerLabelSet).slice(0, 6)
+      mediaUrls: Array.from(mediaSet).slice(0, 30),
+      stickerUrls: Array.from(stickerSet).slice(0, 12),
+      stickerLabels: Array.from(stickerLabelSet).slice(0, 12)
     };
   }
 
@@ -1125,7 +1146,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         }
         if (
           !authorName &&
-          (href.includes('/user/') ||
+          (isProfileHref(href) ||
+            href.includes('/user/') ||
             href.includes('profile.php') ||
             a.querySelector('span[dir="auto"]') ||
             a.getAttribute('role') === 'link')
@@ -1185,7 +1207,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       });
     }
 
-    return comments.slice(0, 50);
+    return comments.slice(0, 300);
   }
 
   function pickBestFeedScope() {
@@ -1284,11 +1306,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     let clicked = 0;
     const buttons = Array.from(document.querySelectorAll('[role="button"], span[role="button"]'));
     for (const btn of buttons) {
-      if (clicked >= 24) break;
+      if (clicked >= 120) break;
       if (btn.dataset && btn.dataset.gplusExpanded === '1') continue;
       const txt = (btn.textContent || '').trim();
       if (
-        /^(ดูความคิดเห็นเพิ่มเติม|ดูอีก \\d+ ความคิดเห็น|View more comments|View \\d+ more comments|ดูเพิ่มเติม|See more|ดูการตอบกลับ \\d+ รายการ|View \\d+ repl(?:y|ies))$/i.test(
+        /^(ดูความคิดเห็นก่อนหน้า|ดูความคิดเห็นก่อนหน้านี้|แสดงความคิดเห็นก่อนหน้า|ดูความคิดเห็นทั้งหมด|ดูการตอบกลับก่อนหน้า|ดูการตอบกลับทั้งหมด|View previous comments|View all comments|View previous replies|View all replies|View more replies|More replies|More comments|ดูความคิดเห็นเพิ่มเติม|ดูอีก \\d+ ความคิดเห็น|View more comments|View \\d+ more comments|ดูเพิ่มเติม|See more|ดูการตอบกลับ \\d+ รายการ|View \\d+ repl(?:y|ies))$/i.test(
           txt
         )
       ) {
@@ -1302,12 +1324,36 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return clicked;
   }
 
+  function isProfileHref(href) {
+    try {
+      const u = new URL(href, window.location.origin);
+      if (!u.hostname.endsWith('facebook.com')) return false;
+      if (u.pathname === '/profile.php') return Boolean(u.searchParams.get('id'));
+      const parts = u.pathname.split('/').filter(Boolean);
+      if (parts.length !== 1) return false;
+      const reserved = [
+        'groups', 'posts', 'photo.php', 'photo', 'watch', 'reel', 'video', 'share',
+        'hashtag', 'search', 'events', 'marketplace', 'gaming', 'stories',
+        'permalink.php', 'plugins', 'login', 'help', 'policies', 'privacy'
+      ];
+      if (reserved.indexOf(parts[0]) !== -1) return false;
+      return /^[A-Za-z0-9._-]+$/.test(parts[0]);
+    } catch (e) {
+      return false;
+    }
+  }
+
   function extractGroupPosts() {
     const groupId = extractTargetIdFromLocation();
     const h1 = document.querySelector('h1');
     const groupName =
       (h1 && h1.textContent ? h1.textContent.trim() : '') ||
       document.title.replace(/\\s*\\|\\s*Facebook.*$/i, '').trim();
+
+    if (window.__gplusIncremental !== true) {
+      window.__gplusSnapshots = {};
+    }
+    if (!window.__gplusSnapshots) window.__gplusSnapshots = {};
 
     const postContainers = findPostContainers();
     const seen = new Set();
@@ -1349,6 +1395,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         if (!authorName) {
           const isProfileNode =
             a.closest('[data-ad-rendering-role="profile_name"], h2, h3, h4, strong') ||
+            isProfileHref(href) ||
             href.includes('/user/') ||
             href.includes('profile.php');
           if (isProfileNode) {
@@ -1427,7 +1474,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         const seedKey = [
           groupId,
           authorName,
-          postContent.slice(0, 140),
+          postContent.slice(0, 80),
           postAssets.mediaUrls[0] || postAssets.stickerUrls[0] || ''
         ].join(':');
         postId = 'fb_' + hashId(seedKey);
@@ -1445,6 +1492,21 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       const shareMatch = fullText.match(/(\\d+(?:[.,]\\d+)?[KkMm]?)\\s*(?:แชร์|Shares?)/i);
 
       const ts = extractPostTimestamp(postRoot, commentRoots);
+
+      const likeCount = likeMatch ? parseCount(likeMatch[1]) : 0;
+      const commentCount = commentMatch ? parseCount(commentMatch[1]) : comments.length;
+      const shareCount = shareMatch ? parseCount(shareMatch[1]) : 0;
+      const snapshot = [
+        postContent.length,
+        postAssets.mediaUrls.length,
+        postAssets.stickerUrls.length,
+        comments.length,
+        likeCount,
+        commentCount,
+        shareCount
+      ].join('|');
+      if (window.__gplusSnapshots[postId] === snapshot) continue;
+      window.__gplusSnapshots[postId] = snapshot;
 
       posts.push({
         postId,
@@ -1471,7 +1533,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     }
 
     posts.sort((a, b) => Date.parse(b.postedAt) - Date.parse(a.postedAt));
-    return posts.slice(0, 250);
+    return posts;
   }
 
   function inspectPage() {
@@ -1712,7 +1774,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             type: 'BRIDGE_STATE',
             payload: {
               connected: true,
-              version: '1.3.1',
+              version: '1.3.2',
               syncState: state.syncState || 'idle',
               syncProgress: state.syncProgress || '',
               lastSyncAt: state.lastSyncAt || null,

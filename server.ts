@@ -49,9 +49,67 @@ import { buildExtensionZipBuffer, getExtensionFiles } from './server/extensionBu
 dotenv.config();
 
 const app = express();
-const PORT = 3000;
+const requestedPort = Number(process.env.PORT || process.env.GPLUS_PORT);
+const PORT = Number.isInteger(requestedPort) && requestedPort > 0 && requestedPort < 65536 ? requestedPort : 3000;
+const HOST = process.env.HOST || process.env.GPLUS_HOST || '127.0.0.1';
+const MAX_INGEST_POSTS = 500;
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[G-PLUS] Unhandled promise rejection:', reason);
+});
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  if (req.path.startsWith('/api/')) {
+    res.setHeader('Cache-Control', 'no-store');
+  }
+  next();
+});
 
 app.use(express.json({ limit: '10mb' }));
+
+type AsyncRoute = (
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) => Promise<unknown>;
+
+/** Express 4 does not catch rejected promises in async handlers; route them to the error middleware. */
+function asyncHandler(handler: AsyncRoute): express.RequestHandler {
+  return (req, res, next) => {
+    handler(req, res, next).catch(next);
+  };
+}
+
+const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 10;
+
+function isLoginBlocked(key: string): boolean {
+  const entry = loginAttempts.get(key);
+  if (!entry) return false;
+  if (entry.resetAt <= Date.now()) {
+    loginAttempts.delete(key);
+    return false;
+  }
+  return entry.count >= LOGIN_MAX_ATTEMPTS;
+}
+
+function recordLoginFailure(key: string): void {
+  const now = Date.now();
+  const entry = loginAttempts.get(key);
+  if (!entry || entry.resetAt <= now) {
+    loginAttempts.set(key, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
+    return;
+  }
+  entry.count += 1;
+}
+
+function clearLoginFailures(key: string): void {
+  loginAttempts.delete(key);
+}
 
 // Restricted CORS only for Chrome Extension ingestion routes authenticated via X-Extension-Token
 function extensionCors(req: express.Request, res: express.Response, next: express.NextFunction) {
@@ -204,10 +262,10 @@ function sanitizeComments(rawComments: unknown, groupId: string): PostComment[] 
     if (!raw || typeof raw !== 'object') continue;
     const item = raw as IncomingCommentPayload;
     const content = String(item.content || '').trim();
-    const mediaUrls = sanitizeHttpUrls(item.mediaUrls, 6);
-    const stickerUrls = sanitizeHttpUrls(item.stickerUrls, 4);
+    const mediaUrls = sanitizeHttpUrls(item.mediaUrls, 12);
+    const stickerUrls = sanitizeHttpUrls(item.stickerUrls, 10);
     const stickerLabels = Array.isArray(item.stickerLabels)
-      ? item.stickerLabels.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).slice(0, 4)
+      ? item.stickerLabels.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).slice(0, 10)
       : [];
 
     if (!content && mediaUrls.length === 0 && stickerUrls.length === 0) continue;
@@ -242,7 +300,7 @@ function sanitizeComments(rawComments: unknown, groupId: string): PostComment[] 
     });
   }
 
-  return result.slice(0, 60);
+  return result.slice(0, 300);
 }
 
 let bgAiRunning = false;
@@ -365,10 +423,10 @@ async function processIngestedBatch(
 
   for (const item of sortedIncoming) {
     const content = String(item.postContent || '').trim();
-    const safeMediaUrls = sanitizeHttpUrls(item.mediaUrls, 10);
-    const safeStickerUrls = sanitizeHttpUrls(item.stickerUrls, 6);
+    const safeMediaUrls = sanitizeHttpUrls(item.mediaUrls, 30);
+    const safeStickerUrls = sanitizeHttpUrls(item.stickerUrls, 12);
     const safeStickerLabels = Array.isArray(item.stickerLabels)
-      ? item.stickerLabels.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).slice(0, 6)
+      ? item.stickerLabels.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).slice(0, 12)
       : [];
     const incomingComments = sanitizeComments(item.comments, groupIdInput);
 
@@ -405,10 +463,10 @@ async function processIngestedBatch(
       }
 
       if (safeMediaUrls.length > 0) {
-        existing.mediaUrls = Array.from(new Set([...(existing.mediaUrls || []), ...safeMediaUrls])).slice(0, 10);
+        existing.mediaUrls = Array.from(new Set([...(existing.mediaUrls || []), ...safeMediaUrls])).slice(0, 30);
       }
       if (safeStickerUrls.length > 0) {
-        existing.stickerUrls = Array.from(new Set([...(existing.stickerUrls || []), ...safeStickerUrls])).slice(0, 6);
+        existing.stickerUrls = Array.from(new Set([...(existing.stickerUrls || []), ...safeStickerUrls])).slice(0, 12);
       }
       if (incomingComments.length > 0) {
         const existingComments = existing.comments || [];
@@ -416,7 +474,7 @@ async function processIngestedBatch(
         for (const c of incomingComments) {
           commentMap.set(c.commentId, c);
         }
-        existing.comments = Array.from(commentMap.values()).slice(0, 80);
+        existing.comments = Array.from(commentMap.values()).slice(0, 300);
         const kwMerged = matchKeywords(existing.postContent, db.keywords, existing.comments);
         existing.matchedTags = kwMerged.matchedTags;
         existing.isCrisis = kwMerged.isCrisis;
@@ -565,7 +623,24 @@ async function processIngestedBatch(
 
 // ---------- Health ----------
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'g-plus', timestamp: new Date().toISOString() });
+  let posts = 0;
+  let groups = 0;
+  let dbReady = true;
+  try {
+    const db = loadDb();
+    posts = db.posts.length;
+    groups = db.groups.length;
+  } catch {
+    dbReady = false;
+  }
+  res.status(dbReady ? 200 : 503).json({
+    ok: dbReady,
+    service: 'g-plus',
+    timestamp: new Date().toISOString(),
+    uptimeSeconds: Math.round(process.uptime()),
+    posts,
+    groups,
+  });
 });
 
 // ---------- Auth & Setup ----------
@@ -634,11 +709,17 @@ app.post('/api/auth/setup', (req, res) => {
 app.post('/api/auth/login', (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
+  const attemptKey = `${req.ip || 'unknown'}|${email}`;
+  if (isLoginBlocked(attemptKey)) {
+    res.status(429).json({ error: 'เข้าสู่ระบบผิดพลาดหลายครั้งเกินไป กรุณารออีก 15 นาที' });
+    return;
+  }
   const db = loadDb();
   const envPass = getEnvAdminPasscode();
 
   if (envPass && password === envPass && (!email || email === 'admin@gplus.local' || email === 'admin')) {
     const token = signSessionToken('env-admin', 'admin');
+    clearLoginFailures(attemptKey);
     res.json({
       token,
       user: {
@@ -657,10 +738,12 @@ app.post('/api/auth/login', (req, res) => {
 
   const user = db.users.find((u) => u.email.toLowerCase() === email);
   if (!user || !user.isActive || !verifyPassword(password, user.passwordHash)) {
+    recordLoginFailure(attemptKey);
     res.status(401).json({ error: 'อีเมลหรือรหัสผ่านไม่ถูกต้อง' });
     return;
   }
 
+  clearLoginFailures(attemptKey);
   user.lastLoginAt = new Date().toISOString();
   saveDb(db);
 
@@ -780,7 +863,7 @@ app.put('/api/permissions', requirePermission('users', 'edit'), (req, res) => {
   }
 
   const db = loadDb();
-  const validMenus: MenuKey[] = ['dashboard', 'groups', 'keywords', 'alerts', 'extension', 'docs', 'users'];
+  const validMenus: MenuKey[] = ['dashboard', 'trends', 'groups', 'keywords', 'alerts', 'extension', 'docs', 'users'];
   const validLevels: PermissionLevel[] = ['edit', 'view', 'hidden'];
 
   for (const role of ['admin', 'viewer'] as UserRole[]) {
@@ -973,7 +1056,7 @@ app.post('/api/posts/:id/analyze', requirePermission('dashboard', 'edit'), async
   }
 });
 
-app.post('/api/posts/analyze-pending', requirePermission('dashboard', 'edit'), async (_req, res) => {
+app.post('/api/posts/analyze-pending', requirePermission('dashboard', 'edit'), asyncHandler(async (_req, res) => {
   const db = loadDb();
   const targets = db.posts
     .filter((p) => p.sentimentState !== 'analyzed')
@@ -1030,7 +1113,7 @@ app.post('/api/posts/analyze-pending', requirePermission('dashboard', 'edit'), a
     return;
   }
   res.json({ analyzed, failed, message: hitQuota ? lastError : undefined });
-});
+}));
 
 app.patch('/api/posts/:id/metrics', requirePermission('dashboard', 'edit'), (req, res) => {
   const db = loadDb();
@@ -1471,16 +1554,16 @@ app.post('/api/extension/rotate-token', requirePermission('extension', 'edit'), 
   res.json({ extensionToken: db.settings.extensionToken });
 });
 
-app.get('/api/extension/download', requirePermission('extension', 'view'), async (req, res) => {
+app.get('/api/extension/download', requirePermission('extension', 'view'), asyncHandler(async (req, res) => {
   const db = loadDb();
   const origin = getServerOrigin(req);
   const zipBuffer = await buildExtensionZipBuffer(origin, db.settings.extensionToken);
   res.setHeader('Content-Type', 'application/zip');
   res.setHeader('Content-Disposition', 'attachment; filename="g-plus-chrome-extension.zip"');
   res.send(zipBuffer);
-});
+}));
 
-app.post('/api/extension/test-ingest', requirePermission('extension', 'edit'), async (req, res) => {
+app.post('/api/extension/test-ingest', requirePermission('extension', 'edit'), asyncHandler(async (req, res) => {
   const groupId = String(req.body?.groupId || '772038022637456').trim();
   const groupName = String(req.body?.groupName || '').trim();
   const postContent = String(req.body?.postContent || '').trim();
@@ -1531,7 +1614,7 @@ app.post('/api/extension/test-ingest', requirePermission('extension', 'edit'), a
   );
 
   res.status(201).json(result);
-});
+}));
 
 // External Chrome Extension APIs (protected by X-Extension-Token)
 app.options('/api/extension/groups', extensionCors);
@@ -1550,7 +1633,7 @@ app.get('/api/extension/groups', extensionCors, requireExtensionToken, (_req, re
 });
 
 app.options('/api/ingest', extensionCors);
-app.post('/api/ingest', extensionCors, requireExtensionToken, async (req, res) => {
+app.post('/api/ingest', extensionCors, requireExtensionToken, asyncHandler(async (req, res) => {
   const groupId = String(req.body?.groupId || '').trim();
   const groupName = String(req.body?.groupName || '').trim();
   const posts = Array.isArray(req.body?.posts) ? (req.body.posts as IncomingPostPayload[]) : [];
@@ -1560,13 +1643,17 @@ app.post('/api/ingest', extensionCors, requireExtensionToken, async (req, res) =
     res.status(400).json({ error: 'groupId and non-empty posts array are required' });
     return;
   }
+  if (posts.length > MAX_INGEST_POSTS) {
+    res.status(413).json({ error: `ส่งโพสต์ได้สูงสุด ${MAX_INGEST_POSTS} รายการต่อครั้ง` });
+    return;
+  }
 
   const result = await processIngestedBatch('chrome_extension', groupId, groupName, posts, true);
   res.status(201).json(result);
-});
+}));
 
 app.options('/api/extension/report-failure', extensionCors);
-app.post('/api/extension/report-failure', extensionCors, requireExtensionToken, async (req, res) => {
+app.post('/api/extension/report-failure', extensionCors, requireExtensionToken, asyncHandler(async (req, res) => {
   const groupId = String(req.body?.groupId || 'unknown').trim();
   const groupName = String(req.body?.groupName || groupId).trim();
   const errorMessage = String(req.body?.errorMessage || 'Extraction failed').trim();
@@ -1604,11 +1691,35 @@ app.post('/api/extension/report-failure', extensionCors, requireExtensionToken, 
   });
 
   res.json({ ok: true });
-});
+}));
 
 app.all('/api/*', (_req, res) => {
   res.status(404).json({ error: 'ไม่พบ API endpoint ที่ร้องขอ' });
 });
+
+app.use(
+  (
+    err: unknown,
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const message = err instanceof Error ? err.message : 'เกิดข้อผิดพลาดภายในระบบ';
+    const isBodyParseError =
+      typeof err === 'object' && err !== null && (err as { type?: string }).type === 'entity.parse.failed';
+    console.error(`[G-PLUS] ${req.method} ${req.path} failed:`, err);
+    res.status(isBodyParseError ? 400 : 500).json({
+      error: isBodyParseError
+        ? 'รูปแบบ JSON ของคำขอไม่ถูกต้อง'
+        : 'เกิดข้อผิดพลาดภายในระบบ กรุณาลองใหม่อีกครั้ง',
+      detail: process.env.NODE_ENV === 'production' ? undefined : message,
+    });
+  }
+);
 
 async function startServer() {
   // Ensure database initialized on boot
@@ -1631,9 +1742,17 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`G-PLUS server listening on http://0.0.0.0:${PORT}`);
+  const httpServer = app.listen(PORT, HOST, () => {
+    console.log(`G-PLUS server listening on http://${HOST}:${PORT}`);
   });
+
+  const shutdown = (signal: string) => {
+    console.log(`[G-PLUS] ${signal} received, shutting down...`);
+    httpServer.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.once('SIGINT', () => shutdown('SIGINT'));
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
 }
 
 const isServerless = Boolean(

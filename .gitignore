@@ -6,3 +6,16 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# session secret (generated at runtime)
+.session-secret
+
+# SQLite database and runtime data (generated/migrated at runtime)
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+data/*.json
+
+# previous implementation backup
+legacy/

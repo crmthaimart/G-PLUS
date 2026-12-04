@@ -62,7 +62,11 @@ export class GeminiQuotaError extends Error {
   }
 }
 
-const MODELS_PRIORITY = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+const MODELS_PRIORITY: string[] = process.env.GEMINI_MODELS
+  ? process.env.GEMINI_MODELS.split(',')
+      .map((model) => model.trim())
+      .filter(Boolean)
+  : ['gemini-2.5-flash', 'gemini-2.0-flash'];
 const modelCooldownUntil = new Map<string, number>();
 
 function getCooldownKey(apiKey: string, model: string): string {

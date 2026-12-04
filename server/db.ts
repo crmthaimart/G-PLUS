@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import Database from 'better-sqlite3';
 import {
   AlertChannelConfig,
   AlertLog,
@@ -33,18 +34,117 @@ export interface GPlusDatabase {
 const SEED_DATA_DIR = path.resolve(process.cwd(), 'data');
 const SEED_DB_FILE = path.join(SEED_DATA_DIR, 'gplus-db.json');
 const TMP_DATA_DIR = path.join('/tmp', 'gplus-data');
-const TMP_DB_FILE = path.join(TMP_DATA_DIR, 'gplus-db.json');
+const TMP_DB_FILE = path.join(TMP_DATA_DIR, 'gplus.db');
 
 const IS_SERVERLESS = Boolean(
   process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME
 );
 
 let activeDataDir = IS_SERVERLESS ? TMP_DATA_DIR : SEED_DATA_DIR;
-let activeDbFile = IS_SERVERLESS ? TMP_DB_FILE : SEED_DB_FILE;
+
+function resolveDbFile(): string {
+  if (process.env.GPLUS_DB_PATH) {
+    return path.resolve(process.env.GPLUS_DB_PATH);
+  }
+  const dataDir = process.env.GPLUS_DATA_DIR
+    ? path.resolve(process.env.GPLUS_DATA_DIR)
+    : activeDataDir;
+  return path.join(dataDir, 'gplus.db');
+}
+
+let activeDbFile = resolveDbFile();
+
+const SESSION_SECRET_FILE = '.session-secret';
+let cachedSessionSecret: string | null = null;
+
+let dbInstance: Database.Database | null = null;
+let cachedDb: GPlusDatabase | null = null;
+
+function ensureDir(dir: string) {
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+}
+
+function switchToTmpStorage() {
+  activeDataDir = TMP_DATA_DIR;
+  activeDbFile = path.join(TMP_DATA_DIR, 'gplus.db');
+  if (dbInstance) {
+    try {
+      dbInstance.close();
+    } catch {
+      // ignore
+    }
+    dbInstance = null;
+  }
+}
+
+function openDb(): Database.Database {
+  if (dbInstance) return dbInstance;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      ensureDir(path.dirname(activeDbFile));
+      const db = new Database(activeDbFile, { timeout: 5000 });
+      db.pragma('journal_mode = WAL');
+      db.pragma('foreign_keys = ON');
+      db.exec(
+        `CREATE TABLE IF NOT EXISTS app_state (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )`
+      );
+      dbInstance = db;
+      return db;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (
+        attempt === 0 &&
+        activeDataDir !== TMP_DATA_DIR &&
+        (code === 'SQLITE_CANTOPEN' ||
+          code === 'EACCES' ||
+          code === 'EPERM' ||
+          code === 'EROFS' ||
+          code === 'ENOENT')
+      ) {
+        switchToTmpStorage();
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw new Error('Unable to open SQLite database');
+}
+
+export function getOrCreateSessionSecret(): string {
+  if (cachedSessionSecret) return cachedSessionSecret;
+
+  const secretPath = path.join(activeDataDir, SESSION_SECRET_FILE);
+  try {
+    if (fs.existsSync(secretPath)) {
+      const existing = fs.readFileSync(secretPath, 'utf8').trim();
+      if (existing.length >= 32) {
+        cachedSessionSecret = existing;
+        return existing;
+      }
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    ensureDir(activeDataDir);
+    fs.writeFileSync(secretPath, generated, { encoding: 'utf8', mode: 0o600 });
+    cachedSessionSecret = generated;
+    return generated;
+  } catch {
+    cachedSessionSecret = crypto.randomBytes(32).toString('hex');
+    return cachedSessionSecret;
+  }
+}
 
 export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, RolePermissionMap> = {
   admin: {
     dashboard: 'edit',
+    trends: 'edit',
     groups: 'edit',
     keywords: 'edit',
     alerts: 'edit',
@@ -54,6 +154,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, RolePermissionMap> = {
   },
   viewer: {
     dashboard: 'view',
+    trends: 'view',
     groups: 'view',
     keywords: 'view',
     alerts: 'view',
@@ -413,7 +514,7 @@ function createInitialDatabase(): GPlusDatabase {
       id: 'kw-delay',
       keyword: 'ส่งช้า',
       tagLabel: 'ร้องเรียนการจัดส่ง',
-      category: 'complaint',
+      category: 'crisis',
       isCrisis: true,
       isActive: true,
       createdAt,
@@ -448,14 +549,6 @@ function createInitialDatabase(): GPlusDatabase {
   };
 }
 
-let cachedDb: GPlusDatabase | null = null;
-
-function ensureDir(dir: string) {
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-}
-
 function hydrateParsedDb(parsed: Partial<GPlusDatabase>): GPlusDatabase {
   const initial = createInitialDatabase();
   return {
@@ -479,30 +572,53 @@ function hydrateParsedDb(parsed: Partial<GPlusDatabase>): GPlusDatabase {
   };
 }
 
+function readLegacyJson(): Partial<GPlusDatabase> | null {
+  const candidates = [
+    path.join(activeDataDir, 'gplus-db.json'),
+    SEED_DB_FILE,
+    path.join(TMP_DATA_DIR, 'gplus-db.json'),
+  ];
+
+  for (const filePath of candidates) {
+    if (!fs.existsSync(filePath)) continue;
+    try {
+      const raw = fs.readFileSync(filePath, 'utf8');
+      return JSON.parse(raw) as Partial<GPlusDatabase>;
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
+}
+
 export function loadDb(): GPlusDatabase {
   if (cachedDb) {
     return cachedDb;
   }
 
-  if (fs.existsSync(activeDbFile)) {
-    try {
-      const raw = fs.readFileSync(activeDbFile, 'utf8');
-      cachedDb = hydrateParsedDb(JSON.parse(raw) as Partial<GPlusDatabase>);
+  try {
+    const db = openDb();
+    const row = db
+      .prepare('SELECT value FROM app_state WHERE key = ?')
+      .get('main') as { value: string } | undefined;
+
+    if (row?.value) {
+      cachedDb = hydrateParsedDb(JSON.parse(row.value) as Partial<GPlusDatabase>);
       return cachedDb;
-    } catch {
-      // Fallback if file corrupted
     }
+  } catch (err) {
+    if (activeDataDir !== TMP_DATA_DIR) {
+      switchToTmpStorage();
+      return loadDb();
+    }
+    throw err;
   }
 
-  if (activeDbFile !== SEED_DB_FILE && fs.existsSync(SEED_DB_FILE)) {
-    try {
-      const raw = fs.readFileSync(SEED_DB_FILE, 'utf8');
-      cachedDb = hydrateParsedDb(JSON.parse(raw) as Partial<GPlusDatabase>);
-      saveDb(cachedDb);
-      return cachedDb;
-    } catch {
-      // Fallback to fresh initial DB
-    }
+  const legacy = readLegacyJson();
+  if (legacy) {
+    cachedDb = hydrateParsedDb(legacy);
+    saveDb(cachedDb);
+    return cachedDb;
   }
 
   cachedDb = createInitialDatabase();
@@ -510,26 +626,34 @@ export function loadDb(): GPlusDatabase {
   return cachedDb;
 }
 
-function writeDbTo(dir: string, filePath: string, db: GPlusDatabase): void {
-  ensureDir(dir);
-  const tmpPath = `${filePath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
-  fs.renameSync(tmpPath, filePath);
-}
-
 export function saveDb(db: GPlusDatabase): void {
   cachedDb = db;
   try {
-    writeDbTo(activeDataDir, activeDbFile, db);
+    const instance = openDb();
+    const now = new Date().toISOString();
+    const stmt = instance.prepare(
+      `INSERT INTO app_state (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value = excluded.value,
+         updated_at = excluded.updated_at`
+    );
+    const txn = instance.transaction(() => {
+      stmt.run('main', JSON.stringify(db), now);
+    });
+    txn();
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (
       activeDataDir !== TMP_DATA_DIR &&
-      (code === 'EROFS' || code === 'EACCES' || code === 'EPERM')
+      (code === 'SQLITE_CANTOPEN' ||
+        code === 'EACCES' ||
+        code === 'EPERM' ||
+        code === 'EROFS' ||
+        code === 'ENOENT')
     ) {
-      activeDataDir = TMP_DATA_DIR;
-      activeDbFile = TMP_DB_FILE;
-      writeDbTo(activeDataDir, activeDbFile, db);
+      switchToTmpStorage();
+      saveDb(db);
       return;
     }
     throw err;

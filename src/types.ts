@@ -10,6 +10,7 @@ export type SentimentAnalysisState = 'analyzed' | 'pending' | 'error';
 export type UserRole = 'admin' | 'viewer';
 export type MenuKey =
   | 'dashboard'
+  | 'trends'
   | 'groups'
   | 'keywords'
   | 'alerts'

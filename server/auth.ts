@@ -1,12 +1,10 @@
 import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
 import type { MenuKey, PermissionLevel, RolePermissionMap, UserAccount, UserRole } from '../src/types.ts';
-import { loadDb, saveDb, type StoredUser } from './db.ts';
-
-const EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
+import { getOrCreateSessionSecret, loadDb, saveDb, type StoredUser } from './db.ts';
 
 function getSessionSecret(): string {
-  return process.env.GPLUS_SESSION_SECRET?.trim() || EPHEMERAL_SECRET;
+  return process.env.GPLUS_SESSION_SECRET?.trim() || getOrCreateSessionSecret();
 }
 
 export function getEnvAdminPasscode(): string {
