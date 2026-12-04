@@ -1,0 +1,394 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { CheckCircle2, Plus, Shield, Trash2, XCircle } from 'lucide-react';
+import {
+  createUserAccount,
+  deleteUserAccount,
+  fetchUsersAndPermissions,
+  saveRolePermissions,
+  updateUserAccount,
+} from '../api';
+import type {
+  MenuKey,
+  PermissionLevel,
+  RolePermissionMap,
+  UserAccount,
+  UserRole,
+} from '../types';
+
+interface UsersPermissionsViewProps {
+  canEdit: boolean;
+  currentUserId: string;
+  onPermissionsUpdated: (nextPermissions: Record<UserRole, RolePermissionMap>) => void;
+}
+
+const MENU_ROWS: Array<{ key: MenuKey; label: string; description: string }> = [
+  { key: 'dashboard', label: 'Dashboard & Live Feed', description: 'ภาพรวมสถิติ ฟีดโพสต์ วิเคราะห์ AI และ Export' },
+  { key: 'groups', label: 'จัดการกลุ่มเป้าหมาย', description: 'เพิ่ม แก้ไข ลบ และเปิด-ปิดการดึงข้อมูลกลุ่ม Facebook' },
+  { key: 'keywords', label: 'คำสำคัญและกฎ AI', description: 'กำหนดคำสำคัญสำหรับติดแท็กและตรวจจับวิกฤต' },
+  { key: 'alerts', label: 'ระบบแจ้งเตือน (Alerts)', description: 'ตั้งค่า LINE OA, Slack, Email Webhook และดู Log' },
+  { key: 'extension', label: 'Chrome Extension & Pipeline', description: 'ดาวน์โหลด Extension, ตั้งรอบเวลา และจัดการ Token' },
+  { key: 'docs', label: 'เอกสารระบบ & ER Diagram', description: 'โครงสร้างฐานข้อมูล คู่มือติดตั้ง และคู่มือผู้ดูแลระบบ' },
+  { key: 'users', label: 'ผู้ใช้งานและสิทธิ์ (RBAC)', description: 'จัดการบัญชีผู้ใช้และการเปิด-ปิดสิทธิ์รายเมนู' },
+];
+
+export function UsersPermissionsView({
+  canEdit,
+  currentUserId,
+  onPermissionsUpdated,
+}: UsersPermissionsViewProps) {
+  const [users, setUsers] = useState<UserAccount[]>([]);
+  const [rolePermissions, setRolePermissions] = useState<Record<UserRole, RolePermissionMap> | null>(
+    null
+  );
+  const [loading, setLoading] = useState(true);
+  const [savingMatrix, setSavingMatrix] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [form, setForm] = useState({
+    name: '',
+    email: '',
+    password: '',
+    role: 'viewer' as UserRole,
+  });
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetchUsersAndPermissions();
+      setUsers(res.users);
+      setRolePermissions(res.rolePermissions);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลผู้ใช้งานได้');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    try {
+      await createUserAccount(form);
+      setForm({ name: '', email: '', password: '', role: 'viewer' });
+      await load();
+      setNotice('สร้างบัญชีผู้ใช้งานใหม่เรียบร้อยแล้ว');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'สร้างบัญชีไม่สำเร็จ');
+    }
+  };
+
+  const handlePermissionChange = (role: UserRole, menu: MenuKey, level: PermissionLevel) => {
+    if (!rolePermissions) return;
+    setRolePermissions({
+      ...rolePermissions,
+      [role]: {
+        ...rolePermissions[role],
+        [menu]: role === 'admin' && menu === 'users' ? 'edit' : level,
+      },
+    });
+  };
+
+  const handleSaveMatrix = async () => {
+    if (!rolePermissions) return;
+    setSavingMatrix(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await saveRolePermissions(rolePermissions);
+      setRolePermissions(res.rolePermissions);
+      onPermissionsUpdated(res.rolePermissions);
+      setNotice('บันทึกสิทธิ์การมองเห็นและการแก้ไขรายเมนูเรียบร้อยแล้ว');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'บันทึกสิทธิ์ไม่สำเร็จ');
+    } finally {
+      setSavingMatrix(false);
+    }
+  };
+
+  const handleToggleUserRole = async (u: UserAccount) => {
+    setError(null);
+    try {
+      await updateUserAccount(u.id, { role: u.role === 'admin' ? 'viewer' : 'admin' });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'เปลี่ยนระดับสิทธิ์ไม่สำเร็จ');
+    }
+  };
+
+  const handleToggleActive = async (u: UserAccount) => {
+    setError(null);
+    try {
+      await updateUserAccount(u.id, { isActive: !u.isActive });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'เปลี่ยนสถานะบัญชีไม่สำเร็จ');
+    }
+  };
+
+  const handleDeleteUser = async (id: string) => {
+    setError(null);
+    try {
+      await deleteUserAccount(id);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'ลบบัญชีไม่สำเร็จ');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {error && (
+        <div className="px-4 py-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="px-4 py-3 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg">
+          {notice}
+        </div>
+      )}
+
+      {/* Granular Role Permission Matrix */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <Shield className="w-4 h-4 text-slate-800" />
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                ตารางกำหนดสิทธิ์รายเมนู (เปิด/ปิดการมองเห็น · ดูได้อย่างเดียว · แก้ไขได้)
+              </h2>
+              <p className="text-xs text-slate-500">
+                เลือกได้ 3 ระดับต่อเมนู: แก้ไขได้ (Edit) · ดูได้อย่างเดียว (View Only) · ปิดเมนูไม่ให้เห็น (Hidden)
+              </p>
+            </div>
+          </div>
+
+          {canEdit && (
+            <button
+              onClick={handleSaveMatrix}
+              disabled={savingMatrix || !rolePermissions}
+              className="px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {savingMatrix ? 'กำลังบันทึก...' : 'บันทึกตารางสิทธิ์'}
+            </button>
+          )}
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-medium text-slate-600">
+                <th className="py-3 px-5">เมนูในระบบ G-PLUS</th>
+                <th className="py-3 px-4 w-56">สิทธิ์ระดับ Admin</th>
+                <th className="py-3 px-4 w-56">สิทธิ์ระดับ Viewer</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 text-xs">
+              {rolePermissions &&
+                MENU_ROWS.map((row) => (
+                  <tr key={row.key} className="hover:bg-slate-50/60">
+                    <td className="py-3.5 px-5">
+                      <div className="font-semibold text-slate-900">{row.label}</div>
+                      <div className="text-slate-500 mt-0.5">{row.description}</div>
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <select
+                        disabled={!canEdit || row.key === 'users'}
+                        value={rolePermissions.admin[row.key]}
+                        onChange={(e) =>
+                          handlePermissionChange('admin', row.key, e.target.value as PermissionLevel)
+                        }
+                        className="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
+                      >
+                        <option value="edit">ดูและแก้ไขได้ (Edit)</option>
+                        <option value="view">ดูได้อย่างเดียว (View Only)</option>
+                        <option value="hidden">ปิดเมนูไม่ให้เห็น (Hidden)</option>
+                      </select>
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <select
+                        disabled={!canEdit}
+                        value={rolePermissions.viewer[row.key]}
+                        onChange={(e) =>
+                          handlePermissionChange('viewer', row.key, e.target.value as PermissionLevel)
+                        }
+                        className="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
+                      >
+                        <option value="edit">ดูและแก้ไขได้ (Edit)</option>
+                        <option value="view">ดูได้อย่างเดียว (View Only)</option>
+                        <option value="hidden">ปิดเมนูไม่ให้เห็น (Hidden)</option>
+                      </select>
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Add User Form */}
+      {canEdit && (
+        <form
+          onSubmit={handleCreateUser}
+          className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+        >
+          <h2 className="text-sm font-semibold text-slate-900">เพิ่มบัญชีผู้ใช้งานใหม่</h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4 items-end">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">ชื่อ-นามสกุล</label>
+              <input
+                type="text"
+                required
+                value={form.name}
+                onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+                placeholder="เช่น คุณสุดา ฝ่ายการตลาด"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">อีเมล</label>
+              <input
+                type="email"
+                required
+                value={form.email}
+                onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
+                placeholder="user@company.co.th"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                รหัสผ่าน (6+ ตัวอักษร)
+              </label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={form.password}
+                onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
+                placeholder="••••••"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">ระดับสิทธิ์</label>
+              <select
+                value={form.role}
+                onChange={(e) => setForm((f) => ({ ...f, role: e.target.value as UserRole }))}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="viewer">Viewer (ผู้ดูข้อมูล / Export)</option>
+                <option value="admin">Admin (ผู้ดูแลระบบ)</option>
+              </select>
+            </div>
+
+            <button
+              type="submit"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>สร้างผู้ใช้งาน</span>
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Users Table */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-slate-900">รายชื่อผู้ใช้งานระบบ</h2>
+          <span className="text-xs text-slate-500 font-mono tabular-nums">{users.length} บัญชี</span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-medium text-slate-600">
+                <th className="py-3 px-4">ชื่อผู้ใช้งาน</th>
+                <th className="py-3 px-4">อีเมล</th>
+                <th className="py-3 px-4">ระดับสิทธิ์</th>
+                <th className="py-3 px-4">สถานะ</th>
+                <th className="py-3 px-4">เข้าสู่ระบบล่าสุด</th>
+                {canEdit && <th className="py-3 px-4 text-right">จัดการ</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 text-xs">
+              {loading ? (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-slate-500">
+                    กำลังโหลดรายชื่อ...
+                  </td>
+                </tr>
+              ) : (
+                users.map((u) => (
+                  <tr key={u.id} className="hover:bg-slate-50/70">
+                    <td className="py-3 px-4 font-semibold text-slate-900">
+                      {u.name} {u.id === currentUserId ? '(คุณ)' : ''}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-slate-600">{u.email}</td>
+                    <td className="py-3 px-4">
+                      <button
+                        type="button"
+                        disabled={!canEdit || u.id === currentUserId}
+                        onClick={() => handleToggleUserRole(u)}
+                        className="font-medium text-slate-900 hover:text-blue-700 disabled:hover:text-slate-900 cursor-pointer disabled:cursor-default"
+                      >
+                        {u.role === 'admin' ? 'Admin' : 'Viewer'}
+                      </button>
+                    </td>
+                    <td className="py-3 px-4">
+                      <button
+                        type="button"
+                        disabled={!canEdit || u.id === currentUserId}
+                        onClick={() => handleToggleActive(u)}
+                        className={`inline-flex items-center gap-1 font-medium cursor-pointer disabled:cursor-default ${
+                          u.isActive ? 'text-emerald-700' : 'text-slate-400'
+                        }`}
+                      >
+                        {u.isActive ? (
+                          <>
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Active</span>
+                          </>
+                        ) : (
+                          <>
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>Suspended</span>
+                          </>
+                        )}
+                      </button>
+                    </td>
+                    <td className="py-3 px-4 font-mono tabular-nums text-slate-500">
+                      {u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString('th-TH') : '-'}
+                    </td>
+                    {canEdit && (
+                      <td className="py-3 px-4 text-right">
+                        {u.id !== currentUserId && (
+                          <button
+                            onClick={() => handleDeleteUser(u.id)}
+                            className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

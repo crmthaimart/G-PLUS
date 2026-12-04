@@ -1,0 +1,6 @@
+{
+  "name": "G-PLUS",
+  "description": "ระบบติดตาม วิเคราะห์ความรู้สึกด้วย AI และแจ้งเตือนโพสต์จากกลุ่ม Facebook แบบเรียลไทม์",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

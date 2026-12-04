@@ -1,0 +1,131 @@
+import React, { useState } from 'react';
+import { Lock, ShieldCheck, ArrowRight } from 'lucide-react';
+import { loginAccount, setupAdminAccount } from '../api';
+import type { RolePermissionMap, UserAccount } from '../types';
+
+interface AuthGateProps {
+  needsSetup: boolean;
+  envPasscodeConfigured: boolean;
+  onAuthenticated: (user: UserAccount, permissions: RolePermissionMap) => void;
+}
+
+export function AuthGate({
+  needsSetup,
+  envPasscodeConfigured,
+  onAuthenticated,
+}: AuthGateProps) {
+  const [name, setName] = useState('System Admin');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setLoading(true);
+    try {
+      if (needsSetup) {
+        const res = await setupAdminAccount({ name, email, password });
+        onAuthenticated(res.user, res.permissions);
+      } else {
+        const res = await loginAccount({ email, password });
+        onAuthenticated(res.user, res.permissions);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'ไม่สามารถยืนยันตัวตนได้');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col justify-center items-center px-4 py-12">
+      <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-8">
+        <div className="mb-6">
+          <div className="flex items-center gap-2.5 text-slate-900 mb-2">
+            {needsSetup ? (
+              <ShieldCheck className="w-6 h-6 text-blue-700" />
+            ) : (
+              <Lock className="w-6 h-6 text-slate-800" />
+            )}
+            <h1 className="text-2xl font-bold tracking-tight">G-PLUS</h1>
+          </div>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            {needsSetup
+              ? 'ตั้งค่าผู้ดูแลระบบ (Admin) คนแรกเพื่อเริ่มใช้งานระบบรวบรวมและวิเคราะห์โพสต์ Facebook Group'
+              : 'เข้าสู่ระบบเพื่อดู Dashboard วิเคราะห์ความรู้สึก และจัดการกลุ่มเป้าหมาย'}
+          </p>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {needsSetup && (
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                ชื่อผู้ดูแลระบบ
+              </label>
+              <input
+                type="text"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="เช่น ธนวินทร์ ฝ่ายวิเคราะห์ข้อมูล"
+                className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              />
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              {envPasscodeConfigured && !needsSetup ? 'อีเมลผู้ใช้งาน (หรือเว้นว่างหากใช้ Admin Passcode)' : 'อีเมลผู้ใช้งาน'}
+            </label>
+            <input
+              type="email"
+              required={needsSetup || !envPasscodeConfigured}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="name@company.co.th"
+              className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              รหัสผ่าน {needsSetup ? '(อย่างน้อย 6 ตัวอักษร)' : ''}
+            </label>
+            <input
+              type="password"
+              required
+              minLength={needsSetup ? 6 : 1}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••"
+              className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+            />
+          </div>
+
+          {error && (
+            <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">
+              {error}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <span>{loading ? 'กำลังดำเนินการ...' : needsSetup ? 'สร้างบัญชี Admin และเริ่มใช้งาน' : 'เข้าสู่ระบบ'}</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </form>
+
+        <div className="mt-6 pt-5 border-t border-slate-200 text-xs text-slate-500 leading-relaxed">
+          {needsSetup
+            ? 'บัญชี Admin นี้สามารถเพิ่มบัญชี Viewer และกำหนดสิทธิ์การมองเห็นหรือซ่อนเมนูแต่ละหน้าได้ทันทีหลังเข้าสู่ระบบ'
+            : 'รองรับสิทธิ์ระดับ Admin และ Viewer พร้อมการควบคุมสิทธิ์รายเมนู'}
+        </div>
+      </div>
+    </div>
+  );
+}

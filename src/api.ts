@@ -1,0 +1,385 @@
+import type {
+  AlertChannelConfig,
+  AlertLog,
+  AuthState,
+  DashboardMetrics,
+  FbGroup,
+  FbPost,
+  FrequencyMinutes,
+  GroupPrivacy,
+  GroupStatus,
+  GroupType,
+  IngestionRun,
+  KeywordCategory,
+  KeywordRule,
+  PipelineSettings,
+  RolePermissionMap,
+  UserAccount,
+  UserRole,
+} from './types';
+
+let inMemoryToken: string | null = null;
+
+export function setAuthToken(token: string | null) {
+  inMemoryToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryToken;
+}
+
+async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers || {});
+  if (!headers.has('Content-Type') && options.body && typeof options.body === 'string') {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (inMemoryToken) {
+    headers.set('Authorization', `Bearer ${inMemoryToken}`);
+  }
+
+  const res = await fetch(path, { ...options, headers });
+  const text = await res.text();
+  let data: unknown = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { error: text || 'Invalid server response' };
+  }
+
+  if (!res.ok) {
+    const errMsg =
+      typeof data === 'object' && data !== null && 'error' in data
+        ? String((data as { error: string }).error)
+        : `HTTP ${res.status}`;
+    throw new Error(errMsg);
+  }
+  return data as T;
+}
+
+export function fetchAuthStatus(): Promise<AuthState> {
+  return apiRequest<AuthState>('/api/auth/status');
+}
+
+export async function setupAdminAccount(payload: {
+  name: string;
+  email: string;
+  password: string;
+}): Promise<{ token: string; user: UserAccount; permissions: RolePermissionMap }> {
+  const res = await apiRequest<{ token: string; user: UserAccount; permissions: RolePermissionMap }>(
+    '/api/auth/setup',
+    { method: 'POST', body: JSON.stringify(payload) }
+  );
+  setAuthToken(res.token);
+  return res;
+}
+
+export async function loginAccount(payload: {
+  email: string;
+  password: string;
+}): Promise<{ token: string; user: UserAccount; permissions: RolePermissionMap }> {
+  const res = await apiRequest<{ token: string; user: UserAccount; permissions: RolePermissionMap }>(
+    '/api/auth/login',
+    { method: 'POST', body: JSON.stringify(payload) }
+  );
+  setAuthToken(res.token);
+  return res;
+}
+
+export interface DashboardResponse {
+  posts: FbPost[];
+  metrics: DashboardMetrics;
+  groupOptions: Array<{ groupId: string; name: string; type: GroupType }>;
+  tagOptions: string[];
+}
+
+export function fetchDashboard(params: {
+  search?: string;
+  groupId?: string;
+  groupType?: string;
+  sentiment?: string;
+  tag?: string;
+  range?: string;
+  from?: string;
+  to?: string;
+}): Promise<DashboardResponse> {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v) qs.set(k, v);
+  }
+  const query = qs.toString();
+  return apiRequest<DashboardResponse>(`/api/dashboard${query ? `?${query}` : ''}`);
+}
+
+export function analyzePost(id: string): Promise<{ post: FbPost }> {
+  return apiRequest<{ post: FbPost }>(`/api/posts/${id}/analyze`, { method: 'POST' });
+}
+
+export function analyzePendingPosts(): Promise<{ analyzed: number; failed: number; message?: string }> {
+  return apiRequest<{ analyzed: number; failed: number; message?: string }>('/api/posts/analyze-pending', {
+    method: 'POST',
+  });
+}
+
+export function updatePostMetrics(
+  id: string,
+  metrics: { likes: number; comments: number; shares: number }
+): Promise<{ post: FbPost }> {
+  return apiRequest<{ post: FbPost }>(`/api/posts/${id}/metrics`, {
+    method: 'PATCH',
+    body: JSON.stringify(metrics),
+  });
+}
+
+export function deletePost(id: string): Promise<{ ok: boolean }> {
+  return apiRequest<{ ok: boolean }>(`/api/posts/${id}`, { method: 'DELETE' });
+}
+
+export function fetchGroups(): Promise<{ groups: FbGroup[] }> {
+  return apiRequest<{ groups: FbGroup[] }>('/api/groups');
+}
+
+export function createGroup(payload: {
+  urlOrId: string;
+  name: string;
+  sourceKind?: 'group' | 'page';
+  type: GroupType;
+  privacy: GroupPrivacy;
+  status: GroupStatus;
+  frequencyMinutes: FrequencyMinutes;
+}): Promise<{ group: FbGroup }> {
+  return apiRequest<{ group: FbGroup }>('/api/groups', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateGroup(
+  id: string,
+  payload: Partial<{
+    urlOrId: string;
+    name: string;
+    sourceKind: 'group' | 'page';
+    type: GroupType;
+    privacy: GroupPrivacy;
+    status: GroupStatus;
+    frequencyMinutes: FrequencyMinutes;
+  }>
+): Promise<{ group: FbGroup }> {
+  return apiRequest<{ group: FbGroup }>(`/api/groups/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteGroup(id: string): Promise<{ ok: boolean }> {
+  return apiRequest<{ ok: boolean }>(`/api/groups/${id}`, { method: 'DELETE' });
+}
+
+export function triggerGroupSync(id: string): Promise<{ group: FbGroup; queued?: boolean }> {
+  return apiRequest<{ group: FbGroup; queued?: boolean }>(`/api/groups/${id}/trigger`, { method: 'POST' });
+}
+
+export function triggerAllGroupsSync(): Promise<{ queuedCount: number; requestedAt: string }> {
+  return apiRequest<{ queuedCount: number; requestedAt: string }>('/api/groups/trigger-all', {
+    method: 'POST',
+  });
+}
+
+export function fetchKeywords(): Promise<{ keywords: KeywordRule[] }> {
+  return apiRequest<{ keywords: KeywordRule[] }>('/api/keywords');
+}
+
+export function createKeyword(payload: {
+  keyword: string;
+  tagLabel: string;
+  category: KeywordCategory;
+  isCrisis: boolean;
+  isActive: boolean;
+}): Promise<{ keyword: KeywordRule }> {
+  return apiRequest<{ keyword: KeywordRule }>('/api/keywords', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateKeyword(
+  id: string,
+  payload: Partial<{
+    keyword: string;
+    tagLabel: string;
+    category: KeywordCategory;
+    isCrisis: boolean;
+    isActive: boolean;
+  }>
+): Promise<{ keyword: KeywordRule }> {
+  return apiRequest<{ keyword: KeywordRule }>(`/api/keywords/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteKeyword(id: string): Promise<{ ok: boolean }> {
+  return apiRequest<{ ok: boolean }>(`/api/keywords/${id}`, { method: 'DELETE' });
+}
+
+export interface AlertChannelView extends AlertChannelConfig {
+  hasToken?: boolean;
+}
+
+export function fetchAlerts(): Promise<{ channels: AlertChannelView[]; logs: AlertLog[] }> {
+  return apiRequest<{ channels: AlertChannelView[]; logs: AlertLog[] }>('/api/alerts');
+}
+
+export function createAlertChannel(payload: {
+  name: string;
+  channelType: AlertChannelConfig['channelType'];
+  webhookUrl: string;
+  authToken: string;
+  targetId: string;
+  triggerOnNegative: boolean;
+  triggerOnCrisisKeyword: boolean;
+  triggerOnPipelineFailure: boolean;
+  isActive: boolean;
+}): Promise<{ channel: AlertChannelView }> {
+  return apiRequest<{ channel: AlertChannelView }>('/api/alerts/channels', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateAlertChannel(
+  id: string,
+  payload: Partial<{
+    name: string;
+    webhookUrl: string;
+    authToken: string;
+    targetId: string;
+    triggerOnNegative: boolean;
+    triggerOnCrisisKeyword: boolean;
+    triggerOnPipelineFailure: boolean;
+    isActive: boolean;
+  }>
+): Promise<{ channel: AlertChannelView }> {
+  return apiRequest<{ channel: AlertChannelView }>(`/api/alerts/channels/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteAlertChannel(id: string): Promise<{ ok: boolean }> {
+  return apiRequest<{ ok: boolean }>(`/api/alerts/channels/${id}`, { method: 'DELETE' });
+}
+
+export function testAlertChannel(id: string): Promise<{ log: AlertLog | null }> {
+  return apiRequest<{ log: AlertLog | null }>(`/api/alerts/channels/${id}/test`, { method: 'POST' });
+}
+
+export interface ExtensionFileItem {
+  filename: string;
+  language: string;
+  description: string;
+  content: string;
+}
+
+export interface ExtensionConfigResponse {
+  serverOrigin: string;
+  settings: PipelineSettings;
+  runs: IngestionRun[];
+  files: ExtensionFileItem[];
+}
+
+export function fetchExtensionConfig(): Promise<ExtensionConfigResponse> {
+  return apiRequest<ExtensionConfigResponse>('/api/extension/config');
+}
+
+export function updateExtensionSettings(payload: Partial<PipelineSettings>): Promise<{ settings: PipelineSettings }> {
+  return apiRequest<{ settings: PipelineSettings }>('/api/extension/settings', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function rotateExtensionToken(): Promise<{ extensionToken: string }> {
+  return apiRequest<{ extensionToken: string }>('/api/extension/rotate-token', { method: 'POST' });
+}
+
+export async function downloadExtensionZip(): Promise<void> {
+  const headers = new Headers();
+  if (inMemoryToken) {
+    headers.set('Authorization', `Bearer ${inMemoryToken}`);
+  }
+  const res = await fetch('/api/extension/download', { headers });
+  if (!res.ok) {
+    throw new Error('ไม่สามารถดาวน์โหลดไฟล์ Chrome Extension ได้');
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'g-plus-chrome-extension.zip';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+export function testIngestPipeline(payload: {
+  groupId: string;
+  groupName?: string;
+  authorName: string;
+  postContent: string;
+  postUrl?: string;
+  likes?: number;
+  comments?: number;
+  shares?: number;
+}): Promise<{ inserted: number; updated: number; posts: FbPost[] }> {
+  return apiRequest<{ inserted: number; updated: number; posts: FbPost[] }>(
+    '/api/extension/test-ingest',
+    { method: 'POST', body: JSON.stringify(payload) }
+  );
+}
+
+export function fetchUsersAndPermissions(): Promise<{
+  users: UserAccount[];
+  rolePermissions: Record<UserRole, RolePermissionMap>;
+}> {
+  return apiRequest<{
+    users: UserAccount[];
+    rolePermissions: Record<UserRole, RolePermissionMap>;
+  }>('/api/users');
+}
+
+export function createUserAccount(payload: {
+  name: string;
+  email: string;
+  password: string;
+  role: UserRole;
+}): Promise<{ user: UserAccount }> {
+  return apiRequest<{ user: UserAccount }>('/api/users', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateUserAccount(
+  id: string,
+  payload: Partial<{ name: string; role: UserRole; isActive: boolean; password: string }>
+): Promise<{ user: UserAccount }> {
+  return apiRequest<{ user: UserAccount }>(`/api/users/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteUserAccount(id: string): Promise<{ ok: boolean }> {
+  return apiRequest<{ ok: boolean }>(`/api/users/${id}`, { method: 'DELETE' });
+}
+
+export function saveRolePermissions(
+  rolePermissions: Record<UserRole, RolePermissionMap>
+): Promise<{ rolePermissions: Record<UserRole, RolePermissionMap> }> {
+  return apiRequest<{ rolePermissions: Record<UserRole, RolePermissionMap> }>('/api/permissions', {
+    method: 'PUT',
+    body: JSON.stringify({ rolePermissions }),
+  });
+}

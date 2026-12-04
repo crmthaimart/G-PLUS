@@ -1,0 +1,196 @@
+export type GroupType = 'company' | 'competitor' | 'community';
+export type SourceKind = 'group' | 'page';
+export type GroupPrivacy = 'public' | 'private';
+export type GroupStatus = 'active' | 'inactive';
+export type FrequencyMinutes = 15 | 30 | 60;
+
+export type SentimentLabel = 'Positive' | 'Neutral' | 'Negative';
+export type SentimentAnalysisState = 'analyzed' | 'pending' | 'error';
+
+export type UserRole = 'admin' | 'viewer';
+export type MenuKey =
+  | 'dashboard'
+  | 'groups'
+  | 'keywords'
+  | 'alerts'
+  | 'extension'
+  | 'docs'
+  | 'users';
+
+export type PermissionLevel = 'edit' | 'view' | 'hidden';
+export type RolePermissionMap = Record<MenuKey, PermissionLevel>;
+
+export interface UserAccount {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  isActive: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+export interface FbGroup {
+  id: string;
+  groupId: string;
+  name: string;
+  url: string;
+  sourceKind?: SourceKind;
+  type: GroupType;
+  privacy: GroupPrivacy;
+  status: GroupStatus;
+  frequencyMinutes: FrequencyMinutes;
+  lastScrapedAt: string | null;
+  forceSyncRequestedAt?: string | null;
+  lastRunStatus: 'success' | 'failed' | 'idle';
+  lastError: string | null;
+  createdAt: string;
+}
+
+export interface EngagementMetrics {
+  likes: number;
+  comments: number;
+  shares: number;
+}
+
+export interface PostComment {
+  commentId: string;
+  authorName: string;
+  authorUrl: string;
+  content: string;
+  mediaUrls: string[];
+  stickerUrls: string[];
+  stickerLabels?: string[];
+  createdAt: string;
+}
+
+export interface FbPost {
+  id: string;
+  postId: string;
+  groupId: string;
+  groupName: string;
+  groupType: GroupType;
+  authorName: string;
+  authorUrl: string;
+  postContent: string;
+  mediaUrls: string[];
+  stickerUrls?: string[];
+  stickerLabels?: string[];
+  comments?: PostComment[];
+  postUrl: string;
+  postedAt: string;
+  scrapedAt: string;
+  lastMetricSyncAt: string;
+  engagementMetrics: EngagementMetrics;
+  matchedTags: string[];
+  isCrisis: boolean;
+  sentiment: SentimentLabel | null;
+  sentimentConfidence: number | null;
+  sentimentState: SentimentAnalysisState;
+  sentimentError: string | null;
+  aiSummary: string | null;
+  alertDispatched: boolean;
+}
+
+export type KeywordCategory = 'brand' | 'product' | 'complaint' | 'crisis';
+
+export interface KeywordRule {
+  id: string;
+  keyword: string;
+  tagLabel: string;
+  category: KeywordCategory;
+  isCrisis: boolean;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export type AlertChannelType = 'line_oa' | 'line_notify' | 'slack' | 'email_webhook';
+
+export interface AlertChannelConfig {
+  id: string;
+  name: string;
+  channelType: AlertChannelType;
+  webhookUrl: string;
+  authToken: string;
+  targetId: string;
+  triggerOnNegative: boolean;
+  triggerOnCrisisKeyword: boolean;
+  triggerOnPipelineFailure: boolean;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface AlertLog {
+  id: string;
+  channelId: string;
+  channelName: string;
+  channelType: AlertChannelType;
+  triggerType: 'negative_sentiment' | 'crisis_keyword' | 'pipeline_failure' | 'manual_test';
+  groupName: string;
+  postId: string | null;
+  postUrl: string | null;
+  sentiment: SentimentLabel | null;
+  summary: string;
+  status: 'sent' | 'failed';
+  attempts: number;
+  responseCode: number | null;
+  errorMessage: string | null;
+  createdAt: string;
+}
+
+export interface IngestionRun {
+  id: string;
+  source: 'chrome_extension' | 'manual_trigger' | 'pipeline_test';
+  groupId: string;
+  groupName: string;
+  status: 'success' | 'failed';
+  postsFound: number;
+  postsInserted: number;
+  postsUpdated: number;
+  attempts: number;
+  errorMessage: string | null;
+  durationMs: number;
+  createdAt: string;
+}
+
+export interface PipelineSettings {
+  globalFrequencyMinutes: FrequencyMinutes;
+  engagementUpdateWindowHours: number;
+  maxRetries: number;
+  historyDays?: number;
+  extensionToken: string;
+  syncAllRequestedAt?: string | null;
+}
+
+export interface AuthState {
+  needsSetup: boolean;
+  envPasscodeConfigured: boolean;
+  authenticated: boolean;
+  user: UserAccount | null;
+  permissions: RolePermissionMap | null;
+}
+
+export interface DashboardMetrics {
+  totalPosts: number;
+  positiveCount: number;
+  neutralCount: number;
+  negativeCount: number;
+  unanalyzedCount: number;
+  crisisCount: number;
+  totalLikes: number;
+  totalComments: number;
+  totalShares: number;
+  activeGroupsCount: number;
+  topGroups: Array<{
+    groupId: string;
+    groupName: string;
+    groupType: GroupType;
+    postCount: number;
+    negativeCount: number;
+    engagementTotal: number;
+  }>;
+  topTags: Array<{
+    tag: string;
+    count: number;
+  }>;
+}
