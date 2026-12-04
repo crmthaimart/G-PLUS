@@ -74,8 +74,24 @@ function getCooldownKey(apiKey: string, model: string): string {
   return `${keyHash}:${model}`;
 }
 
+export function resolveGeminiApiKey(): string {
+  const candidates = [
+    process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY,
+    process.env.API_KEY,
+  ];
+  for (const val of candidates) {
+    const trimmed = (val || '').trim();
+    if (trimmed && trimmed !== 'MY_GEMINI_API_KEY') {
+      return trimmed;
+    }
+  }
+  return '';
+}
+
 export function isGeminiCooldownActive(apiKeyInput?: string): { active: boolean; retryInText: string | null } {
-  const apiKey = (apiKeyInput || process.env.GEMINI_API_KEY || '').trim();
+  const apiKey = (apiKeyInput || resolveGeminiApiKey()).trim();
   if (!apiKey) return { active: false, retryInText: null };
   const now = Date.now();
   let minRemainingMs = Infinity;
@@ -331,9 +347,11 @@ export async function analyzePostsBatchWithGemini(
 ): Promise<Map<string, SentimentAnalysisResult>> {
   if (items.length === 0) return new Map();
 
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new Error('GEMINI_API_KEY ยังไม่ได้ตั้งค่าใน Secrets ของเซิร์ฟเวอร์');
+  const apiKey = resolveGeminiApiKey();
+  if (!apiKey) {
+    throw new Error(
+      'ยังไม่ได้ตั้งค่า GEMINI_API_KEY ใน Settings > Secrets (หรือ Environment Variables ของเซิร์ฟเวอร์)'
+    );
   }
 
   const ai = createAiClient(apiKey);

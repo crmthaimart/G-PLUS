@@ -46,6 +46,7 @@ import {
 import { DEFAULT_ROLE_PERMISSIONS, loadDb, saveDb } from './server/db.js';
 import { buildExtensionZipBuffer, getExtensionFiles } from './server/extensionBuilder.js';
 
+dotenv.config({ path: '.env.local' });
 dotenv.config();
 
 const app = express();
