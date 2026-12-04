@@ -148,7 +148,7 @@ export function useExtensionSync() {
       } else {
         setActionNotice({
           type: 'warning',
-          message: `ส่งคิวดึงข้อมูล ${serverRes.queuedCount} รายการไว้แล้ว แต่ยังไม่พบ Extension Bridge บนหน้าเว็บนี้ — กรุณาดาวน์โหลด Chrome Extension v1.3.4 แล้วกด Reload ใน chrome://extensions เพื่อสั่งงานจากหน้าเว็บได้ทันที`,
+          message: `ส่งคิวดึงข้อมูล ${serverRes.queuedCount} รายการไว้แล้ว แต่ยังไม่พบ Extension Bridge บนหน้าเว็บนี้ — กรุณาดาวน์โหลด Chrome Extension v1.3.5 แล้วกด Reload ใน chrome://extensions เพื่อสั่งงานจากหน้าเว็บได้ทันที`,
         });
       }
       setSyncCompletedTick((t) => t + 1);
@@ -180,7 +180,7 @@ export function useExtensionSync() {
         } else {
           setActionNotice({
             type: 'warning',
-            message: `ส่งคิวดึงข้อมูล "${groupName}" ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v1.3.4 แล้ว Reload ใน chrome://extensions)`,
+            message: `ส่งคิวดึงข้อมูล "${groupName}" ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v1.3.5 แล้ว Reload ใน chrome://extensions)`,
           });
         }
         setSyncCompletedTick((t) => t + 1);
