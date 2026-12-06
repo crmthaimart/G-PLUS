@@ -1,9 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import app from '../server.js';
-import { loadDb } from '../server/db.js';
+import { ensureRemoteDbSynced } from '../server/db.js';
 
-export default function handler(req: IncomingMessage, res: ServerResponse) {
-  loadDb();
+export default async function handler(req: IncomingMessage, res: ServerResponse) {
+  await ensureRemoteDbSynced();
 
   if (req.url) {
     const parsed = new URL(req.url, 'http://localhost');

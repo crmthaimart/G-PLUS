@@ -18,7 +18,12 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { fetchAuthStatus, fetchNewCommentsCount, setAuthToken } from './api';
+import {
+  fetchAuthStatus,
+  fetchNewCommentsCount,
+  setAuthToken,
+  setOnUnauthorizedHandler,
+} from './api';
 import { AlertsView } from './components/AlertsView';
 import { AuthGate } from './components/AuthGate';
 import { DashboardView } from './components/DashboardView';
@@ -55,6 +60,7 @@ export default function App() {
   const [bootError, setBootError] = useState<string | null>(null);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [envPasscodeConfigured, setEnvPasscodeConfigured] = useState(false);
+  const [serverlessNoRemoteDb, setServerlessNoRemoteDb] = useState(false);
   const [user, setUser] = useState<UserAccount | null>(null);
   const [permissions, setPermissions] = useState<RolePermissionMap | null>(null);
   const [activeMenu, setActiveMenu] = useState<MenuKey>('dashboard');
@@ -95,11 +101,30 @@ export default function App() {
   }, [extPopoverOpen]);
 
   useEffect(() => {
+    setOnUnauthorizedHandler((msg) => {
+      setUser(null);
+      setPermissions(null);
+      setBootError(
+        `${msg} — เซสชันไม่ตรงกันหรือหมดอายุ (บน Vercel Serverless กรุณาเชื่อมต่อ Neon Postgres / Upstash Redis หรือตั้งค่า GPLUS_SESSION_SECRET)`
+      );
+      fetchAuthStatus()
+        .then((status) => {
+          setNeedsSetup(status.needsSetup);
+          setEnvPasscodeConfigured(status.envPasscodeConfigured);
+          setServerlessNoRemoteDb(Boolean(status.serverlessNoRemoteDb));
+        })
+        .catch(() => {});
+    });
+    return () => setOnUnauthorizedHandler(null);
+  }, []);
+
+  useEffect(() => {
     fetchAuthStatus()
       .then((status) => {
         setBootError(null);
         setNeedsSetup(status.needsSetup);
         setEnvPasscodeConfigured(status.envPasscodeConfigured);
+        setServerlessNoRemoteDb(Boolean(status.serverlessNoRemoteDb));
         if (status.authenticated && status.user && status.permissions) {
           setUser(status.user);
           setPermissions(status.permissions);
@@ -171,6 +196,7 @@ export default function App() {
       <AuthGate
         needsSetup={needsSetup}
         envPasscodeConfigured={envPasscodeConfigured}
+        serverlessNoRemoteDb={serverlessNoRemoteDb}
         initialError={bootError}
         onAuthenticated={handleAuthenticated}
       />

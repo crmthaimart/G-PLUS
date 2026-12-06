@@ -23,6 +23,8 @@ import type {
 } from './types';
 
 let inMemoryToken: string | null = null;
+type UnauthorizedHandler = (message: string) => void;
+let onUnauthorizedHandler: UnauthorizedHandler | null = null;
 
 export function setAuthToken(token: string | null) {
   inMemoryToken = token;
@@ -30,6 +32,10 @@ export function setAuthToken(token: string | null) {
 
 export function getAuthToken(): string | null {
   return inMemoryToken;
+}
+
+export function setOnUnauthorizedHandler(handler: UnauthorizedHandler | null) {
+  onUnauthorizedHandler = handler;
 }
 
 async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -60,6 +66,14 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
       typeof data === 'object' && data !== null && 'error' in data
         ? String((data as { error: string }).error)
         : `HTTP ${res.status}`;
+    const isAuthRoute =
+      path.startsWith('/api/auth/login') ||
+      path.startsWith('/api/auth/setup') ||
+      path.startsWith('/api/auth/status');
+    if (res.status === 401 && !isAuthRoute && inMemoryToken) {
+      inMemoryToken = null;
+      onUnauthorizedHandler?.(errMsg);
+    }
     throw new Error(errMsg);
   }
   return data as T;
@@ -397,6 +411,10 @@ export async function downloadExtensionZip(): Promise<void> {
   const origin = encodeURIComponent(window.location.origin);
   const res = await fetch(`/api/extension/download?origin=${origin}`, { headers });
   if (!res.ok) {
+    if (res.status === 401 && inMemoryToken) {
+      inMemoryToken = null;
+      onUnauthorizedHandler?.('กรุณาเข้าสู่ระบบก่อนใช้งาน (Unauthorized)');
+    }
     throw new Error('ไม่สามารถดาวน์โหลดไฟล์ Chrome Extension ได้');
   }
   const blob = await res.blob();

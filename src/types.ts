@@ -204,8 +204,14 @@ export interface PipelineSettings {
   activeSyncWindow?: ActiveSyncWindow | null;
 }
 
+export type StorageDriverType = 'postgres' | 'upstash_kv' | 'sqlite';
+
 export interface UserPersistenceDiagnostics {
-  storageMode: 'custom_path' | 'local_sqlite' | 'ephemeral_tmp';
+  storageDriver?: StorageDriverType;
+  isServerless?: boolean;
+  remoteDbConfigured?: boolean;
+  serverlessNoRemoteDb?: boolean;
+  storageMode: 'remote_postgres' | 'remote_kv' | 'custom_path' | 'local_sqlite' | 'ephemeral_tmp';
   envAdminConfigured: boolean;
   envAdminEmail: string | null;
   envUsersSeedConfigured: boolean;
@@ -222,6 +228,9 @@ export interface AuthState {
   authenticated: boolean;
   user: UserAccount | null;
   permissions: RolePermissionMap | null;
+  storageDriver?: StorageDriverType;
+  remoteDbConfigured?: boolean;
+  serverlessNoRemoteDb?: boolean;
 }
 
 export interface DashboardMetrics {

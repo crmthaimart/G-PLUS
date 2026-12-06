@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import Database from 'better-sqlite3';
+import pg from 'pg';
 import {
   AlertChannelConfig,
   AlertLog,
@@ -17,6 +18,8 @@ import {
   UserRole,
 } from '../src/types.js';
 
+const { Pool } = pg;
+
 export interface StoredUser extends UserAccount {
   passwordHash: string;
 }
@@ -31,10 +34,17 @@ export interface GPlusDatabase {
   alertLogs: AlertLog[];
   ingestionRuns: IngestionRun[];
   settings: PipelineSettings;
+  sessionSigningKey?: string;
 }
 
+export type StorageDriverType = 'postgres' | 'upstash_kv' | 'sqlite';
+
 export interface PersistenceDiagnostics {
-  storageMode: 'custom_path' | 'local_sqlite' | 'ephemeral_tmp';
+  storageDriver: StorageDriverType;
+  isServerless: boolean;
+  remoteDbConfigured: boolean;
+  serverlessNoRemoteDb: boolean;
+  storageMode: 'remote_postgres' | 'remote_kv' | 'custom_path' | 'local_sqlite' | 'ephemeral_tmp';
   envAdminConfigured: boolean;
   envAdminEmail: string | null;
   envUsersSeedConfigured: boolean;
@@ -58,12 +68,13 @@ const VALID_MENU_KEYS: MenuKey[] = [
 ];
 const VALID_PERMISSION_LEVELS: PermissionLevel[] = ['edit', 'view', 'hidden'];
 const SCRYPT_HASH_REGEX = /^[0-9a-f]{32}:[0-9a-f]{128}$/i;
+const KV_STATE_KEY = 'gplus:app_state:main';
 
 const SEED_DATA_DIR = path.resolve(process.cwd(), 'data');
 const SEED_DB_FILE = path.join(SEED_DATA_DIR, 'gplus-db.json');
 const TMP_DATA_DIR = path.join('/tmp', 'gplus-data');
 
-const IS_SERVERLESS = Boolean(
+export const IS_SERVERLESS = Boolean(
   process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME
 );
 
@@ -86,6 +97,155 @@ let cachedSessionSecret: string | null = null;
 
 let dbInstance: Database.Database | null = null;
 let cachedDb: GPlusDatabase | null = null;
+let pgPool: pg.Pool | null = null;
+let pgSchemaReady = false;
+let lastRemoteSyncAt = 0;
+let pendingRemoteSave: Promise<void> | null = null;
+
+function getPostgresConnectionUrl(): string {
+  const candidates = [
+    process.env.POSTGRES_URL,
+    process.env.POSTGRES_PRISMA_URL,
+    process.env.DATABASE_URL,
+  ];
+  for (const raw of candidates) {
+    const trimmed = String(raw || '').trim();
+    if (/^postgres(ql)?:\/\//i.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return '';
+}
+
+function getKvConfig(): { url: string; token: string } | null {
+  const url = String(process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  const token = String(
+    process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || ''
+  ).trim();
+  if (/^https?:\/\//i.test(url) && token.length > 0) {
+    return { url, token };
+  }
+  return null;
+}
+
+export function getActiveStorageDriver(): StorageDriverType {
+  if (getPostgresConnectionUrl()) return 'postgres';
+  if (getKvConfig()) return 'upstash_kv';
+  return 'sqlite';
+}
+
+export function isRemoteDbConfigured(): boolean {
+  return getActiveStorageDriver() !== 'sqlite';
+}
+
+function getPgPool(): pg.Pool {
+  if (pgPool) return pgPool;
+  const connectionString = getPostgresConnectionUrl();
+  const isLocal =
+    connectionString.includes('localhost') ||
+    connectionString.includes('127.0.0.1') ||
+    connectionString.includes('sslmode=disable');
+
+  pgPool = new Pool({
+    connectionString,
+    max: IS_SERVERLESS ? 3 : 8,
+    connectionTimeoutMillis: 10000,
+    idleTimeoutMillis: 20000,
+    ssl: isLocal ? false : { rejectUnauthorized: false },
+  });
+  pgPool.on('error', (err) => {
+    console.error('[G-PLUS] Postgres pool error:', err.message);
+  });
+  return pgPool;
+}
+
+async function ensurePgTable(pool: pg.Pool): Promise<void> {
+  if (pgSchemaReady) return;
+  await pool.query(
+    `CREATE TABLE IF NOT EXISTS gplus_app_state (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`
+  );
+  pgSchemaReady = true;
+}
+
+async function readRemoteStateRaw(): Promise<Partial<GPlusDatabase> | null> {
+  const driver = getActiveStorageDriver();
+  if (driver === 'postgres') {
+    const pool = getPgPool();
+    await ensurePgTable(pool);
+    const res = await pool.query<{ value: string }>(
+      'SELECT value FROM gplus_app_state WHERE key = $1 LIMIT 1',
+      ['main']
+    );
+    const raw = res.rows[0]?.value;
+    if (!raw) return null;
+    return JSON.parse(raw) as Partial<GPlusDatabase>;
+  }
+
+  if (driver === 'upstash_kv') {
+    const kv = getKvConfig();
+    if (!kv) return null;
+    const res = await fetch(kv.url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${kv.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(['GET', KV_STATE_KEY]),
+    });
+    if (!res.ok) {
+      throw new Error(`KV read failed with HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as { result?: string | null };
+    if (!data?.result) return null;
+    return JSON.parse(data.result) as Partial<GPlusDatabase>;
+  }
+
+  return null;
+}
+
+async function writeRemoteStateRaw(db: GPlusDatabase): Promise<void> {
+  const driver = getActiveStorageDriver();
+  const serialized = JSON.stringify(db);
+
+  if (driver === 'postgres') {
+    const pool = getPgPool();
+    await ensurePgTable(pool);
+    const now = new Date().toISOString();
+    await pool.query(
+      `INSERT INTO gplus_app_state (key, value, updated_at)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (key) DO UPDATE SET
+         value = EXCLUDED.value,
+         updated_at = EXCLUDED.updated_at`,
+      ['main', serialized, now]
+    );
+    lastRemoteSyncAt = Date.now();
+    return;
+  }
+
+  if (driver === 'upstash_kv') {
+    const kv = getKvConfig();
+    if (!kv) return;
+    const res = await fetch(kv.url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${kv.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(['SET', KV_STATE_KEY, serialized]),
+    });
+    if (!res.ok) {
+      throw new Error(`KV write failed with HTTP ${res.status}`);
+    }
+    lastRemoteSyncAt = Date.now();
+  }
+}
 
 function ensureDir(dir: string) {
   if (!fs.existsSync(dir)) {
@@ -146,6 +306,9 @@ function openDb(): Database.Database {
 }
 
 export function getOrCreateSessionSecret(): string {
+  if (cachedDb?.sessionSigningKey && cachedDb.sessionSigningKey.length >= 32) {
+    return cachedDb.sessionSigningKey;
+  }
   if (cachedSessionSecret) return cachedSessionSecret;
 
   const secretPath = path.join(activeDataDir, SESSION_SECRET_FILE);
@@ -285,7 +448,7 @@ export function parseUsersSeedPayload(rawInput: string): ParsedUsersSeed | null 
       const rawUsers = Array.isArray(parsed)
         ? parsed
         : parsed && typeof parsed === 'object' && Array.isArray((parsed as { users?: unknown }).users)
-          ? ((parsed as { users: unknown[] }).users)
+          ? (parsed as { users: unknown[] }).users
           : null;
       if (!rawUsers) continue;
 
@@ -299,7 +462,10 @@ export function parseUsersSeedPayload(rawInput: string): ParsedUsersSeed | null 
       }
 
       const rolePermissions =
-        parsed && typeof parsed === 'object' && !Array.isArray(parsed) && (parsed as { rolePermissions?: unknown }).rolePermissions
+        parsed &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        (parsed as { rolePermissions?: unknown }).rolePermissions
           ? sanitizeRolePermissions((parsed as { rolePermissions?: unknown }).rolePermissions)
           : null;
 
@@ -738,13 +904,14 @@ function createInitialDatabase(): GPlusDatabase {
           ? envExtensionToken
           : crypto.randomBytes(24).toString('hex'),
     },
+    sessionSigningKey: crypto.randomBytes(32).toString('hex'),
   };
 }
 
 function hydrateParsedDb(parsed: Partial<GPlusDatabase>): GPlusDatabase {
   const initial = createInitialDatabase();
   const envExtensionToken = process.env.GPLUS_EXTENSION_TOKEN?.trim();
-  const hydrated: GPlusDatabase = {
+  return {
     ...initial,
     ...parsed,
     rolePermissions: sanitizeRolePermissions(parsed.rolePermissions, DEFAULT_ROLE_PERMISSIONS),
@@ -755,8 +922,11 @@ function hydrateParsedDb(parsed: Partial<GPlusDatabase>): GPlusDatabase {
         ? { extensionToken: envExtensionToken }
         : {}),
     },
+    sessionSigningKey:
+      typeof parsed.sessionSigningKey === 'string' && parsed.sessionSigningKey.length >= 32
+        ? parsed.sessionSigningKey
+        : initial.sessionSigningKey,
   };
-  return hydrated;
 }
 
 function hashPasswordScrypt(password: string): string {
@@ -767,6 +937,11 @@ function hashPasswordScrypt(password: string): string {
 
 function applyEnvPersistenceOverrides(db: GPlusDatabase, isFreshDb: boolean): boolean {
   let changed = false;
+
+  if (!db.sessionSigningKey || db.sessionSigningKey.length < 32) {
+    db.sessionSigningKey = crypto.randomBytes(32).toString('hex');
+    changed = true;
+  }
 
   const envToken = process.env.GPLUS_EXTENSION_TOKEN?.trim();
   if (envToken && envToken.length >= 16 && db.settings.extensionToken !== envToken) {
@@ -801,7 +976,8 @@ function applyEnvPersistenceOverrides(db: GPlusDatabase, isFreshDb: boolean): bo
   const envAdminEmail = process.env.GPLUS_ADMIN_EMAIL?.trim().toLowerCase();
   const envAdminName = process.env.GPLUS_ADMIN_NAME?.trim() || 'System Admin';
   if (envAdminPass) {
-    const targetEmail = envAdminEmail && envAdminEmail.includes('@') ? envAdminEmail : 'admin@gplus.local';
+    const targetEmail =
+      envAdminEmail && envAdminEmail.includes('@') ? envAdminEmail : 'admin@gplus.local';
     const existingAdmin = db.users.find((u) => u.email.trim().toLowerCase() === targetEmail);
     if (!existingAdmin && (envAdminEmail || !db.users.some((u) => u.role === 'admin' && u.isActive))) {
       db.users.unshift({
@@ -822,6 +998,8 @@ function applyEnvPersistenceOverrides(db: GPlusDatabase, isFreshDb: boolean): bo
 }
 
 export function getPersistenceDiagnostics(db: GPlusDatabase): PersistenceDiagnostics {
+  const storageDriver = getActiveStorageDriver();
+  const remoteDbConfigured = storageDriver !== 'sqlite';
   const rawSeed = process.env.GPLUS_USERS_SEED?.trim() || '';
   const parsedSeed = rawSeed ? parseUsersSeedPayload(rawSeed) : null;
   const seedUsers = parsedSeed?.users ?? [];
@@ -830,9 +1008,8 @@ export function getPersistenceDiagnostics(db: GPlusDatabase): PersistenceDiagnos
   const envAdminEmail = envAdminEmailRaw && envAdminEmailRaw.includes('@') ? envAdminEmailRaw : null;
 
   let outOfSyncUsers = false;
-  if (db.users.length > 0) {
+  if (!remoteDbConfigured && db.users.length > 0) {
     if (!parsedSeed) {
-      // If only env admin exists via GPLUS_ADMIN_PASSCODE and no extra users exist, consider covered if envAdminPass is set
       const nonEnvUsers = db.users.filter((u) => u.id !== 'usr-env-admin');
       outOfSyncUsers = nonEnvUsers.length > 0 || !envAdminPass;
     } else {
@@ -844,13 +1021,21 @@ export function getPersistenceDiagnostics(db: GPlusDatabase): PersistenceDiagnos
   }
 
   const storageMode: PersistenceDiagnostics['storageMode'] =
-    process.env.GPLUS_DB_PATH || process.env.GPLUS_DATA_DIR
-      ? 'custom_path'
-      : activeDataDir === TMP_DATA_DIR
-        ? 'ephemeral_tmp'
-        : 'local_sqlite';
+    storageDriver === 'postgres'
+      ? 'remote_postgres'
+      : storageDriver === 'upstash_kv'
+        ? 'remote_kv'
+        : process.env.GPLUS_DB_PATH || process.env.GPLUS_DATA_DIR
+          ? 'custom_path'
+          : activeDataDir === TMP_DATA_DIR
+            ? 'ephemeral_tmp'
+            : 'local_sqlite';
 
   return {
+    storageDriver,
+    isServerless: IS_SERVERLESS,
+    remoteDbConfigured,
+    serverlessNoRemoteDb: IS_SERVERLESS && !remoteDbConfigured,
     storageMode,
     envAdminConfigured: envAdminPass,
     envAdminEmail,
@@ -861,6 +1046,26 @@ export function getPersistenceDiagnostics(db: GPlusDatabase): PersistenceDiagnos
     envExtensionTokenConfigured: Boolean(process.env.GPLUS_EXTENSION_TOKEN?.trim()),
     envSessionSecretConfigured: Boolean(process.env.GPLUS_SESSION_SECRET?.trim()),
   };
+}
+
+function readBundledSeedSqlite(): Partial<GPlusDatabase> | null {
+  const bundledSqlite = path.join(SEED_DATA_DIR, 'gplus.db');
+  if (!fs.existsSync(bundledSqlite) || path.resolve(bundledSqlite) === path.resolve(activeDbFile)) {
+    return null;
+  }
+  try {
+    const ro = new Database(bundledSqlite, { readonly: true, timeout: 3000 });
+    const row = ro.prepare('SELECT value FROM app_state WHERE key = ?').get('main') as
+      | { value: string }
+      | undefined;
+    ro.close();
+    if (row?.value) {
+      return JSON.parse(row.value) as Partial<GPlusDatabase>;
+    }
+  } catch {
+    // ignore read-only bundled sqlite failure
+  }
+  return null;
 }
 
 function readLegacyJson(): Partial<GPlusDatabase> | null {
@@ -882,9 +1087,83 @@ function readLegacyJson(): Partial<GPlusDatabase> | null {
   return null;
 }
 
+function saveToSqliteOnly(db: GPlusDatabase): void {
+  try {
+    const instance = openDb();
+    const now = new Date().toISOString();
+    const stmt = instance.prepare(
+      `INSERT INTO app_state (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value = excluded.value,
+         updated_at = excluded.updated_at`
+    );
+    const txn = instance.transaction(() => {
+      stmt.run('main', JSON.stringify(db), now);
+    });
+    txn();
+    try {
+      instance.pragma('wal_checkpoint(PASSIVE)');
+    } catch {
+      // ignore checkpoint errors
+    }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (
+      activeDataDir !== TMP_DATA_DIR &&
+      (code === 'SQLITE_CANTOPEN' ||
+        code === 'EACCES' ||
+        code === 'EPERM' ||
+        code === 'EROFS' ||
+        code === 'ENOENT')
+    ) {
+      switchToTmpStorage();
+      saveToSqliteOnly(db);
+      return;
+    }
+    if (!isRemoteDbConfigured()) {
+      throw err;
+    }
+  }
+}
+
+export async function ensureRemoteDbSynced(force = false): Promise<GPlusDatabase> {
+  if (!isRemoteDbConfigured()) {
+    return loadDb();
+  }
+
+  const shouldFetch = force || IS_SERVERLESS || !cachedDb || Date.now() - lastRemoteSyncAt > 2000;
+  if (!shouldFetch && cachedDb) {
+    return cachedDb;
+  }
+
+  const remoteRaw = await readRemoteStateRaw();
+  lastRemoteSyncAt = Date.now();
+  if (remoteRaw) {
+    const hydrated = hydrateParsedDb(remoteRaw);
+    const envChanged = applyEnvPersistenceOverrides(hydrated, hydrated.users.length === 0);
+    cachedDb = hydrated;
+    if (envChanged) {
+      await writeRemoteStateRaw(hydrated);
+    }
+    return cachedDb;
+  }
+
+  // First boot on an empty Postgres/KV database: seed from bundled sqlite/legacy/initial
+  const fallbackRaw = readBundledSeedSqlite() ?? readLegacyJson();
+  const initial = fallbackRaw ? hydrateParsedDb(fallbackRaw) : createInitialDatabase();
+  applyEnvPersistenceOverrides(initial, initial.users.length === 0);
+  cachedDb = initial;
+  await writeRemoteStateRaw(initial);
+  return cachedDb;
+}
+
 export function resetDbCacheForTests(): void {
   cachedDb = null;
   cachedSessionSecret = null;
+  lastRemoteSyncAt = 0;
+  pendingRemoteSave = null;
+  pgSchemaReady = false;
   if (dbInstance) {
     try {
       dbInstance.close();
@@ -925,9 +1204,9 @@ export function loadDb(): GPlusDatabase {
     throw err;
   }
 
-  const legacy = readLegacyJson();
-  if (legacy) {
-    const hydrated = hydrateParsedDb(legacy);
+  const seedRaw = readBundledSeedSqlite() ?? readLegacyJson();
+  if (seedRaw) {
+    const hydrated = hydrateParsedDb(seedRaw);
     applyEnvPersistenceOverrides(hydrated, hydrated.users.length === 0);
     cachedDb = hydrated;
     saveDb(cachedDb);
@@ -943,39 +1222,31 @@ export function loadDb(): GPlusDatabase {
 
 export function saveDb(db: GPlusDatabase): void {
   cachedDb = db;
-  try {
-    const instance = openDb();
-    const now = new Date().toISOString();
-    const stmt = instance.prepare(
-      `INSERT INTO app_state (key, value, updated_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET
-         value = excluded.value,
-         updated_at = excluded.updated_at`
-    );
-    const txn = instance.transaction(() => {
-      stmt.run('main', JSON.stringify(db), now);
-    });
-    txn();
-    try {
-      instance.pragma('wal_checkpoint(PASSIVE)');
-    } catch {
-      // ignore checkpoint errors
-    }
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (
-      activeDataDir !== TMP_DATA_DIR &&
-      (code === 'SQLITE_CANTOPEN' ||
-        code === 'EACCES' ||
-        code === 'EPERM' ||
-        code === 'EROFS' ||
-        code === 'ENOENT')
-    ) {
-      switchToTmpStorage();
-      saveDb(db);
-      return;
-    }
-    throw err;
+  if (!isRemoteDbConfigured()) {
+    saveToSqliteOnly(db);
+    return;
+  }
+
+  // Queue remote persistence and keep a reference so async routes / middleware can flush before response ends
+  const writePromise = writeRemoteStateRaw(db).catch((err) => {
+    console.error('[G-PLUS] Remote DB save error:', err);
+  });
+  pendingRemoteSave = writePromise;
+}
+
+export async function saveDbAsync(db: GPlusDatabase): Promise<void> {
+  cachedDb = db;
+  if (isRemoteDbConfigured()) {
+    await writeRemoteStateRaw(db);
+    pendingRemoteSave = null;
+    return;
+  }
+  saveToSqliteOnly(db);
+}
+
+export async function flushPendingDbSaves(): Promise<void> {
+  if (pendingRemoteSave) {
+    await pendingRemoteSave;
+    pendingRemoteSave = null;
   }
 }

@@ -251,11 +251,24 @@ export function UsersPermissionsView({
     }
   };
 
+  const isRemotePersistent = Boolean(persistence?.remoteDbConfigured);
   const isDeployProtected = Boolean(
     persistence &&
-      ((persistence.envUsersSeedConfigured && !persistence.outOfSyncUsers) ||
+      (isRemotePersistent ||
+        (persistence.envUsersSeedConfigured && !persistence.outOfSyncUsers) ||
         (persistence.envAdminConfigured && !persistence.outOfSyncUsers))
   );
+
+  const storageDriverLabel =
+    persistence?.storageDriver === 'postgres'
+      ? 'PostgreSQL (ถาวรข้าม Instance & Deploy)'
+      : persistence?.storageDriver === 'upstash_kv'
+        ? 'Upstash Redis / Vercel KV (ถาวรข้าม Instance & Deploy)'
+        : persistence?.serverlessNoRemoteDb
+          ? 'Serverless /tmp (ชั่วคราว · ยังไม่เชื่อมฐานข้อมูลถาวร)'
+          : persistence?.storageMode === 'custom_path'
+            ? 'SQLite (Custom Path)'
+            : 'Local SQLite';
 
   return (
     <div className="space-y-6">
@@ -286,14 +299,22 @@ export function UsersPermissionsView({
               )}
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">
-                  {isDeployProtected
-                    ? 'บัญชีผู้ใช้และรหัสผ่านพร้อมคงอยู่ข้ามการ Deploy แล้ว'
-                    : 'ป้องกันบัญชี Admin และ User หายเมื่อ Deploy ใหม่'}
+                  {isRemotePersistent
+                    ? 'เชื่อมต่อฐานข้อมูลถาวรเรียบร้อยแล้ว (ข้อมูลไม่หายเมื่อ Deploy ใหม่)'
+                    : isDeployProtected
+                      ? 'บัญชีผู้ใช้และรหัสผ่านพร้อมคงอยู่ข้ามการ Deploy แล้ว'
+                      : persistence.serverlessNoRemoteDb
+                        ? 'กำลังรันบน Vercel Serverless โดยยังไม่เชื่อมฐานข้อมูลถาวร'
+                        : 'ป้องกันบัญชี Admin และ User หายเมื่อ Deploy ใหม่'}
                 </h2>
                 <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  {isDeployProtected
-                    ? 'ระบบตรวจพบข้อมูลบัญชีใน Secrets ตรงกับฐานข้อมูลปัจจุบัน เมื่อกด Deploy ใหม่บัญชีและรหัสผ่านทั้งหมดจะถูกกู้คืนอัตโนมัติ'
-                    : 'พื้นที่เก็บไฟล์บน Cloud Deploy จะถูกรีเซ็ตทุกครั้งที่ Deploy ใหม่ — กดคัดลอก GPLUS_USERS_SEED แล้วนำไปวางใน AI Studio Settings -> Secrets เพื่อเก็บบัญชี Admin และ User ที่สร้างเพิ่มไว้ถาวร (เก็บเฉพาะรหัสผ่านแบบเข้ารหัสทางเดียว)'}
+                  {isRemotePersistent
+                    ? 'บัญชี Admin, User ที่สร้างเพิ่ม, รหัสผ่าน, กลุ่มเป้าหมาย และโพสต์ทั้งหมดถูกบันทึกในฐานข้อมูลกลางที่ซิงก์ตรงกันทุก Instance และอยู่ครบถ้วนเมื่อ Deploy ใหม่'
+                    : isDeployProtected
+                      ? 'ระบบตรวจพบข้อมูลบัญชีใน Secrets ตรงกับฐานข้อมูลปัจจุบัน เมื่อกด Deploy ใหม่บัญชีและรหัสผ่านทั้งหมดจะถูกกู้คืนอัตโนมัติ'
+                      : persistence.serverlessNoRemoteDb
+                        ? 'Vercel Serverless แยกหน่วยความจำต่อคำขอและล้าง /tmp เมื่อ Deploy ใหม่ — แนะนำให้เชื่อม Neon Postgres หรือ Upstash Redis ใน Vercel Storage แล้ว Redeploy (หรือนำ GPLUS_USERS_SEED + GPLUS_SESSION_SECRET ไปใส่ใน Vercel Environment Variables)'
+                        : 'พื้นที่เก็บไฟล์บน Cloud Deploy จะถูกรีเซ็ตทุกครั้งที่ Deploy ใหม่ — กดคัดลอก GPLUS_USERS_SEED แล้วนำไปวางใน Settings -> Environment Variables / Secrets เพื่อให้บัญชีและรหัสผ่านอยู่ครบถาวร'}
                 </p>
               </div>
             </div>
@@ -338,16 +359,24 @@ export function UsersPermissionsView({
 
           <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[11px] text-slate-600 pt-1 border-t border-slate-200/80">
             <span>
+              ฐานข้อมูล:{' '}
+              <strong className={isRemotePersistent ? 'text-emerald-700' : persistence.serverlessNoRemoteDb ? 'text-amber-700' : 'text-slate-900'}>
+                {storageDriverLabel}
+              </strong>
+            </span>
+            <span>
               บัญชีในระบบ: <strong className="font-mono text-slate-900">{persistence.totalUserCount}</strong>
             </span>
             <span>
               GPLUS_USERS_SEED:{' '}
-              <strong className={persistence.envUsersSeedConfigured ? 'text-emerald-700' : 'text-amber-700'}>
+              <strong className={persistence.envUsersSeedConfigured ? 'text-emerald-700' : 'text-slate-700'}>
                 {persistence.envUsersSeedConfigured
                   ? persistence.outOfSyncUsers
                     ? `ตั้งค่าแล้ว (${persistence.seedUserCount} บัญชี · มีการแก้ไขใหม่)`
                     : `ซิงก์แล้ว (${persistence.seedUserCount} บัญชี)`
-                  : 'ยังไม่ตั้งค่า'}
+                  : isRemotePersistent
+                    ? 'ใช้ฐานข้อมูลถาวรแล้ว (สำรองเพิ่มได้)'
+                    : 'ยังไม่ตั้งค่า'}
               </strong>
             </span>
             <span>
@@ -363,7 +392,7 @@ export function UsersPermissionsView({
             <span>
               GPLUS_EXTENSION_TOKEN:{' '}
               <strong className={persistence.envExtensionTokenConfigured ? 'text-emerald-700' : 'text-slate-700'}>
-                {persistence.envExtensionTokenConfigured ? 'คงที่ข้าม Deploy' : 'สุ่มใหม่เมื่อรีเซ็ต'}
+                {persistence.envExtensionTokenConfigured ? 'คงที่ข้าม Deploy' : isRemotePersistent ? 'เก็บถาวรใน DB' : 'สุ่มใหม่เมื่อรีเซ็ต'}
               </strong>
             </span>
           </div>

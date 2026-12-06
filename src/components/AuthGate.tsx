@@ -1,11 +1,12 @@
-import React, { useState } from 'react';
-import { Lock, ShieldCheck, ArrowRight } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, ArrowRight, Lock, ShieldCheck } from 'lucide-react';
 import { loginAccount, setupAdminAccount } from '../api';
 import type { RolePermissionMap, UserAccount } from '../types';
 
 interface AuthGateProps {
   needsSetup: boolean;
   envPasscodeConfigured: boolean;
+  serverlessNoRemoteDb?: boolean;
   initialError?: string | null;
   onAuthenticated: (user: UserAccount, permissions: RolePermissionMap) => void;
 }
@@ -13,6 +14,7 @@ interface AuthGateProps {
 export function AuthGate({
   needsSetup,
   envPasscodeConfigured,
+  serverlessNoRemoteDb = false,
   initialError = null,
   onAuthenticated,
 }: AuthGateProps) {
@@ -21,6 +23,10 @@ export function AuthGate({
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(initialError);
+
+  useEffect(() => {
+    setError(initialError);
+  }, [initialError]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -59,6 +65,24 @@ export function AuthGate({
               : 'เข้าสู่ระบบเพื่อดู Dashboard วิเคราะห์ความรู้สึก และจัดการกลุ่มเป้าหมาย'}
           </p>
         </div>
+
+        {serverlessNoRemoteDb && (
+          <div className="mb-5 p-3.5 text-xs bg-amber-50 border border-amber-200 rounded-lg text-amber-900 space-y-1.5">
+            <div className="flex items-center gap-1.5 font-semibold text-amber-950">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>ยังไม่ได้เชื่อมต่อฐานข้อมูลถาวรบน Vercel Serverless</span>
+            </div>
+            <p className="leading-relaxed text-amber-900/90">
+              โหมด Serverless แยกการทำงานคนละ Instance และล้างข้อมูลชั่วคราวเมื่อรีสตาร์ท หากสร้าง Admin ตอนนี้คำขอถัดไปอาจขึ้น{' '}
+              <span className="font-semibold">Unauthorized</span> หรือข้อมูลหายเมื่อ Deploy ใหม่
+            </p>
+            <p className="leading-relaxed text-amber-900/90">
+              แนะนำให้เชื่อมฐานข้อมูล <span className="font-semibold">Neon Postgres</span> หรือ{' '}
+              <span className="font-semibold">Upstash Redis</span> ในหน้า{' '}
+              <span className="font-semibold">Vercel Storage</span> แล้ว Redeploy เพื่อใช้งานได้เสถียร 100%
+            </p>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {needsSetup && (

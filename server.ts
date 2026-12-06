@@ -49,11 +49,16 @@ import {
 import {
   DEFAULT_ROLE_PERMISSIONS,
   encodeUsersSeedPayload,
+  ensureRemoteDbSynced,
+  getActiveStorageDriver,
   getPersistenceDiagnostics,
+  IS_SERVERLESS,
+  isRemoteDbConfigured,
   loadDb,
   parseUsersSeedPayload,
   sanitizeRolePermissions,
   saveDb,
+  saveDbAsync,
 } from './server/db.js';
 import { buildExtensionZipBuffer, getExtensionFiles } from './server/extensionBuilder.js';
 import {
@@ -104,6 +109,14 @@ function asyncHandler(handler: AsyncRoute): express.RequestHandler {
     handler(req, res, next).catch(next);
   };
 }
+
+app.use(
+  '/api',
+  asyncHandler(async (_req, _res, next) => {
+    await ensureRemoteDbSynced();
+    next();
+  })
+);
 
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
@@ -274,14 +287,14 @@ function getServerOrigin(req: express.Request): string {
   return `${forwardedProto}://${host || `localhost:${PORT}`}`;
 }
 
-function retagAllPosts() {
+async function retagAllPosts(): Promise<void> {
   const db = loadDb();
   for (const post of db.posts) {
     const matched = matchKeywords(post.postContent, db.keywords, post.comments || []);
     post.matchedTags = matched.matchedTags;
     post.isCrisis = matched.isCrisis;
   }
-  saveDb(db);
+  await saveDbAsync(db);
 }
 
 interface IncomingCommentPayload {
@@ -799,7 +812,7 @@ async function processIngestedBatch(
     db.ingestionRuns = db.ingestionRuns.slice(0, 200);
   }
 
-  saveDb(db);
+  await saveDbAsync(db);
   if (runAiAnalysis) {
     scheduleBackgroundAiQueue();
   }
@@ -828,7 +841,7 @@ async function processIngestedBatch(
           alerted = true;
         }
       }
-      if (alerted) saveDb(loadDb());
+      if (alerted) await saveDbAsync(loadDb());
     };
     if (source === 'chrome_extension') {
       setImmediate(() => {
@@ -862,6 +875,8 @@ app.get('/api/health', (_req, res) => {
   res.status(dbReady ? 200 : 503).json({
     ok: dbReady,
     service: 'g-plus',
+    storageDriver: getActiveStorageDriver(),
+    remoteDbConfigured: isRemoteDbConfigured(),
     timestamp: new Date().toISOString(),
     uptimeSeconds: Math.round(process.uptime()),
     posts,
@@ -874,12 +889,16 @@ app.get('/api/auth/status', (req, res) => {
   const needsSetup = isSetupNeeded();
   const envPasscodeConfigured = Boolean(getEnvAdminPasscode());
   const resolved = resolveRequestUser(req);
+  const remoteDbConfigured = isRemoteDbConfigured();
   res.json({
     needsSetup,
     envPasscodeConfigured,
     authenticated: Boolean(resolved),
     user: resolved?.user ?? null,
     permissions: resolved?.permissions ?? null,
+    storageDriver: getActiveStorageDriver(),
+    remoteDbConfigured,
+    serverlessNoRemoteDb: IS_SERVERLESS && !remoteDbConfigured,
   });
 });
 
@@ -890,7 +909,7 @@ app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
   });
 });
 
-app.post('/api/auth/setup', (req, res) => {
+app.post('/api/auth/setup', asyncHandler(async (req, res) => {
   if (!isSetupNeeded()) {
     res.status(409).json({ error: 'ระบบได้ตั้งค่าผู้ดูแลระบบเริ่มต้นแล้ว กรุณาเข้าสู่ระบบ' });
     return;
@@ -922,7 +941,7 @@ app.post('/api/auth/setup', (req, res) => {
   };
 
   db.users.push(adminUser);
-  saveDb(db);
+  await saveDbAsync(db);
 
   const token = signSessionToken(adminUser.id, adminUser.role);
   res.status(201).json({
@@ -930,9 +949,9 @@ app.post('/api/auth/setup', (req, res) => {
     user: sanitizeUser(adminUser),
     permissions: db.rolePermissions.admin,
   });
-});
+}));
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', asyncHandler(async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
   const attemptKey = `${req.ip || 'unknown'}|${email}`;
@@ -958,7 +977,7 @@ app.post('/api/auth/login', (req, res) => {
     clearLoginFailures(attemptKey);
     if (matchedAdmin) {
       matchedAdmin.lastLoginAt = new Date().toISOString();
-      saveDb(db);
+      await saveDbAsync(db);
       const token = signSessionToken(matchedAdmin.id, matchedAdmin.role);
       res.json({
         token,
@@ -994,7 +1013,7 @@ app.post('/api/auth/login', (req, res) => {
 
   clearLoginFailures(attemptKey);
   user.lastLoginAt = new Date().toISOString();
-  saveDb(db);
+  await saveDbAsync(db);
 
   const token = signSessionToken(user.id, user.role);
   res.json({
@@ -1002,7 +1021,7 @@ app.post('/api/auth/login', (req, res) => {
     user: sanitizeUser(user),
     permissions: db.rolePermissions[user.role],
   });
-});
+}));
 
 // ---------- Users & Granular RBAC Permissions ----------
 app.get('/api/users', requirePermission('users', 'view'), (_req, res) => {
@@ -1043,7 +1062,7 @@ app.get('/api/users/backup-export', requirePermission('users', 'edit'), (_req, r
   });
 });
 
-app.post('/api/users/backup-import', requirePermission('users', 'edit'), (req: AuthenticatedRequest, res) => {
+app.post('/api/users/backup-import', requirePermission('users', 'edit'), asyncHandler(async (req: AuthenticatedRequest, res) => {
   const rawInput =
     typeof req.body?.usersSeed === 'string'
       ? req.body.usersSeed
@@ -1085,7 +1104,7 @@ app.post('/api/users/backup-import', requirePermission('users', 'edit'), (req: A
     db.rolePermissions = sanitizeRolePermissions(parsed.rolePermissions, db.rolePermissions);
   }
 
-  saveDb(db);
+  await saveDbAsync(db);
   res.json({
     importedCount,
     updatedCount,
@@ -1093,9 +1112,9 @@ app.post('/api/users/backup-import', requirePermission('users', 'edit'), (req: A
     rolePermissions: db.rolePermissions,
     persistence: getPersistenceDiagnostics(db),
   });
-});
+}));
 
-app.post('/api/users', requirePermission('users', 'edit'), (req, res) => {
+app.post('/api/users', requirePermission('users', 'edit'), asyncHandler(async (req, res) => {
   const name = String(req.body?.name || '').trim();
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
@@ -1127,12 +1146,12 @@ app.post('/api/users', requirePermission('users', 'edit'), (req, res) => {
     lastLoginAt: null,
   };
   db.users.push(created);
-  saveDb(db);
+  await saveDbAsync(db);
 
   res.status(201).json({ user: sanitizeUser(created) });
-});
+}));
 
-app.patch('/api/users/:id', requirePermission('users', 'edit'), (req: AuthenticatedRequest, res) => {
+app.patch('/api/users/:id', requirePermission('users', 'edit'), asyncHandler(async (req: AuthenticatedRequest, res) => {
   const db = loadDb();
   const user = db.users.find((u) => u.id === req.params.id);
   if (!user) {
@@ -1161,11 +1180,11 @@ app.patch('/api/users/:id', requirePermission('users', 'edit'), (req: Authentica
     user.passwordHash = hashPassword(req.body.password);
   }
 
-  saveDb(db);
+  await saveDbAsync(db);
   res.json({ user: sanitizeUser(user) });
-});
+}));
 
-app.delete('/api/users/:id', requirePermission('users', 'edit'), (req: AuthenticatedRequest, res) => {
+app.delete('/api/users/:id', requirePermission('users', 'edit'), asyncHandler(async (req: AuthenticatedRequest, res) => {
   const db = loadDb();
   if (req.authUser?.id === req.params.id) {
     res.status(400).json({ error: 'ไม่สามารถลบบัญชีที่กำลังใช้งานอยู่ได้' });
@@ -1177,16 +1196,16 @@ app.delete('/api/users/:id', requirePermission('users', 'edit'), (req: Authentic
     return;
   }
   db.users.splice(idx, 1);
-  saveDb(db);
+  await saveDbAsync(db);
   res.json({ ok: true });
-});
+}));
 
 app.get('/api/permissions', requirePermission('users', 'view'), (_req, res) => {
   const db = loadDb();
   res.json({ rolePermissions: db.rolePermissions });
 });
 
-app.put('/api/permissions', requirePermission('users', 'edit'), (req, res) => {
+app.put('/api/permissions', requirePermission('users', 'edit'), asyncHandler(async (req, res) => {
   const incoming = req.body?.rolePermissions as Partial<Record<UserRole, Partial<RolePermissionMap>>> | undefined;
   if (!incoming) {
     res.status(400).json({ error: 'ข้อมูลสิทธิ์ไม่ถูกต้อง' });
@@ -1222,9 +1241,9 @@ app.put('/api/permissions', requirePermission('users', 'edit'), (req, res) => {
     }
   }
 
-  saveDb(db);
+  await saveDbAsync(db);
   res.json({ rolePermissions: db.rolePermissions });
-});
+}));
 
 // ---------- Dashboard & Live Feed ----------
 app.get('/api/dashboard', requirePermission('dashboard', 'view'), (req, res) => {
@@ -1499,7 +1518,7 @@ app.post('/api/posts/:id/analyze', requirePermission('dashboard', 'edit'), async
     post.aiSummary = result.summary;
     post.sentimentState = 'analyzed';
     post.sentimentError = null;
-    saveDb(db);
+    await saveDbAsync(db);
 
     if ((post.sentiment === 'Negative' || post.isCrisis) && !post.alertDispatched) {
       const logs = await dispatchAlerts({
@@ -1513,7 +1532,7 @@ app.post('/api/posts/:id/analyze', requirePermission('dashboard', 'edit'), async
       });
       if (logs.length > 0) {
         post.alertDispatched = true;
-        saveDb(db);
+        await saveDbAsync(db);
       }
     }
 
@@ -1522,7 +1541,7 @@ app.post('/api/posts/:id/analyze', requirePermission('dashboard', 'edit'), async
     const msg = err instanceof Error ? err.message : 'ไม่สามารถวิเคราะห์ด้วย AI ได้';
     post.sentimentState = 'error';
     post.sentimentError = msg;
-    saveDb(db);
+    await saveDbAsync(db);
     const status = err instanceof GeminiQuotaError ? 429 : 502;
     res.status(status).json({ error: msg, post });
   }
@@ -1579,7 +1598,7 @@ app.post('/api/posts/analyze-pending', requirePermission('dashboard', 'edit'), a
     }
   }
 
-  saveDb(db);
+  await saveDbAsync(db);
   if (analyzed === 0 && lastError) {
     res.status(hitQuota ? 429 : 502).json({ error: lastError, analyzed, failed });
     return;
@@ -1587,7 +1606,7 @@ app.post('/api/posts/analyze-pending', requirePermission('dashboard', 'edit'), a
   res.json({ analyzed, failed, message: hitQuota ? lastError : undefined });
 }));
 
-app.patch('/api/posts/:id/metrics', requirePermission('dashboard', 'edit'), (req, res) => {
+app.patch('/api/posts/:id/metrics', requirePermission('dashboard', 'edit'), asyncHandler(async (req, res) => {
   const db = loadDb();
   const post = db.posts.find((p) => p.id === req.params.id);
   if (!post) {
@@ -1608,11 +1627,11 @@ app.patch('/api/posts/:id/metrics', requirePermission('dashboard', 'edit'), (req
     shares: Math.max(0, Math.round(Number(req.body?.shares ?? post.engagementMetrics.shares))),
   };
   post.lastMetricSyncAt = new Date().toISOString();
-  saveDb(db);
+  await saveDbAsync(db);
   res.json({ post });
-});
+}));
 
-app.delete('/api/posts/:id', requirePermission('dashboard', 'edit'), (req, res) => {
+app.delete('/api/posts/:id', requirePermission('dashboard', 'edit'), asyncHandler(async (req, res) => {
   const db = loadDb();
   const idx = db.posts.findIndex((p) => p.id === req.params.id);
   if (idx === -1) {
@@ -1620,9 +1639,9 @@ app.delete('/api/posts/:id', requirePermission('dashboard', 'edit'), (req, res) 
     return;
   }
   db.posts.splice(idx, 1);
-  saveDb(db);
+  await saveDbAsync(db);
   res.json({ ok: true });
-});
+}));
 
 // ---------- Group Management (2.1) ----------
 app.get('/api/groups', requirePermission('groups', 'view'), (_req, res) => {
@@ -1630,7 +1649,7 @@ app.get('/api/groups', requirePermission('groups', 'view'), (_req, res) => {
   res.json({ groups: db.groups });
 });
 
-app.post('/api/groups', requirePermission('groups', 'edit'), (req, res) => {
+app.post('/api/groups', requirePermission('groups', 'edit'), asyncHandler(async (req, res) => {
   try {
     const explicitKind: SourceKind | undefined =
       req.body?.sourceKind === 'page' ? 'page' : req.body?.sourceKind === 'group' ? 'group' : undefined;
@@ -1668,14 +1687,14 @@ app.post('/api/groups', requirePermission('groups', 'edit'), (req, res) => {
       createdAt: new Date().toISOString(),
     };
     db.groups.unshift(group);
-    saveDb(db);
+    await saveDbAsync(db);
     res.status(201).json({ group });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'ข้อมูลกลุ่มหรือเพจไม่ถูกต้อง' });
   }
-});
+}));
 
-app.patch('/api/groups/:id', requirePermission('groups', 'edit'), (req, res) => {
+app.patch('/api/groups/:id', requirePermission('groups', 'edit'), asyncHandler(async (req, res) => {
   const db = loadDb();
   const group = db.groups.find((g) => g.id === req.params.id);
   if (!group) {
@@ -1717,14 +1736,14 @@ app.patch('/api/groups/:id', requirePermission('groups', 'edit'), (req, res) => 
       group.frequencyMinutes = req.body.frequencyMinutes;
     }
 
-    saveDb(db);
+    await saveDbAsync(db);
     res.json({ group });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'ข้อมูลไม่ถูกต้อง' });
   }
-});
+}));
 
-app.delete('/api/groups/:id', requirePermission('groups', 'edit'), (req, res) => {
+app.delete('/api/groups/:id', requirePermission('groups', 'edit'), asyncHandler(async (req, res) => {
   const db = loadDb();
   const idx = db.groups.findIndex((g) => g.id === req.params.id);
   if (idx === -1) {
@@ -1732,11 +1751,11 @@ app.delete('/api/groups/:id', requirePermission('groups', 'edit'), (req, res) =>
     return;
   }
   db.groups.splice(idx, 1);
-  saveDb(db);
+  await saveDbAsync(db);
   res.json({ ok: true });
-});
+}));
 
-app.post('/api/groups/trigger-all', requireAnyEdit(['groups', 'dashboard', 'extension']), (req, res) => {
+app.post('/api/groups/trigger-all', requireAnyEdit(['groups', 'dashboard', 'extension']), asyncHandler(async (req, res) => {
   const db = loadDb();
   const now = new Date().toISOString();
   const syncWindow = resolveSyncWindow(
@@ -1760,11 +1779,11 @@ app.post('/api/groups/trigger-all', requireAnyEdit(['groups', 'dashboard', 'exte
   }
   db.settings.syncAllRequestedAt = now;
   db.settings.activeSyncWindow = syncWindow;
-  saveDb(db);
+  await saveDbAsync(db);
   res.json({ queuedCount, requestedAt: now, syncWindow });
-});
+}));
 
-app.post('/api/groups/:id/trigger', requirePermission('groups', 'edit'), (req, res) => {
+app.post('/api/groups/:id/trigger', requirePermission('groups', 'edit'), asyncHandler(async (req, res) => {
   const db = loadDb();
   const group = db.groups.find((g) => g.id === req.params.id);
   if (!group) {
@@ -1784,9 +1803,9 @@ app.post('/api/groups/:id/trigger', requirePermission('groups', 'edit'), (req, r
   group.forceSyncRequestedAt = now;
   group.lastError = null;
   db.settings.activeSyncWindow = syncWindow;
-  saveDb(db);
+  await saveDbAsync(db);
   res.json({ group, queued: true, syncWindow });
-});
+}));
 
 // ---------- Keywords (2.3) ----------
 app.get('/api/keywords', requirePermission('keywords', 'view'), (_req, res) => {
@@ -1794,7 +1813,7 @@ app.get('/api/keywords', requirePermission('keywords', 'view'), (_req, res) => {
   res.json({ keywords: db.keywords });
 });
 
-app.post('/api/keywords', requirePermission('keywords', 'edit'), (req, res) => {
+app.post('/api/keywords', requirePermission('keywords', 'edit'), asyncHandler(async (req, res) => {
   const keyword = String(req.body?.keyword || '').trim();
   const tagLabel = String(req.body?.tagLabel || '').trim() || keyword;
   const category: KeywordCategory =
@@ -1822,13 +1841,13 @@ app.post('/api/keywords', requirePermission('keywords', 'edit'), (req, res) => {
     createdAt: new Date().toISOString(),
   };
   db.keywords.unshift(rule);
-  saveDb(db);
-  retagAllPosts();
+  await saveDbAsync(db);
+  await retagAllPosts();
 
   res.status(201).json({ keyword: rule });
-});
+}));
 
-app.patch('/api/keywords/:id', requirePermission('keywords', 'edit'), (req, res) => {
+app.patch('/api/keywords/:id', requirePermission('keywords', 'edit'), asyncHandler(async (req, res) => {
   const db = loadDb();
   const rule = db.keywords.find((k) => k.id === req.params.id);
   if (!rule) {
@@ -1857,12 +1876,12 @@ app.patch('/api/keywords/:id', requirePermission('keywords', 'edit'), (req, res)
     rule.isActive = req.body.isActive;
   }
 
-  saveDb(db);
-  retagAllPosts();
+  await saveDbAsync(db);
+  await retagAllPosts();
   res.json({ keyword: rule });
-});
+}));
 
-app.delete('/api/keywords/:id', requirePermission('keywords', 'edit'), (req, res) => {
+app.delete('/api/keywords/:id', requirePermission('keywords', 'edit'), asyncHandler(async (req, res) => {
   const db = loadDb();
   const idx = db.keywords.findIndex((k) => k.id === req.params.id);
   if (idx === -1) {
@@ -1870,10 +1889,10 @@ app.delete('/api/keywords/:id', requirePermission('keywords', 'edit'), (req, res
     return;
   }
   db.keywords.splice(idx, 1);
-  saveDb(db);
-  retagAllPosts();
+  await saveDbAsync(db);
+  await retagAllPosts();
   res.json({ ok: true });
-});
+}));
 
 // ---------- Alerts (2.5) ----------
 app.get('/api/alerts', requirePermission('alerts', 'view'), (_req, res) => {
@@ -1888,7 +1907,7 @@ app.get('/api/alerts', requirePermission('alerts', 'view'), (_req, res) => {
   });
 });
 
-app.post('/api/alerts/channels', requirePermission('alerts', 'edit'), (req, res) => {
+app.post('/api/alerts/channels', requirePermission('alerts', 'edit'), asyncHandler(async (req, res) => {
   const name = String(req.body?.name || '').trim();
   const channelType = req.body?.channelType as AlertChannelConfig['channelType'];
   const webhookUrl = String(req.body?.webhookUrl || '').trim();
@@ -1929,13 +1948,13 @@ app.post('/api/alerts/channels', requirePermission('alerts', 'edit'), (req, res)
     createdAt: new Date().toISOString(),
   };
   db.alertChannels.unshift(channel);
-  saveDb(db);
+  await saveDbAsync(db);
   res.status(201).json({
     channel: { ...channel, authToken: channel.authToken ? '••••••••' : '', hasToken: Boolean(channel.authToken) },
   });
-});
+}));
 
-app.patch('/api/alerts/channels/:id', requirePermission('alerts', 'edit'), (req, res) => {
+app.patch('/api/alerts/channels/:id', requirePermission('alerts', 'edit'), asyncHandler(async (req, res) => {
   const db = loadDb();
   const ch = db.alertChannels.find((c) => c.id === req.params.id);
   if (!ch) {
@@ -1969,13 +1988,13 @@ app.patch('/api/alerts/channels/:id', requirePermission('alerts', 'edit'), (req,
   if (typeof req.body?.triggerOnPipelineFailure === 'boolean') ch.triggerOnPipelineFailure = req.body.triggerOnPipelineFailure;
   if (typeof req.body?.isActive === 'boolean') ch.isActive = req.body.isActive;
 
-  saveDb(db);
+  await saveDbAsync(db);
   res.json({
     channel: { ...ch, authToken: ch.authToken ? '••••••••' : '', hasToken: Boolean(ch.authToken) },
   });
-});
+}));
 
-app.delete('/api/alerts/channels/:id', requirePermission('alerts', 'edit'), (req, res) => {
+app.delete('/api/alerts/channels/:id', requirePermission('alerts', 'edit'), asyncHandler(async (req, res) => {
   const db = loadDb();
   const idx = db.alertChannels.findIndex((c) => c.id === req.params.id);
   if (idx === -1) {
@@ -1983,11 +2002,11 @@ app.delete('/api/alerts/channels/:id', requirePermission('alerts', 'edit'), (req
     return;
   }
   db.alertChannels.splice(idx, 1);
-  saveDb(db);
+  await saveDbAsync(db);
   res.json({ ok: true });
-});
+}));
 
-app.post('/api/alerts/channels/:id/test', requirePermission('alerts', 'edit'), async (req, res) => {
+app.post('/api/alerts/channels/:id/test', requirePermission('alerts', 'edit'), asyncHandler(async (req, res) => {
   const db = loadDb();
   const ch = db.alertChannels.find((c) => c.id === req.params.id);
   if (!ch) {
@@ -2007,9 +2026,10 @@ app.post('/api/alerts/channels/:id/test', requirePermission('alerts', 'edit'), a
     },
     ch.id
   );
+  await saveDbAsync(loadDb());
 
   res.json({ log: logs[0] ?? null });
-});
+}));
 
 // ---------- Extension & Data Pipeline (2.2) ----------
 app.get('/api/extension/config', requirePermission('extension', 'view'), (req, res) => {
@@ -2023,7 +2043,7 @@ app.get('/api/extension/config', requirePermission('extension', 'view'), (req, r
   });
 });
 
-app.put('/api/extension/settings', requirePermission('extension', 'edit'), (req, res) => {
+app.put('/api/extension/settings', requirePermission('extension', 'edit'), asyncHandler(async (req, res) => {
   const db = loadDb();
   const freq = req.body?.globalFrequencyMinutes;
   if (freq === 15 || freq === 30 || freq === 60) {
@@ -2038,16 +2058,16 @@ app.put('/api/extension/settings', requirePermission('extension', 'edit'), (req,
   if (typeof req.body?.historyDays === 'number') {
     db.settings.historyDays = Math.max(1, Math.min(3650, Math.round(req.body.historyDays)));
   }
-  saveDb(db);
+  await saveDbAsync(db);
   res.json({ settings: db.settings });
-});
+}));
 
-app.post('/api/extension/rotate-token', requirePermission('extension', 'edit'), (_req, res) => {
+app.post('/api/extension/rotate-token', requirePermission('extension', 'edit'), asyncHandler(async (_req, res) => {
   const db = loadDb();
   db.settings.extensionToken = crypto.randomBytes(24).toString('hex');
-  saveDb(db);
+  await saveDbAsync(db);
   res.json({ extensionToken: db.settings.extensionToken });
-});
+}));
 
 app.get('/api/extension/download', requirePermission('extension', 'view'), asyncHandler(async (req, res) => {
   const db = loadDb();
@@ -2236,7 +2256,7 @@ app.post('/api/extension/report-failure', extensionCors, requireExtensionToken, 
     durationMs: 0,
     createdAt: new Date().toISOString(),
   });
-  saveDb(db);
+  await saveDbAsync(db);
 
   await dispatchAlerts({
     triggerType: 'pipeline_failure',
@@ -2279,8 +2299,8 @@ app.use(
 );
 
 async function startServer() {
-  // Ensure database initialized on boot
-  loadDb();
+  // Ensure database initialized & synced on boot
+  await ensureRemoteDbSynced(true);
 
   if (process.env.NODE_ENV !== 'production') {
     const viteModuleName = 'vite';
