@@ -31,6 +31,8 @@ import {
 import { dispatchAlerts, validateExternalWebhookUrl } from './server/alerts.js';
 import {
   type AuthenticatedRequest,
+  getEnvAdminEmail,
+  getEnvAdminName,
   getEnvAdminPasscode,
   hashPassword,
   isSetupNeeded,
@@ -42,9 +44,29 @@ import {
   sanitizeUser,
   signSessionToken,
   verifyPassword,
+  verifySecretMatch,
 } from './server/auth.js';
-import { DEFAULT_ROLE_PERMISSIONS, loadDb, saveDb } from './server/db.js';
+import {
+  DEFAULT_ROLE_PERMISSIONS,
+  encodeUsersSeedPayload,
+  getPersistenceDiagnostics,
+  loadDb,
+  parseUsersSeedPayload,
+  sanitizeRolePermissions,
+  saveDb,
+} from './server/db.js';
 import { buildExtensionZipBuffer, getExtensionFiles } from './server/extensionBuilder.js';
+import {
+  parseBangkokDateEndMs,
+  parseBangkokDateStartMs,
+  resolveSyncWindow,
+} from './server/syncFilter.js';
+import {
+  compareCommentsTimelineDesc,
+  comparePostsTimelineDesc,
+  isPlaceholderAuthorName,
+  stripFacebookBadgeNoise,
+} from './src/utils/timelineSort.js';
 
 dotenv.config({ path: '.env.local' });
 dotenv.config();
@@ -272,6 +294,7 @@ interface IncomingCommentPayload {
   stickerLabels?: string[];
   createdAt?: string;
   hasParsedTimestamp?: boolean;
+  timestampPrecision?: number;
 }
 
 interface IncomingPostPayload {
@@ -288,6 +311,7 @@ interface IncomingPostPayload {
   postUrl?: string;
   postedAt?: string;
   hasParsedTimestamp?: boolean;
+  timestampPrecision?: number;
   engagementMetrics?: {
     likes?: number;
     comments?: number;
@@ -314,7 +338,7 @@ function sanitizeComments(rawComments: unknown, groupId: string): PostComment[] 
   for (const raw of rawComments) {
     if (!raw || typeof raw !== 'object') continue;
     const item = raw as IncomingCommentPayload;
-    const content = String(item.content || '').trim();
+    const content = stripFacebookBadgeNoise(String(item.content || ''));
     const mediaUrls = sanitizeHttpUrls(item.mediaUrls, 12);
     const stickerUrls = sanitizeHttpUrls(item.stickerUrls, 10);
     const stickerLabels = Array.isArray(item.stickerLabels)
@@ -323,7 +347,8 @@ function sanitizeComments(rawComments: unknown, groupId: string): PostComment[] 
 
     if (!content && mediaUrls.length === 0 && stickerUrls.length === 0) continue;
 
-    const authorName = String(item.authorName || 'ผู้แสดงความคิดเห็น').trim();
+    const cleanAuthor = stripFacebookBadgeNoise(String(item.authorName || ''));
+    const authorName = !isPlaceholderAuthorName(cleanAuthor) ? cleanAuthor : 'ผู้แสดงความคิดเห็น';
     const commentId =
       String(item.commentId || '').trim() ||
       `cmt_${crypto
@@ -351,10 +376,16 @@ function sanitizeComments(rawComments: unknown, groupId: string): PostComment[] 
           ? new Date(item.createdAt).toISOString()
           : new Date().toISOString(),
       hasParsedTimestamp: Boolean(item.hasParsedTimestamp),
+      timestampPrecision:
+        typeof item.timestampPrecision === 'number'
+          ? item.timestampPrecision
+          : item.hasParsedTimestamp
+            ? 2
+            : 0,
     });
   }
 
-  result.sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+  result.sort(compareCommentsTimelineDesc);
   return result.slice(0, 1000);
 }
 
@@ -504,17 +535,64 @@ async function processIngestedBatch(
     );
     const shares = Math.max(0, Math.round(Number(item.engagementMetrics?.shares ?? 0)));
 
+    const cleanIncomingAuthor = stripFacebookBadgeNoise(String(item.authorName || ''));
+    const incomingAuthorName = !isPlaceholderAuthorName(cleanIncomingAuthor)
+      ? cleanIncomingAuthor
+      : 'สมาชิกกลุ่ม/เพจ Facebook';
+    const incomingPrecision =
+      typeof item.timestampPrecision === 'number'
+        ? item.timestampPrecision
+        : item.hasParsedTimestamp
+          ? 2
+          : 0;
+
     if (existing) {
       let didUpdate = false;
-      if (item.hasParsedTimestamp && parsedIncomingPostedAt && existing.postedAt !== parsedIncomingPostedAt) {
+      const existingPrecision =
+        typeof existing.timestampPrecision === 'number' ? existing.timestampPrecision : 0;
+      if (
+        item.hasParsedTimestamp &&
+        parsedIncomingPostedAt &&
+        existing.postedAt !== parsedIncomingPostedAt &&
+        incomingPrecision >= existingPrecision
+      ) {
         existing.postedAt = parsedIncomingPostedAt;
+        existing.timestampPrecision = incomingPrecision;
         didUpdate = true;
       }
-      const ageMs = Date.now() - new Date(existing.postedAt).getTime();
-      if (ageMs <= windowMs) {
-        existing.engagementMetrics = { likes, comments: commentsCount, shares };
-        existing.lastMetricSyncAt = nowIso;
+      if (isPlaceholderAuthorName(existing.authorName) && !isPlaceholderAuthorName(incomingAuthorName)) {
+        existing.authorName = incomingAuthorName;
+        if (typeof item.authorUrl === 'string' && /^https?:\/\//i.test(item.authorUrl)) {
+          existing.authorUrl = item.authorUrl;
+        }
         didUpdate = true;
+      }
+      if (content && content.length > existing.postContent.length && existing.postContent === '(โพสต์รูปภาพ/สื่อ)') {
+        existing.postContent = content;
+        didUpdate = true;
+      }
+      if (
+        typeof item.postUrl === 'string' &&
+        /^https?:\/\//i.test(item.postUrl) &&
+        item.postUrl.length > existing.postUrl.length
+      ) {
+        existing.postUrl = item.postUrl;
+      }
+      const ageMs = Date.now() - new Date(existing.postedAt).getTime();
+      const metricsIncreased =
+        likes > existing.engagementMetrics.likes ||
+        commentsCount > existing.engagementMetrics.comments ||
+        shares > existing.engagementMetrics.shares;
+      if (ageMs <= windowMs || metricsIncreased) {
+        existing.engagementMetrics = {
+          likes: Math.max(existing.engagementMetrics.likes, likes),
+          comments: Math.max(existing.engagementMetrics.comments, commentsCount),
+          shares: Math.max(existing.engagementMetrics.shares, shares),
+        };
+        existing.lastMetricSyncAt = nowIso;
+        if (metricsIncreased || ageMs <= windowMs) {
+          didUpdate = true;
+        }
       }
 
       if (safeMediaUrls.length > 0) {
@@ -539,25 +617,30 @@ async function processIngestedBatch(
             const mergedStickerLabels = Array.from(
               new Set([...(prev.stickerLabels || []), ...(c.stickerLabels || [])])
             ).slice(0, 10);
-            const nextAuthorName =
-              c.authorName && c.authorName !== 'ผู้แสดงความคิดเห็น'
-                ? c.authorName
-                : prev.authorName;
+            const nextAuthorName = !isPlaceholderAuthorName(c.authorName)
+              ? c.authorName
+              : prev.authorName;
+            const prevCleanContent = stripFacebookBadgeNoise(prev.content);
             const nextContent =
-              c.content && c.content.length > prev.content.length ? c.content : prev.content;
-            const nextCreatedAt =
-              c.hasParsedTimestamp || !prev.hasParsedTimestamp ? c.createdAt : prev.createdAt;
-            const nextHasParsedTimestamp = Boolean(
-              c.hasParsedTimestamp || prev.hasParsedTimestamp
-            );
+              c.content &&
+              (c.content.length > prevCleanContent.length || prevCleanContent !== prev.content)
+                ? c.content
+                : prevCleanContent || prev.content;
+            const prevPrec = Number(prev.timestampPrecision) || (prev.hasParsedTimestamp ? 2 : 0);
+            const nextPrec = Number(c.timestampPrecision) || (c.hasParsedTimestamp ? 2 : 0);
+            const preferNewTs =
+              (c.hasParsedTimestamp && !prev.hasParsedTimestamp) ||
+              nextPrec > prevPrec ||
+              (nextPrec === prevPrec && c.hasParsedTimestamp && c.createdAt !== prev.createdAt && nextPrec >= 2);
+            const nextCreatedAt = preferNewTs ? c.createdAt : prev.createdAt;
+            const nextHasParsedTimestamp = Boolean(c.hasParsedTimestamp || prev.hasParsedTimestamp);
 
             if (
               nextAuthorName !== prev.authorName ||
               nextContent !== prev.content ||
               mergedMedia.length !== (prev.mediaUrls || []).length ||
               mergedStickers.length !== (prev.stickerUrls || []).length ||
-              (c.hasParsedTimestamp &&
-                (!prev.hasParsedTimestamp || nextCreatedAt !== prev.createdAt))
+              nextCreatedAt !== prev.createdAt
             ) {
               commentsChanged = true;
             }
@@ -572,6 +655,7 @@ async function processIngestedBatch(
               stickerLabels: mergedStickerLabels,
               createdAt: nextCreatedAt,
               hasParsedTimestamp: nextHasParsedTimestamp,
+              timestampPrecision: Math.max(prevPrec, nextPrec),
               firstSeenAt: prev.firstSeenAt || prev.createdAt || nowIso,
             });
           } else {
@@ -582,15 +666,12 @@ async function processIngestedBatch(
             commentsChanged = true;
           }
         }
-        const mergedComments = Array.from(commentMap.values()).sort((a, b) => {
-          const diff = (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
-          if (diff !== 0) return diff;
-          return (
-            (Date.parse(b.firstSeenAt || b.createdAt) || 0) -
-            (Date.parse(a.firstSeenAt || a.createdAt) || 0)
-          );
-        });
+        const mergedComments = Array.from(commentMap.values()).sort(compareCommentsTimelineDesc);
         existing.comments = mergedComments.length > 1000 ? mergedComments.slice(0, 1000) : mergedComments;
+        existing.engagementMetrics.comments = Math.max(
+          existing.engagementMetrics.comments,
+          existing.comments.length
+        );
         const kwMerged = matchKeywords(existing.postContent, db.keywords, existing.comments);
         existing.matchedTags = kwMerged.matchedTags;
         existing.isCrisis = kwMerged.isCrisis;
@@ -616,7 +697,7 @@ async function processIngestedBatch(
         ...c,
         firstSeenAt: nowIso,
       }))
-      .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+      .sort(compareCommentsTimelineDesc);
 
     const newPost: FbPost = {
       id: `post-${crypto.randomBytes(6).toString('hex')}`,
@@ -624,7 +705,7 @@ async function processIngestedBatch(
       groupId: groupIdInput,
       groupName: resolvedGroupName,
       groupType: resolvedGroupType,
-      authorName: String(item.authorName || 'สมาชิกกลุ่ม/เพจ Facebook').trim(),
+      authorName: incomingAuthorName,
       authorUrl:
         typeof item.authorUrl === 'string' && /^https?:\/\//i.test(item.authorUrl)
           ? item.authorUrl
@@ -639,6 +720,7 @@ async function processIngestedBatch(
           ? item.postUrl
           : defaultTargetUrl,
       postedAt: parsedIncomingPostedAt || nowIso,
+      timestampPrecision: incomingPrecision,
       scrapedAt: nowIso,
       lastMetricSyncAt: nowIso,
       engagementMetrics: { likes, comments: commentsCount, shares },
@@ -658,8 +740,14 @@ async function processIngestedBatch(
     processedPosts.push(newPost);
   }
 
-  // Analyze up to 15 newest inserted posts in 1 batched Gemini request (saves ~15x API quota)
-  if (runAiAnalysis && newlyInsertedPosts.length > 0 && !isGeminiCooldownActive().active) {
+  // For interactive pipeline_test, run immediate Gemini batch so UI displays sentiment right away;
+  // For chrome_extension batches, let scheduleBackgroundAiQueue() analyze asynchronously so ingest never blocks.
+  if (
+    runAiAnalysis &&
+    source !== 'chrome_extension' &&
+    newlyInsertedPosts.length > 0 &&
+    !isGeminiCooldownActive().active
+  ) {
     const syncBatch = newlyInsertedPosts.slice(0, 15);
     try {
       const resultMap = await analyzePostsBatchWithGemini(
@@ -683,8 +771,8 @@ async function processIngestedBatch(
     }
   }
 
-  // Keep global feed ordered from newest post by real postedAt
-  db.posts.sort((a, b) => Date.parse(b.postedAt) - Date.parse(a.postedAt));
+  // Keep global feed ordered from newest post by real postedAt + deterministic FB ID tie-breaker
+  db.posts.sort(comparePostsTimelineDesc);
 
   if (targetGroup) {
     targetGroup.lastScrapedAt = new Date().toISOString();
@@ -717,26 +805,39 @@ async function processIngestedBatch(
   }
 
   // Dispatch Real-Time Alerts for newly inserted Negative or Crisis posts
-  for (const post of processedPosts) {
-    if (post.alertDispatched) continue;
-    const isNegative = post.sentiment === 'Negative';
-    if (post.isCrisis || isNegative) {
-      const triggerType = post.isCrisis ? 'crisis_keyword' : 'negative_sentiment';
-      const logs = await dispatchAlerts({
-        triggerType,
-        groupName: post.groupName,
-        postId: post.postId,
-        postUrl: post.postUrl,
-        sentiment: post.sentiment,
-        summary: post.aiSummary || post.postContent.slice(0, 140),
-        matchedTags: post.matchedTags,
-      });
-      if (logs.length > 0) {
-        post.alertDispatched = true;
+  const alertCandidates = processedPosts.filter(
+    (post) => !post.alertDispatched && (post.isCrisis || post.sentiment === 'Negative')
+  );
+  if (alertCandidates.length > 0) {
+    const runAlerts = async () => {
+      let alerted = false;
+      for (const post of alertCandidates) {
+        if (post.alertDispatched) continue;
+        const triggerType = post.isCrisis ? 'crisis_keyword' : 'negative_sentiment';
+        const logs = await dispatchAlerts({
+          triggerType,
+          groupName: post.groupName,
+          postId: post.postId,
+          postUrl: post.postUrl,
+          sentiment: post.sentiment,
+          summary: post.aiSummary || post.postContent.slice(0, 140),
+          matchedTags: post.matchedTags,
+        });
+        if (logs.length > 0) {
+          post.alertDispatched = true;
+          alerted = true;
+        }
       }
+      if (alerted) saveDb(loadDb());
+    };
+    if (source === 'chrome_extension') {
+      setImmediate(() => {
+        runAlerts().catch(() => {});
+      });
+    } else {
+      await runAlerts();
     }
   }
-  saveDb(db);
 
   return {
     inserted,
@@ -841,16 +942,39 @@ app.post('/api/auth/login', (req, res) => {
   }
   const db = loadDb();
   const envPass = getEnvAdminPasscode();
+  const envAdminEmail = getEnvAdminEmail();
+  const envAdminName = getEnvAdminName();
+  const isEnvAdminAlias =
+    !email ||
+    email === 'admin@gplus.local' ||
+    email === 'admin' ||
+    (Boolean(envAdminEmail) && email === envAdminEmail);
 
-  if (envPass && password === envPass && (!email || email === 'admin@gplus.local' || email === 'admin')) {
-    const token = signSessionToken('env-admin', 'admin');
+  if (envPass && isEnvAdminAlias && verifySecretMatch(password, envPass)) {
+    const targetEmail = envAdminEmail || 'admin@gplus.local';
+    const matchedAdmin = db.users.find(
+      (u) => u.email.toLowerCase() === targetEmail && u.role === 'admin' && u.isActive
+    );
     clearLoginFailures(attemptKey);
+    if (matchedAdmin) {
+      matchedAdmin.lastLoginAt = new Date().toISOString();
+      saveDb(db);
+      const token = signSessionToken(matchedAdmin.id, matchedAdmin.role);
+      res.json({
+        token,
+        user: sanitizeUser(matchedAdmin),
+        permissions: db.rolePermissions[matchedAdmin.role],
+      });
+      return;
+    }
+
+    const token = signSessionToken('env-admin', 'admin');
     res.json({
       token,
       user: {
         id: 'env-admin',
-        name: 'System Admin',
-        email: 'admin@gplus.local',
+        name: envAdminName,
+        email: targetEmail,
         role: 'admin',
         isActive: true,
         createdAt: new Date(0).toISOString(),
@@ -886,6 +1010,88 @@ app.get('/api/users', requirePermission('users', 'view'), (_req, res) => {
   res.json({
     users: db.users.map(sanitizeUser),
     rolePermissions: db.rolePermissions,
+    persistence: getPersistenceDiagnostics(db),
+  });
+});
+
+app.post('/api/users/seed-export', requirePermission('users', 'edit'), (_req, res) => {
+  const db = loadDb();
+  const usersSeed = encodeUsersSeedPayload(db);
+  res.json({
+    usersSeed,
+    userCount: db.users.length,
+    persistence: getPersistenceDiagnostics(db),
+  });
+});
+
+app.get('/api/users/backup-export', requirePermission('users', 'edit'), (_req, res) => {
+  const db = loadDb();
+  res.json({
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    users: db.users.map((u) => ({
+      id: u.id,
+      name: u.name,
+      email: u.email.trim().toLowerCase(),
+      role: u.role,
+      isActive: u.isActive,
+      passwordHash: u.passwordHash,
+      createdAt: u.createdAt,
+      lastLoginAt: u.lastLoginAt,
+    })),
+    rolePermissions: sanitizeRolePermissions(db.rolePermissions),
+  });
+});
+
+app.post('/api/users/backup-import', requirePermission('users', 'edit'), (req: AuthenticatedRequest, res) => {
+  const rawInput =
+    typeof req.body?.usersSeed === 'string'
+      ? req.body.usersSeed
+      : JSON.stringify(req.body?.backup ?? req.body ?? {});
+
+  const parsed = parseUsersSeedPayload(rawInput);
+  if (!parsed || parsed.users.length === 0) {
+    res.status(400).json({ error: 'ไม่พบข้อมูลบัญชีผู้ใช้ที่ถูกต้องในไฟล์สำรองหรือ Seed' });
+    return;
+  }
+
+  const db = loadDb();
+  let importedCount = 0;
+  let updatedCount = 0;
+  const currentUserId = req.authUser?.id;
+  const currentUserEmail = req.authUser?.email.toLowerCase();
+
+  for (const incoming of parsed.users) {
+    const emailLower = incoming.email.trim().toLowerCase();
+    const existing = db.users.find(
+      (u) => u.id === incoming.id || u.email.trim().toLowerCase() === emailLower
+    );
+    if (existing) {
+      const isSelf = existing.id === currentUserId || existing.email.toLowerCase() === currentUserEmail;
+      existing.name = incoming.name;
+      existing.passwordHash = incoming.passwordHash;
+      if (!isSelf) {
+        existing.role = incoming.role;
+        existing.isActive = incoming.isActive;
+      }
+      updatedCount++;
+    } else {
+      db.users.push(incoming);
+      importedCount++;
+    }
+  }
+
+  if (parsed.rolePermissions) {
+    db.rolePermissions = sanitizeRolePermissions(parsed.rolePermissions, db.rolePermissions);
+  }
+
+  saveDb(db);
+  res.json({
+    importedCount,
+    updatedCount,
+    users: db.users.map(sanitizeUser),
+    rolePermissions: db.rolePermissions,
+    persistence: getPersistenceDiagnostics(db),
   });
 });
 
@@ -1038,8 +1244,8 @@ app.get('/api/dashboard', requirePermission('dashboard', 'view'), (req, res) => 
   else if (range === '15d') cutoffMs = Date.now() - 15 * 24 * 3600 * 1000;
   else if (range === '30d') cutoffMs = Date.now() - 30 * 24 * 3600 * 1000;
 
-  const fromMs = from ? Date.parse(from) : 0;
-  const toMs = to ? Date.parse(to) + 86399999 : 0;
+  const fromMs = from ? (parseBangkokDateStartMs(from) || Date.parse(from)) : 0;
+  const toMs = to ? (parseBangkokDateEndMs(to) || (Date.parse(to) + 86399999)) : 0;
 
   const filtered = db.posts
     .filter((p) => {
@@ -1064,21 +1270,10 @@ app.get('/api/dashboard', requirePermission('dashboard', 'view'), (req, res) => 
       }
       return true;
     })
-    .sort((a, b) => {
-      const diff = (Date.parse(b.postedAt) || 0) - (Date.parse(a.postedAt) || 0);
-      if (diff !== 0) return diff;
-      return (Date.parse(b.scrapedAt) || 0) - (Date.parse(a.scrapedAt) || 0);
-    })
+    .sort(comparePostsTimelineDesc)
     .map((p) => ({
       ...p,
-      comments: [...(p.comments || [])].sort((a, b) => {
-        const diff = (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
-        if (diff !== 0) return diff;
-        return (
-          (Date.parse(b.firstSeenAt || b.createdAt) || 0) -
-          (Date.parse(a.firstSeenAt || a.createdAt) || 0)
-        );
-      }),
+      comments: [...(p.comments || [])].sort(compareCommentsTimelineDesc),
     }));
 
   const groupMap = new Map<
@@ -1269,15 +1464,7 @@ app.get('/api/comments/new', requirePermission('new_comments', 'view'), (req, re
     }
   }
 
-  items.sort((a, b) => {
-    const ta = Date.parse(a.comment.createdAt);
-    const tb = Date.parse(b.comment.createdAt);
-    const diff = (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
-    if (diff !== 0) return diff;
-    const sa = Date.parse(a.comment.firstSeenAt || a.comment.createdAt);
-    const sb = Date.parse(b.comment.firstSeenAt || b.comment.createdAt);
-    return (Number.isNaN(sb) ? 0 : sb) - (Number.isNaN(sa) ? 0 : sa);
-  });
+  items.sort((a, b) => compareCommentsTimelineDesc(a.comment, b.comment));
 
   res.json({
     items,
@@ -1549,20 +1736,32 @@ app.delete('/api/groups/:id', requirePermission('groups', 'edit'), (req, res) =>
   res.json({ ok: true });
 });
 
-app.post('/api/groups/trigger-all', requireAnyEdit(['groups', 'dashboard', 'extension']), (_req, res) => {
+app.post('/api/groups/trigger-all', requireAnyEdit(['groups', 'dashboard', 'extension']), (req, res) => {
   const db = loadDb();
   const now = new Date().toISOString();
+  const syncWindow = resolveSyncWindow(
+    {
+      range: req.body?.range,
+      fromDate: req.body?.fromDate,
+      toDate: req.body?.toDate,
+      groupId: req.body?.groupId,
+    },
+    db.settings.historyDays ?? 15
+  );
+  const targetGroupId = syncWindow.groupId;
+
   let queuedCount = 0;
   for (const grp of db.groups) {
-    if (grp.status === 'active') {
-      grp.forceSyncRequestedAt = now;
-      grp.lastError = null;
-      queuedCount++;
-    }
+    if (grp.status !== 'active') continue;
+    if (targetGroupId && grp.groupId !== targetGroupId && grp.id !== targetGroupId) continue;
+    grp.forceSyncRequestedAt = now;
+    grp.lastError = null;
+    queuedCount++;
   }
   db.settings.syncAllRequestedAt = now;
+  db.settings.activeSyncWindow = syncWindow;
   saveDb(db);
-  res.json({ queuedCount, requestedAt: now });
+  res.json({ queuedCount, requestedAt: now, syncWindow });
 });
 
 app.post('/api/groups/:id/trigger', requirePermission('groups', 'edit'), (req, res) => {
@@ -1572,10 +1771,21 @@ app.post('/api/groups/:id/trigger', requirePermission('groups', 'edit'), (req, r
     res.status(404).json({ error: 'ไม่พบกลุ่ม' });
     return;
   }
-  group.forceSyncRequestedAt = new Date().toISOString();
+  const now = new Date().toISOString();
+  const syncWindow = resolveSyncWindow(
+    {
+      range: req.body?.range,
+      fromDate: req.body?.fromDate,
+      toDate: req.body?.toDate,
+      groupId: group.groupId,
+    },
+    db.settings.historyDays ?? 15
+  );
+  group.forceSyncRequestedAt = now;
   group.lastError = null;
+  db.settings.activeSyncWindow = syncWindow;
   saveDb(db);
-  res.json({ group, queued: true });
+  res.json({ group, queued: true, syncWindow });
 });
 
 // ---------- Keywords (2.3) ----------
@@ -1826,7 +2036,7 @@ app.put('/api/extension/settings', requirePermission('extension', 'edit'), (req,
     db.settings.maxRetries = Math.max(1, Math.min(5, Math.round(req.body.maxRetries)));
   }
   if (typeof req.body?.historyDays === 'number') {
-    db.settings.historyDays = Math.max(15, Math.min(90, Math.round(req.body.historyDays)));
+    db.settings.historyDays = Math.max(1, Math.min(3650, Math.round(req.body.historyDays)));
   }
   saveDb(db);
   res.json({ settings: db.settings });
@@ -1901,7 +2111,37 @@ app.post('/api/extension/test-ingest', requirePermission('extension', 'edit'), a
   res.status(201).json(result);
 }));
 
+app.get('/api/extension/status', requireAuth, (req, res) => {
+  const db = loadDb();
+  const origin = getServerOrigin(req);
+  const token = db.settings.extensionToken || '';
+  const tokenFingerprint = token
+    ? crypto.createHash('sha256').update(token).digest('hex').slice(0, 12)
+    : '';
+  const tokenTail = token ? token.slice(-4) : '';
+  const latestRun = db.ingestionRuns[0] ?? null;
+  res.json({
+    expectedVersion: '2.1.2',
+    minCompatibleVersion: '2.1.0',
+    serverOrigin: origin,
+    tokenFingerprint,
+    tokenTail,
+    latestRunAt: latestRun?.createdAt ?? null,
+    latestRunStatus: latestRun?.status ?? null,
+    latestRunError: latestRun?.errorMessage ?? null,
+  });
+});
+
 // External Chrome Extension APIs (protected by X-Extension-Token)
+app.options('/api/extension/verify', extensionCors);
+app.get('/api/extension/verify', extensionCors, requireExtensionToken, (_req, res) => {
+  res.json({
+    ok: true,
+    version: '2.1.2',
+    serverTime: new Date().toISOString(),
+  });
+});
+
 app.options('/api/extension/groups', extensionCors);
 app.get('/api/extension/groups', extensionCors, requireExtensionToken, (_req, res) => {
   const db = loadDb();
@@ -1913,8 +2153,40 @@ app.get('/api/extension/groups', extensionCors, requireExtensionToken, (_req, re
       maxRetries: db.settings.maxRetries,
       historyDays: db.settings.historyDays ?? 15,
       syncAllRequestedAt: db.settings.syncAllRequestedAt ?? null,
+      activeSyncWindow: db.settings.activeSyncWindow ?? null,
     },
   });
+});
+
+app.options('/api/extension/group-sync-state', extensionCors);
+app.get('/api/extension/group-sync-state', extensionCors, requireExtensionToken, (req, res) => {
+  const groupId = String(req.query.groupId || '').trim();
+  if (!groupId) {
+    res.status(400).json({ error: 'groupId is required' });
+    return;
+  }
+  const db = loadDb();
+  const posts: Record<
+    string,
+    {
+      commentsCount: number;
+      capturedComments: number;
+      timestampPrecision: number;
+      likes: number;
+      postedAt: string;
+    }
+  > = {};
+  for (const p of db.posts) {
+    if (p.groupId !== groupId) continue;
+    posts[p.postId] = {
+      commentsCount: Number(p.engagementMetrics?.comments) || 0,
+      capturedComments: Array.isArray(p.comments) ? p.comments.length : 0,
+      timestampPrecision: typeof p.timestampPrecision === 'number' ? p.timestampPrecision : 0,
+      likes: Number(p.engagementMetrics?.likes) || 0,
+      postedAt: p.postedAt,
+    };
+  }
+  res.json({ groupId, posts });
 });
 
 app.options('/api/ingest', extensionCors);

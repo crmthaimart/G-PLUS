@@ -1,4 +1,5 @@
 import type {
+  ActiveSyncWindow,
   AlertChannelConfig,
   AlertLog,
   AuthState,
@@ -15,7 +16,9 @@ import type {
   NewCommentItem,
   PipelineSettings,
   RolePermissionMap,
+  SyncRangeFilter,
   UserAccount,
+  UserPersistenceDiagnostics,
   UserRole,
 } from './types';
 
@@ -226,14 +229,29 @@ export function deleteGroup(id: string): Promise<{ ok: boolean }> {
   return apiRequest<{ ok: boolean }>(`/api/groups/${id}`, { method: 'DELETE' });
 }
 
-export function triggerGroupSync(id: string): Promise<{ group: FbGroup; queued?: boolean }> {
-  return apiRequest<{ group: FbGroup; queued?: boolean }>(`/api/groups/${id}/trigger`, { method: 'POST' });
+export function triggerGroupSync(
+  id: string,
+  filter?: SyncRangeFilter
+): Promise<{ group: FbGroup; queued?: boolean; syncWindow?: ActiveSyncWindow }> {
+  return apiRequest<{ group: FbGroup; queued?: boolean; syncWindow?: ActiveSyncWindow }>(
+    `/api/groups/${id}/trigger`,
+    {
+      method: 'POST',
+      body: JSON.stringify(filter || {}),
+    }
+  );
 }
 
-export function triggerAllGroupsSync(): Promise<{ queuedCount: number; requestedAt: string }> {
-  return apiRequest<{ queuedCount: number; requestedAt: string }>('/api/groups/trigger-all', {
-    method: 'POST',
-  });
+export function triggerAllGroupsSync(
+  filter?: SyncRangeFilter
+): Promise<{ queuedCount: number; requestedAt: string; syncWindow?: ActiveSyncWindow }> {
+  return apiRequest<{ queuedCount: number; requestedAt: string; syncWindow?: ActiveSyncWindow }>(
+    '/api/groups/trigger-all',
+    {
+      method: 'POST',
+      body: JSON.stringify(filter || {}),
+    }
+  );
 }
 
 export function fetchKeywords(): Promise<{ keywords: KeywordRule[] }> {
@@ -332,6 +350,22 @@ export interface ExtensionFileItem {
   content: string;
 }
 
+export interface ExtensionStatusResponse {
+  expectedVersion: string;
+  minCompatibleVersion: string;
+  serverOrigin: string;
+  tokenFingerprint: string;
+  tokenTail: string;
+  latestRunAt: string | null;
+  latestRunStatus: 'success' | 'failed' | null;
+  latestRunError: string | null;
+}
+
+export function fetchExtensionStatus(): Promise<ExtensionStatusResponse> {
+  const origin = encodeURIComponent(window.location.origin);
+  return apiRequest<ExtensionStatusResponse>(`/api/extension/status?origin=${origin}`);
+}
+
 export interface ExtensionConfigResponse {
   serverOrigin: string;
   settings: PipelineSettings;
@@ -395,11 +429,61 @@ export function testIngestPipeline(payload: {
 export function fetchUsersAndPermissions(): Promise<{
   users: UserAccount[];
   rolePermissions: Record<UserRole, RolePermissionMap>;
+  persistence?: UserPersistenceDiagnostics;
 }> {
   return apiRequest<{
     users: UserAccount[];
     rolePermissions: Record<UserRole, RolePermissionMap>;
+    persistence?: UserPersistenceDiagnostics;
   }>('/api/users');
+}
+
+export function exportUsersSeed(): Promise<{
+  usersSeed: string;
+  userCount: number;
+  persistence: UserPersistenceDiagnostics;
+}> {
+  return apiRequest<{
+    usersSeed: string;
+    userCount: number;
+    persistence: UserPersistenceDiagnostics;
+  }>('/api/users/seed-export', { method: 'POST' });
+}
+
+export function exportUsersBackup(): Promise<{
+  version: number;
+  exportedAt: string;
+  users: unknown[];
+  rolePermissions: Record<UserRole, RolePermissionMap>;
+}> {
+  return apiRequest<{
+    version: number;
+    exportedAt: string;
+    users: unknown[];
+    rolePermissions: Record<UserRole, RolePermissionMap>;
+  }>('/api/users/backup-export');
+}
+
+export function importUsersBackup(payload: {
+  usersSeed?: string;
+  backup?: unknown;
+}): Promise<{
+  importedCount: number;
+  updatedCount: number;
+  users: UserAccount[];
+  rolePermissions: Record<UserRole, RolePermissionMap>;
+  persistence: UserPersistenceDiagnostics;
+}> {
+  return apiRequest<{
+    importedCount: number;
+    updatedCount: number;
+    users: UserAccount[];
+    rolePermissions: Record<UserRole, RolePermissionMap>;
+    persistence: UserPersistenceDiagnostics;
+  }>('/api/users/backup-import', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 
 export function createUserAccount(payload: {

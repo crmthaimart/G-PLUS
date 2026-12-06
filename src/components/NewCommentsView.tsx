@@ -12,12 +12,14 @@ import {
   X,
 } from 'lucide-react';
 import { fetchNewComments, type NewCommentsResponse } from '../api';
-import type { GroupType, NewCommentItem } from '../types';
+import type { GroupType, NewCommentItem, SyncRangeFilter } from '../types';
+import { compareCommentsTimelineDesc } from '../utils/timelineSort';
 
 interface NewCommentsViewProps {
   canEdit: boolean;
   syncCompletedTick?: number;
-  onTriggerAllSync?: () => void;
+  onTriggerAllSync?: (filter?: SyncRangeFilter) => void;
+  onFilterChange?: (filter: SyncRangeFilter) => void;
   isSyncRunning?: boolean;
   onTodayCountChange?: (todayCount: number) => void;
 }
@@ -80,6 +82,7 @@ export function NewCommentsView({
   canEdit,
   syncCompletedTick = 0,
   onTriggerAllSync,
+  onFilterChange,
   isSyncRunning = false,
   onTodayCountChange,
 }: NewCommentsViewProps) {
@@ -142,6 +145,15 @@ export function NewCommentsView({
   }, [loadData, syncCompletedTick]);
 
   useEffect(() => {
+    onFilterChange?.({
+      range: fromDate || toDate ? 'custom' : range,
+      fromDate: fromDate || undefined,
+      toDate: toDate || undefined,
+      groupId: groupId || undefined,
+    });
+  }, [range, fromDate, toDate, groupId, onFilterChange]);
+
+  useEffect(() => {
     setCurrentPage(1);
   }, [range, groupId, search, crisisOnly, fromDate, toDate]);
 
@@ -174,14 +186,7 @@ export function NewCommentsView({
   }, [currentPage, totalPages]);
 
   const sortedItems = useMemo(() => {
-    return [...items].sort((a, b) => {
-      const ta = Date.parse(a.comment.createdAt) || 0;
-      const tb = Date.parse(b.comment.createdAt) || 0;
-      if (tb !== ta) return tb - ta;
-      const sa = Date.parse(a.comment.firstSeenAt || a.comment.createdAt) || 0;
-      const sb = Date.parse(b.comment.firstSeenAt || b.comment.createdAt) || 0;
-      return sb - sa;
-    });
+    return [...items].sort((a, b) => compareCommentsTimelineDesc(a.comment, b.comment));
   }, [items]);
 
   const paginatedItems = useMemo(() => {
@@ -249,12 +254,28 @@ export function NewCommentsView({
           {canEdit && onTriggerAllSync && (
             <button
               type="button"
-              onClick={onTriggerAllSync}
+              onClick={() =>
+                onTriggerAllSync({
+                  range: fromDate || toDate ? 'custom' : range,
+                  fromDate: fromDate || undefined,
+                  toDate: toDate || undefined,
+                  groupId: groupId || undefined,
+                })
+              }
               disabled={isSyncRunning}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="ดึงโพสต์และคอมเมนต์ครบทุกอันตามช่วงเวลา/กลุ่มที่กรองไว้โดยไม่ดึงซ้ำ"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncRunning ? 'animate-spin' : ''}`} />
-              <span>{isSyncRunning ? 'กำลังดึงข้อมูล...' : 'ดึงข้อมูลทุกกลุ่ม/เพจ'}</span>
+              <span>
+                {isSyncRunning
+                  ? 'กำลังดึงข้อมูล...'
+                  : groupId
+                    ? 'ดึงเฉพาะกลุ่มที่กรอง'
+                    : fromDate || toDate || range !== 'all'
+                      ? 'ดึงข้อมูลครบตามช่วงที่กรอง'
+                      : 'ดึงข้อมูลทุกกลุ่ม/เพจ'}
+              </span>
             </button>
           )}
           <button

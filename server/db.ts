@@ -9,6 +9,8 @@ import {
   FbPost,
   IngestionRun,
   KeywordRule,
+  MenuKey,
+  PermissionLevel,
   PipelineSettings,
   RolePermissionMap,
   UserAccount,
@@ -31,10 +33,35 @@ export interface GPlusDatabase {
   settings: PipelineSettings;
 }
 
+export interface PersistenceDiagnostics {
+  storageMode: 'custom_path' | 'local_sqlite' | 'ephemeral_tmp';
+  envAdminConfigured: boolean;
+  envAdminEmail: string | null;
+  envUsersSeedConfigured: boolean;
+  seedUserCount: number;
+  totalUserCount: number;
+  outOfSyncUsers: boolean;
+  envExtensionTokenConfigured: boolean;
+  envSessionSecretConfigured: boolean;
+}
+
+const VALID_MENU_KEYS: MenuKey[] = [
+  'dashboard',
+  'new_comments',
+  'trends',
+  'groups',
+  'keywords',
+  'alerts',
+  'extension',
+  'docs',
+  'users',
+];
+const VALID_PERMISSION_LEVELS: PermissionLevel[] = ['edit', 'view', 'hidden'];
+const SCRYPT_HASH_REGEX = /^[0-9a-f]{32}:[0-9a-f]{128}$/i;
+
 const SEED_DATA_DIR = path.resolve(process.cwd(), 'data');
 const SEED_DB_FILE = path.join(SEED_DATA_DIR, 'gplus-db.json');
 const TMP_DATA_DIR = path.join('/tmp', 'gplus-data');
-const TMP_DB_FILE = path.join(TMP_DATA_DIR, 'gplus.db');
 
 const IS_SERVERLESS = Boolean(
   process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME
@@ -165,6 +192,164 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, RolePermissionMap> = {
     users: 'hidden',
   },
 };
+
+export function isValidScryptHash(value: unknown): value is string {
+  return typeof value === 'string' && SCRYPT_HASH_REGEX.test(value.trim());
+}
+
+export function sanitizeStoredUser(raw: unknown): StoredUser | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Record<string, unknown>;
+  const id = typeof item.id === 'string' ? item.id.trim().slice(0, 120) : '';
+  const name = typeof item.name === 'string' ? item.name.trim().slice(0, 120) : '';
+  const email = typeof item.email === 'string' ? item.email.trim().toLowerCase().slice(0, 200) : '';
+  const role: UserRole = item.role === 'admin' ? 'admin' : item.role === 'viewer' ? 'viewer' : 'viewer';
+  const passwordHash = typeof item.passwordHash === 'string' ? item.passwordHash.trim() : '';
+
+  if (!id || !name || !email || !email.includes('@') || !isValidScryptHash(passwordHash)) {
+    return null;
+  }
+  const createdAt =
+    typeof item.createdAt === 'string' && !Number.isNaN(Date.parse(item.createdAt))
+      ? new Date(item.createdAt).toISOString()
+      : new Date().toISOString();
+  const lastLoginAt =
+    typeof item.lastLoginAt === 'string' && !Number.isNaN(Date.parse(item.lastLoginAt))
+      ? new Date(item.lastLoginAt).toISOString()
+      : null;
+
+  return {
+    id,
+    name,
+    email,
+    role,
+    isActive: typeof item.isActive === 'boolean' ? item.isActive : true,
+    passwordHash,
+    createdAt,
+    lastLoginAt,
+  };
+}
+
+export function sanitizeRolePermissions(
+  raw: unknown,
+  fallback: Record<UserRole, RolePermissionMap> = DEFAULT_ROLE_PERMISSIONS
+): Record<UserRole, RolePermissionMap> {
+  const next: Record<UserRole, RolePermissionMap> = {
+    admin: { ...fallback.admin, users: 'edit' },
+    viewer: { ...fallback.viewer },
+  };
+  if (!raw || typeof raw !== 'object') return next;
+  const obj = raw as Record<string, unknown>;
+  for (const role of ['admin', 'viewer'] as UserRole[]) {
+    const patch = obj[role];
+    if (!patch || typeof patch !== 'object') continue;
+    for (const menu of VALID_MENU_KEYS) {
+      const level = (patch as Record<string, unknown>)[menu];
+      if (typeof level === 'string' && VALID_PERMISSION_LEVELS.includes(level as PermissionLevel)) {
+        next[role][menu] = role === 'admin' && menu === 'users' ? 'edit' : (level as PermissionLevel);
+      }
+    }
+  }
+  next.admin.users = 'edit';
+  return next;
+}
+
+export interface ParsedUsersSeed {
+  users: StoredUser[];
+  rolePermissions: Record<UserRole, RolePermissionMap> | null;
+}
+
+export function parseUsersSeedPayload(rawInput: string): ParsedUsersSeed | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  const candidates: string[] = [];
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    candidates.push(trimmed);
+  } else {
+    try {
+      candidates.push(Buffer.from(trimmed, 'base64url').toString('utf8'));
+    } catch {
+      // ignore
+    }
+    try {
+      candidates.push(Buffer.from(trimmed, 'base64').toString('utf8'));
+    } catch {
+      // ignore
+    }
+  }
+
+  for (const jsonText of candidates) {
+    try {
+      const parsed = JSON.parse(jsonText) as unknown;
+      const rawUsers = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object' && Array.isArray((parsed as { users?: unknown }).users)
+          ? ((parsed as { users: unknown[] }).users)
+          : null;
+      if (!rawUsers) continue;
+
+      const users: StoredUser[] = [];
+      const seenEmails = new Set<string>();
+      for (const item of rawUsers) {
+        const clean = sanitizeStoredUser(item);
+        if (!clean || seenEmails.has(clean.email)) continue;
+        seenEmails.add(clean.email);
+        users.push(clean);
+      }
+
+      const rolePermissions =
+        parsed && typeof parsed === 'object' && !Array.isArray(parsed) && (parsed as { rolePermissions?: unknown }).rolePermissions
+          ? sanitizeRolePermissions((parsed as { rolePermissions?: unknown }).rolePermissions)
+          : null;
+
+      return { users, rolePermissions };
+    } catch {
+      // try next candidate
+    }
+  }
+
+  return null;
+}
+
+export function encodeUsersSeedPayload(db: GPlusDatabase): string {
+  const payload = {
+    v: 1,
+    users: db.users.map((u) => ({
+      id: u.id,
+      name: u.name,
+      email: u.email.trim().toLowerCase(),
+      role: u.role,
+      isActive: u.isActive,
+      passwordHash: u.passwordHash,
+      createdAt: u.createdAt,
+      lastLoginAt: u.lastLoginAt,
+    })),
+    rolePermissions: sanitizeRolePermissions(db.rolePermissions),
+  };
+  return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+}
+
+function computeUsersDigest(
+  users: StoredUser[],
+  rolePermissions: Record<UserRole, RolePermissionMap> | null
+): string {
+  const normalizedUsers = [...users]
+    .map((u) => ({
+      id: u.id,
+      name: u.name,
+      email: u.email.trim().toLowerCase(),
+      role: u.role,
+      isActive: u.isActive,
+      passwordHash: u.passwordHash,
+    }))
+    .sort((a, b) => a.email.localeCompare(b.email));
+
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify({ users: normalizedUsers, rolePermissions }))
+    .digest('hex');
+}
 
 function createInitialDatabase(): GPlusDatabase {
   const createdAt = new Date().toISOString();
@@ -532,6 +717,8 @@ function createInitialDatabase(): GPlusDatabase {
     },
   ];
 
+  const envExtensionToken = process.env.GPLUS_EXTENSION_TOKEN?.trim();
+
   return {
     users: [],
     rolePermissions: structuredClone(DEFAULT_ROLE_PERMISSIONS),
@@ -546,31 +733,133 @@ function createInitialDatabase(): GPlusDatabase {
       engagementUpdateWindowHours: 24,
       maxRetries: 3,
       historyDays: 15,
-      extensionToken: crypto.randomBytes(24).toString('hex'),
+      extensionToken:
+        envExtensionToken && envExtensionToken.length >= 16
+          ? envExtensionToken
+          : crypto.randomBytes(24).toString('hex'),
     },
   };
 }
 
 function hydrateParsedDb(parsed: Partial<GPlusDatabase>): GPlusDatabase {
   const initial = createInitialDatabase();
-  return {
+  const envExtensionToken = process.env.GPLUS_EXTENSION_TOKEN?.trim();
+  const hydrated: GPlusDatabase = {
     ...initial,
     ...parsed,
-    rolePermissions: {
-      admin: {
-        ...DEFAULT_ROLE_PERMISSIONS.admin,
-        ...(parsed.rolePermissions?.admin ?? {}),
-        users: 'edit',
-      },
-      viewer: {
-        ...DEFAULT_ROLE_PERMISSIONS.viewer,
-        ...(parsed.rolePermissions?.viewer ?? {}),
-      },
-    },
+    rolePermissions: sanitizeRolePermissions(parsed.rolePermissions, DEFAULT_ROLE_PERMISSIONS),
     settings: {
       ...initial.settings,
       ...(parsed.settings ?? {}),
+      ...(envExtensionToken && envExtensionToken.length >= 16
+        ? { extensionToken: envExtensionToken }
+        : {}),
     },
+  };
+  return hydrated;
+}
+
+function hashPasswordScrypt(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function applyEnvPersistenceOverrides(db: GPlusDatabase, isFreshDb: boolean): boolean {
+  let changed = false;
+
+  const envToken = process.env.GPLUS_EXTENSION_TOKEN?.trim();
+  if (envToken && envToken.length >= 16 && db.settings.extensionToken !== envToken) {
+    db.settings.extensionToken = envToken;
+    changed = true;
+  }
+
+  const rawSeed = process.env.GPLUS_USERS_SEED?.trim();
+  if (rawSeed) {
+    const parsedSeed = parseUsersSeedPayload(rawSeed);
+    if (parsedSeed) {
+      if (isFreshDb && parsedSeed.rolePermissions) {
+        db.rolePermissions = sanitizeRolePermissions(parsedSeed.rolePermissions, db.rolePermissions);
+        changed = true;
+      }
+
+      const existingIds = new Set(db.users.map((u) => u.id));
+      const existingEmails = new Set(db.users.map((u) => u.email.trim().toLowerCase()));
+      for (const seededUser of parsedSeed.users) {
+        const emailLower = seededUser.email.trim().toLowerCase();
+        if (!existingIds.has(seededUser.id) && !existingEmails.has(emailLower)) {
+          db.users.push(seededUser);
+          existingIds.add(seededUser.id);
+          existingEmails.add(emailLower);
+          changed = true;
+        }
+      }
+    }
+  }
+
+  const envAdminPass = process.env.GPLUS_ADMIN_PASSCODE?.trim();
+  const envAdminEmail = process.env.GPLUS_ADMIN_EMAIL?.trim().toLowerCase();
+  const envAdminName = process.env.GPLUS_ADMIN_NAME?.trim() || 'System Admin';
+  if (envAdminPass) {
+    const targetEmail = envAdminEmail && envAdminEmail.includes('@') ? envAdminEmail : 'admin@gplus.local';
+    const existingAdmin = db.users.find((u) => u.email.trim().toLowerCase() === targetEmail);
+    if (!existingAdmin && (envAdminEmail || !db.users.some((u) => u.role === 'admin' && u.isActive))) {
+      db.users.unshift({
+        id: 'usr-env-admin',
+        name: envAdminName,
+        email: targetEmail,
+        role: 'admin',
+        isActive: true,
+        passwordHash: hashPasswordScrypt(envAdminPass),
+        createdAt: new Date().toISOString(),
+        lastLoginAt: null,
+      });
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
+export function getPersistenceDiagnostics(db: GPlusDatabase): PersistenceDiagnostics {
+  const rawSeed = process.env.GPLUS_USERS_SEED?.trim() || '';
+  const parsedSeed = rawSeed ? parseUsersSeedPayload(rawSeed) : null;
+  const seedUsers = parsedSeed?.users ?? [];
+  const envAdminPass = Boolean(process.env.GPLUS_ADMIN_PASSCODE?.trim());
+  const envAdminEmailRaw = process.env.GPLUS_ADMIN_EMAIL?.trim().toLowerCase() || '';
+  const envAdminEmail = envAdminEmailRaw && envAdminEmailRaw.includes('@') ? envAdminEmailRaw : null;
+
+  let outOfSyncUsers = false;
+  if (db.users.length > 0) {
+    if (!parsedSeed) {
+      // If only env admin exists via GPLUS_ADMIN_PASSCODE and no extra users exist, consider covered if envAdminPass is set
+      const nonEnvUsers = db.users.filter((u) => u.id !== 'usr-env-admin');
+      outOfSyncUsers = nonEnvUsers.length > 0 || !envAdminPass;
+    } else {
+      const liveDigest = computeUsersDigest(db.users, db.rolePermissions);
+      const seedPerms = parsedSeed.rolePermissions ?? db.rolePermissions;
+      const seedDigest = computeUsersDigest(seedUsers, seedPerms);
+      outOfSyncUsers = liveDigest !== seedDigest;
+    }
+  }
+
+  const storageMode: PersistenceDiagnostics['storageMode'] =
+    process.env.GPLUS_DB_PATH || process.env.GPLUS_DATA_DIR
+      ? 'custom_path'
+      : activeDataDir === TMP_DATA_DIR
+        ? 'ephemeral_tmp'
+        : 'local_sqlite';
+
+  return {
+    storageMode,
+    envAdminConfigured: envAdminPass,
+    envAdminEmail,
+    envUsersSeedConfigured: Boolean(parsedSeed),
+    seedUserCount: seedUsers.length,
+    totalUserCount: db.users.length,
+    outOfSyncUsers,
+    envExtensionTokenConfigured: Boolean(process.env.GPLUS_EXTENSION_TOKEN?.trim()),
+    envSessionSecretConfigured: Boolean(process.env.GPLUS_SESSION_SECRET?.trim()),
   };
 }
 
@@ -593,6 +882,21 @@ function readLegacyJson(): Partial<GPlusDatabase> | null {
   return null;
 }
 
+export function resetDbCacheForTests(): void {
+  cachedDb = null;
+  cachedSessionSecret = null;
+  if (dbInstance) {
+    try {
+      dbInstance.close();
+    } catch {
+      // ignore
+    }
+    dbInstance = null;
+  }
+  activeDataDir = IS_SERVERLESS ? TMP_DATA_DIR : SEED_DATA_DIR;
+  activeDbFile = resolveDbFile();
+}
+
 export function loadDb(): GPlusDatabase {
   if (cachedDb) {
     return cachedDb;
@@ -605,7 +909,12 @@ export function loadDb(): GPlusDatabase {
       .get('main') as { value: string } | undefined;
 
     if (row?.value) {
-      cachedDb = hydrateParsedDb(JSON.parse(row.value) as Partial<GPlusDatabase>);
+      const hydrated = hydrateParsedDb(JSON.parse(row.value) as Partial<GPlusDatabase>);
+      const envChanged = applyEnvPersistenceOverrides(hydrated, hydrated.users.length === 0);
+      cachedDb = hydrated;
+      if (envChanged) {
+        saveDb(hydrated);
+      }
       return cachedDb;
     }
   } catch (err) {
@@ -618,12 +927,16 @@ export function loadDb(): GPlusDatabase {
 
   const legacy = readLegacyJson();
   if (legacy) {
-    cachedDb = hydrateParsedDb(legacy);
+    const hydrated = hydrateParsedDb(legacy);
+    applyEnvPersistenceOverrides(hydrated, hydrated.users.length === 0);
+    cachedDb = hydrated;
     saveDb(cachedDb);
     return cachedDb;
   }
 
-  cachedDb = createInitialDatabase();
+  const initial = createInitialDatabase();
+  applyEnvPersistenceOverrides(initial, true);
+  cachedDb = initial;
   saveDb(cachedDb);
   return cachedDb;
 }
@@ -644,6 +957,11 @@ export function saveDb(db: GPlusDatabase): void {
       stmt.run('main', JSON.stringify(db), now);
     });
     txn();
+    try {
+      instance.pragma('wal_checkpoint(PASSIVE)');
+    } catch {
+      // ignore checkpoint errors
+    }
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (

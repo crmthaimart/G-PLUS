@@ -1,9 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { triggerAllGroupsSync, triggerGroupSync } from '../api';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type ExtensionStatusResponse,
+  fetchExtensionConfig,
+  fetchExtensionStatus,
+  triggerAllGroupsSync,
+  triggerGroupSync,
+} from '../api';
+import type { ActiveSyncWindow, SyncRangeFilter } from '../types';
 
 export interface ExtensionBridgeStatus {
   connected: boolean;
   version: string | null;
+  serverUrl?: string | null;
+  hasToken?: boolean;
+  tokenTail?: string | null;
+  tokenFingerprint?: string | null;
+  serverVerifiedOk?: boolean | null;
+  serverVerifyError?: string | null;
   syncState: 'idle' | 'running';
   syncProgress: string;
   lastSyncAt: string | null;
@@ -13,9 +26,29 @@ export interface ExtensionBridgeStatus {
   frequencyMinutes: number;
 }
 
+export interface ExtensionConnectionDiagnostics {
+  overallState: 'running' | 'ok' | 'warning' | 'error' | 'disconnected';
+  shortLabel: string;
+  detailText: string;
+  versionOk: boolean | null;
+  urlMatch: boolean | null;
+  tokenMatch: boolean | null;
+  serverOk: boolean | null;
+  expectedVersion: string;
+  serverOrigin: string;
+  serverTokenTail: string;
+  checking: boolean;
+}
+
 const INITIAL_BRIDGE: ExtensionBridgeStatus = {
   connected: false,
   version: null,
+  serverUrl: null,
+  hasToken: undefined,
+  tokenTail: null,
+  tokenFingerprint: null,
+  serverVerifiedOk: null,
+  serverVerifyError: null,
   syncState: 'idle',
   syncProgress: '',
   lastSyncAt: null,
@@ -25,8 +58,25 @@ const INITIAL_BRIDGE: ExtensionBridgeStatus = {
   frequencyMinutes: 15,
 };
 
-export function useExtensionSync() {
+function compareSemver(a: string, b: string): number {
+  const pa = a.split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = b.split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
+export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: boolean }) {
+  const canSyncConfig = Boolean(options?.canSyncConfig);
+  const enabled = options?.enabled ?? canSyncConfig;
   const [bridge, setBridge] = useState<ExtensionBridgeStatus>(INITIAL_BRIDGE);
+  const [serverStatus, setServerStatus] = useState<ExtensionStatusResponse | null>(null);
+  const [checking, setChecking] = useState(false);
   const [triggering, setTriggering] = useState(false);
   const [actionNotice, setActionNotice] = useState<{
     type: 'info' | 'warning' | 'error';
@@ -38,13 +88,60 @@ export function useExtensionSync() {
   const pendingAckResolvers = useRef(
     new Map<string, (ack: { ok: boolean; error: string | null }) => void>()
   );
+  const lastConfigSyncAtRef = useRef(0);
 
-  const pingBridge = useCallback(() => {
+  const refreshServerStatus = useCallback(async () => {
+    if (!enabled) return;
+    try {
+      const status = await fetchExtensionStatus();
+      setServerStatus(status);
+    } catch {
+      // ignore background status fetch failure
+    }
+  }, [enabled]);
+
+  const pushConfigToBridge = useCallback(async (force = false) => {
+    if (!canSyncConfig) return;
+    const now = Date.now();
+    if (!force && now - lastConfigSyncAtRef.current < 15000) return;
+    lastConfigSyncAtRef.current = now;
+    try {
+      const cfg = await fetchExtensionConfig();
+      const token = cfg?.settings?.extensionToken;
+      if (token) {
+        window.postMessage(
+          {
+            source: 'GPLUS_WEB_APP',
+            type: 'SYNC_BRIDGE_CONFIG',
+            serverUrl: window.location.origin,
+            extensionToken: token,
+          },
+          window.location.origin
+        );
+      }
+    } catch {
+      lastConfigSyncAtRef.current = 0;
+    }
+  }, [canSyncConfig]);
+
+  const pingBridge = useCallback((verifyServer = false) => {
     window.postMessage(
-      { source: 'GPLUS_WEB_APP', type: 'PING_EXTENSION' },
+      { source: 'GPLUS_WEB_APP', type: 'PING_EXTENSION', verifyServer },
       window.location.origin
     );
   }, []);
+
+  useEffect(() => {
+    if (enabled) {
+      void refreshServerStatus();
+    }
+  }, [enabled, syncCompletedTick, refreshServerStatus]);
+
+  useEffect(() => {
+    if (canSyncConfig) {
+      void pushConfigToBridge(true);
+    }
+  }, [canSyncConfig, pushConfigToBridge]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -58,6 +155,11 @@ export function useExtensionSync() {
         error?: string | null;
       };
       if (data.source !== 'GPLUS_EXTENSION_BRIDGE') return;
+
+      if (data.type === 'REQUEST_CONFIG_REFRESH') {
+        void pushConfigToBridge(true);
+        return;
+      }
 
       if (data.type === 'BRIDGE_STATE' && data.payload) {
         const nextState: 'idle' | 'running' =
@@ -73,6 +175,10 @@ export function useExtensionSync() {
           connected: true,
           syncState: nextState,
         }));
+        setChecking(false);
+        if (canSyncConfig) {
+          void pushConfigToBridge(false);
+        }
       }
 
       if (data.type === 'CMD_ACK' && data.requestId) {
@@ -85,23 +191,134 @@ export function useExtensionSync() {
     };
 
     window.addEventListener('message', onMessage);
-    pingBridge();
-    const timer = window.setInterval(pingBridge, 8000);
+    pingBridge(true);
+    const timer = window.setInterval(() => pingBridge(false), 8000);
 
     return () => {
       window.removeEventListener('message', onMessage);
       window.clearInterval(timer);
     };
-  }, [pingBridge]);
+  }, [pingBridge, canSyncConfig, pushConfigToBridge]);
+
+  const recheckConnection = useCallback(async () => {
+    setChecking(true);
+    try {
+      await refreshServerStatus();
+      if (canSyncConfig) {
+        await pushConfigToBridge(true);
+      }
+      pingBridge(true);
+    } finally {
+      window.setTimeout(() => setChecking(false), 900);
+    }
+  }, [refreshServerStatus, canSyncConfig, pushConfigToBridge, pingBridge]);
+
+  const connectionDiagnostics = useMemo<ExtensionConnectionDiagnostics>(() => {
+    const expectedVersion = serverStatus?.expectedVersion || '2.1.2';
+    const minCompatVersion = serverStatus?.minCompatibleVersion || '2.1.0';
+    const currentOrigin =
+      typeof window !== 'undefined' ? window.location.origin.replace(/\/+$/, '') : '';
+    const serverOrigin = (serverStatus?.serverOrigin || currentOrigin).replace(/\/+$/, '');
+    const serverTokenTail = serverStatus?.tokenTail || '';
+
+    const extUrl = bridge.serverUrl ? bridge.serverUrl.replace(/\/+$/, '') : null;
+    const urlMatch =
+      !bridge.connected || !extUrl || !currentOrigin ? null : extUrl === currentOrigin;
+
+    let tokenMatch: boolean | null = null;
+    if (bridge.connected) {
+      if (bridge.hasToken === false) {
+        tokenMatch = false;
+      } else if (bridge.tokenFingerprint && serverStatus?.tokenFingerprint) {
+        tokenMatch = bridge.tokenFingerprint === serverStatus.tokenFingerprint;
+      } else if (
+        (bridge.lastError && /token|401|ไม่ตรง/i.test(bridge.lastError)) ||
+        (bridge.serverVerifyError && /token|401|ไม่ตรง/i.test(bridge.serverVerifyError))
+      ) {
+        tokenMatch = false;
+      }
+    }
+
+    const versionOk =
+      !bridge.connected || !bridge.version
+        ? null
+        : compareSemver(bridge.version, minCompatVersion) >= 0;
+
+    const serverOk = !bridge.connected
+      ? null
+      : typeof bridge.serverVerifiedOk === 'boolean'
+        ? bridge.serverVerifiedOk
+        : bridge.lastError
+          ? false
+          : null;
+
+    let overallState: ExtensionConnectionDiagnostics['overallState'] = 'disconnected';
+    let shortLabel = 'Extension ยังไม่เชื่อม';
+    let detailText = `ยังไม่พบ Extension บนหน้านี้ (ติดตั้งหรือ Reload v${expectedVersion} แล้วรีเฟรชหน้าเว็บ)`;
+
+    if (bridge.syncState === 'running') {
+      overallState = 'running';
+      shortLabel = 'กำลังดึงข้อมูล...';
+      detailText = bridge.syncProgress || 'Chrome Extension กำลังดึงข้อมูลจาก Facebook';
+    } else if (!bridge.connected) {
+      overallState = 'disconnected';
+    } else if (tokenMatch === false) {
+      overallState = 'error';
+      shortLabel = 'Token ไม่ตรง';
+      detailText = `Token ของ Extension (${
+        bridge.tokenTail ? '••••' + bridge.tokenTail : 'ยังไม่ได้ตั้งค่า'
+      }) ไม่ตรงกับเซิร์ฟเวอร์ (${serverTokenTail ? '••••' + serverTokenTail : 'ไม่ทราบ'})`;
+    } else if (urlMatch === false) {
+      overallState = 'error';
+      shortLabel = 'URL ไม่ตรง';
+      detailText = `Extension ตั้งค่า Server URL เป็น ${extUrl} (เว็บนี้คือ ${currentOrigin})`;
+    } else if (bridge.serverVerifiedOk === false) {
+      overallState = 'error';
+      shortLabel = 'เชื่อมต่อไม่สำเร็จ';
+      detailText = bridge.serverVerifyError || 'Extension ยังไม่สามารถติดต่อเซิร์ฟเวอร์ได้';
+    } else if (bridge.lastError) {
+      overallState = 'error';
+      shortLabel = 'พบข้อผิดพลาด';
+      detailText = bridge.lastError;
+    } else if (versionOk === false) {
+      overallState = 'warning';
+      shortLabel = `เวอร์ชันเก่า (v${bridge.version})`;
+      detailText = `Extension เป็น v${bridge.version} แนะนำอัปเดตเป็น v${expectedVersion}`;
+    } else {
+      overallState = 'ok';
+      shortLabel = 'Extension เชื่อมต่อแล้ว';
+      const tokenNote =
+        tokenMatch === true && serverTokenTail ? ` · Token ••••${serverTokenTail} ตรงกัน` : '';
+      detailText = `เชื่อมต่อ v${bridge.version || expectedVersion} แล้ว${tokenNote}`;
+    }
+
+    return {
+      overallState,
+      shortLabel,
+      detailText,
+      versionOk,
+      urlMatch,
+      tokenMatch,
+      serverOk,
+      expectedVersion,
+      serverOrigin,
+      serverTokenTail,
+      checking,
+    };
+  }, [bridge, serverStatus, checking]);
 
   const sendBridgeCommand = useCallback(
-    (payload: { type: 'CMD_SYNC_ALL' } | { type: 'CMD_SYNC_GROUP'; groupId: string }) => {
+    (
+      payload:
+        | { type: 'CMD_SYNC_ALL'; syncWindow?: ActiveSyncWindow; targetGroupId?: string }
+        | { type: 'CMD_SYNC_GROUP'; groupId: string; syncWindow?: ActiveSyncWindow }
+    ) => {
       return new Promise<{ delivered: boolean; ok: boolean; error: string | null }>((resolve) => {
         const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const timeout = window.setTimeout(() => {
           pendingAckResolvers.current.delete(requestId);
           resolve({ delivered: false, ok: false, error: null });
-        }, 700);
+        }, 2000);
 
         pendingAckResolvers.current.set(requestId, (ack) => {
           window.clearTimeout(timeout);
@@ -121,24 +338,33 @@ export function useExtensionSync() {
     []
   );
 
-  const triggerAllSync = useCallback(async () => {
+  const triggerAllSync = useCallback(async (filter?: SyncRangeFilter) => {
     setTriggering(true);
     setActionNotice(null);
     try {
-      const serverRes = await triggerAllGroupsSync();
+      const serverRes = await triggerAllGroupsSync(filter);
       if (serverRes.queuedCount === 0) {
         setActionNotice({
           type: 'warning',
-          message: 'ไม่มีกลุ่มหรือเพจที่เปิดสถานะ Active อยู่ในระบบ',
+          message: filter?.groupId
+            ? 'ไม่พบกลุ่ม/เพจที่กรองหรือกลุ่มถูกปิดใช้งานอยู่'
+            : 'ไม่มีกลุ่มหรือเพจที่เปิดสถานะ Active อยู่ในระบบ',
         });
         return;
       }
 
-      const cmdRes = await sendBridgeCommand({ type: 'CMD_SYNC_ALL' });
+      await pushConfigToBridge(true);
+      const targetGroupId = filter?.groupId ? String(filter.groupId).trim() : undefined;
+      const cmdRes = await sendBridgeCommand({
+        type: 'CMD_SYNC_ALL',
+        syncWindow: serverRes.syncWindow,
+        targetGroupId,
+      });
+      const rangeLabel = serverRes.syncWindow?.label ? ` (${serverRes.syncWindow.label})` : '';
       if (cmdRes.delivered && cmdRes.ok) {
         setActionNotice({
           type: 'info',
-          message: `สั่ง Chrome Extension ดึงข้อมูลทุกกลุ่ม/เพจที่เปิดใช้งาน (${serverRes.queuedCount} รายการ) แล้ว กำลังทำงานในเบื้องหลัง...`,
+          message: `สั่ง Chrome Extension ดึงข้อมูลครบถ้วน${rangeLabel} (${serverRes.queuedCount} เป้าหมาย) แล้ว ระบบจะไม่ดึงโพสต์ที่ครบแล้วซ้ำ...`,
         });
       } else if (cmdRes.delivered && !cmdRes.ok) {
         setActionNotice({
@@ -148,7 +374,7 @@ export function useExtensionSync() {
       } else {
         setActionNotice({
           type: 'warning',
-          message: `ส่งคิวดึงข้อมูล ${serverRes.queuedCount} รายการไว้แล้ว แต่ยังไม่พบ Extension Bridge บนหน้าเว็บนี้ — กรุณาดาวน์โหลด Chrome Extension v1.3.6 แล้วกด Reload ใน chrome://extensions เพื่อสั่งงานจากหน้าเว็บได้ทันที`,
+          message: `ส่งคิวดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการไว้แล้ว แต่ยังไม่พบ Extension Bridge บนหน้าเว็บนี้ — กรุณาดาวน์โหลด Chrome Extension v2.1.2 แล้วกด Reload ใน chrome://extensions`,
         });
       }
       setSyncCompletedTick((t) => t + 1);
@@ -160,27 +386,30 @@ export function useExtensionSync() {
     } finally {
       setTriggering(false);
     }
-  }, [sendBridgeCommand]);
+  }, [sendBridgeCommand, pushConfigToBridge]);
 
   const triggerSingleGroupSync = useCallback(
-    async (dbId: string, fbGroupId: string, groupName: string) => {
+    async (dbId: string, fbGroupId: string, groupName: string, filter?: SyncRangeFilter) => {
       setTriggering(true);
       setActionNotice(null);
       try {
-        await triggerGroupSync(dbId);
+        await pushConfigToBridge(true);
+        const serverRes = await triggerGroupSync(dbId, filter);
         const cmdRes = await sendBridgeCommand({
           type: 'CMD_SYNC_GROUP',
           groupId: fbGroupId,
+          syncWindow: serverRes.syncWindow,
         });
+        const rangeLabel = serverRes.syncWindow?.label ? ` (${serverRes.syncWindow.label})` : '';
         if (cmdRes.delivered && cmdRes.ok) {
           setActionNotice({
             type: 'info',
-            message: `สั่ง Chrome Extension ดึงข้อมูล "${groupName}" ทันทีแล้ว...`,
+            message: `สั่ง Chrome Extension ดึงข้อมูล "${groupName}"${rangeLabel} ทันทีแล้ว...`,
           });
         } else {
           setActionNotice({
             type: 'warning',
-            message: `ส่งคิวดึงข้อมูล "${groupName}" ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v1.3.6 แล้ว Reload ใน chrome://extensions)`,
+            message: `ส่งคิวดึงข้อมูล "${groupName}"${rangeLabel} ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v2.1.2 แล้ว Reload ใน chrome://extensions)`,
           });
         }
         setSyncCompletedTick((t) => t + 1);
@@ -193,13 +422,14 @@ export function useExtensionSync() {
         setTriggering(false);
       }
     },
-    [sendBridgeCommand]
+    [sendBridgeCommand, pushConfigToBridge]
   );
 
   const dismissNotice = useCallback(() => setActionNotice(null), []);
 
   return {
     bridge,
+    connectionDiagnostics,
     triggering,
     actionNotice,
     syncCompletedTick,
@@ -207,5 +437,6 @@ export function useExtensionSync() {
     triggerSingleGroupSync,
     dismissNotice,
     pingBridge,
+    recheckConnection,
   };
 }

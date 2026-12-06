@@ -65,6 +65,7 @@ export interface PostComment {
   stickerLabels?: string[];
   createdAt: string;
   hasParsedTimestamp?: boolean;
+  timestampPrecision?: number;
   firstSeenAt?: string;
 }
 
@@ -99,6 +100,7 @@ export interface FbPost {
   comments?: PostComment[];
   postUrl: string;
   postedAt: string;
+  timestampPrecision?: number;
   scrapedAt: string;
   lastMetricSyncAt: string;
   engagementMetrics: EngagementMetrics;
@@ -173,6 +175,25 @@ export interface IngestionRun {
   createdAt: string;
 }
 
+export interface SyncRangeFilter {
+  range?: string;
+  fromDate?: string;
+  toDate?: string;
+  groupId?: string;
+}
+
+export interface ActiveSyncWindow {
+  range: string;
+  fromDate: string;
+  toDate: string;
+  groupId: string;
+  cutoffMs: number;
+  untilMs: number;
+  days: number;
+  label: string;
+  requestedAt: string;
+}
+
 export interface PipelineSettings {
   globalFrequencyMinutes: FrequencyMinutes;
   engagementUpdateWindowHours: number;
@@ -180,6 +201,19 @@ export interface PipelineSettings {
   historyDays?: number;
   extensionToken: string;
   syncAllRequestedAt?: string | null;
+  activeSyncWindow?: ActiveSyncWindow | null;
+}
+
+export interface UserPersistenceDiagnostics {
+  storageMode: 'custom_path' | 'local_sqlite' | 'ephemeral_tmp';
+  envAdminConfigured: boolean;
+  envAdminEmail: string | null;
+  envUsersSeedConfigured: boolean;
+  seedUserCount: number;
+  totalUserCount: number;
+  outOfSyncUsers: boolean;
+  envExtensionTokenConfigured: boolean;
+  envSessionSecretConfigured: boolean;
 }
 
 export interface AuthState {

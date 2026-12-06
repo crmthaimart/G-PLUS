@@ -17,13 +17,13 @@ import {
   updateExtensionSettings,
 } from '../api';
 import type { ExtensionBridgeStatus } from '../hooks/useExtensionSync';
-import type { FrequencyMinutes, IngestionRun, PipelineSettings } from '../types';
+import type { FrequencyMinutes, IngestionRun, PipelineSettings, SyncRangeFilter } from '../types';
 
 interface ExtensionViewProps {
   canEdit: boolean;
   syncCompletedTick?: number;
   bridge?: ExtensionBridgeStatus;
-  onTriggerAllSync?: () => void;
+  onTriggerAllSync?: (filter?: SyncRangeFilter) => void;
   isSyncRunning?: boolean;
 }
 
@@ -203,7 +203,7 @@ export function ExtensionView({
           {canEdit && onTriggerAllSync && (
             <button
               type="button"
-              onClick={onTriggerAllSync}
+              onClick={() => onTriggerAllSync()}
               disabled={isSyncRunning}
               className="inline-flex items-center gap-2 px-4 py-2.5 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -256,7 +256,7 @@ export function ExtensionView({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                ดึงย้อนหลังอย่างน้อย (วัน)
+                ช่วงดึงข้อมูลเริ่มต้น (วัน)
               </label>
               <select
                 disabled={!canEdit || !settings}
@@ -266,10 +266,13 @@ export function ExtensionView({
                 }
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-mono tabular-nums"
               >
-                <option value={15}>อย่างน้อย 15 วัน</option>
-                <option value={30}>อย่างน้อย 30 วัน</option>
-                <option value={60}>อย่างน้อย 60 วัน</option>
-                <option value={90}>อย่างน้อย 90 วัน</option>
+                <option value={1}>24 ชั่วโมงล่าสุด (1 วัน)</option>
+                <option value={7}>ย้อนหลัง 7 วัน</option>
+                <option value={15}>ย้อนหลัง 15 วัน</option>
+                <option value={30}>ย้อนหลัง 30 วัน</option>
+                <option value={60}>ย้อนหลัง 60 วัน</option>
+                <option value={90}>ย้อนหลัง 90 วัน</option>
+                <option value={3650}>ทั้งหมดเท่าที่มีในกลุ่ม/เพจ</option>
               </select>
             </div>
 

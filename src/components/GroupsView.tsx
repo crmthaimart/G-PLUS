@@ -16,13 +16,26 @@ import {
   triggerGroupSync,
   updateGroup,
 } from '../api';
-import type { FbGroup, FrequencyMinutes, GroupPrivacy, GroupStatus, GroupType, SourceKind } from '../types';
+import type {
+  FbGroup,
+  FrequencyMinutes,
+  GroupPrivacy,
+  GroupStatus,
+  GroupType,
+  SourceKind,
+  SyncRangeFilter,
+} from '../types';
 
 interface GroupsViewProps {
   canEdit: boolean;
   syncCompletedTick?: number;
-  onTriggerAllSync?: () => void;
-  onTriggerSingleGroup?: (dbId: string, fbGroupId: string, groupName: string) => Promise<void>;
+  onTriggerAllSync?: (filter?: SyncRangeFilter) => void;
+  onTriggerSingleGroup?: (
+    dbId: string,
+    fbGroupId: string,
+    groupName: string,
+    filter?: SyncRangeFilter
+  ) => Promise<void>;
   isSyncRunning?: boolean;
 }
 
@@ -281,7 +294,7 @@ export function GroupsView({
           {canEdit && onTriggerAllSync && (
             <button
               type="button"
-              onClick={onTriggerAllSync}
+              onClick={() => onTriggerAllSync()}
               disabled={isSyncRunning}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >

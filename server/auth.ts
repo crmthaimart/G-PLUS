@@ -11,6 +11,22 @@ export function getEnvAdminPasscode(): string {
   return process.env.GPLUS_ADMIN_PASSCODE?.trim() || '';
 }
 
+export function getEnvAdminEmail(): string {
+  const email = process.env.GPLUS_ADMIN_EMAIL?.trim().toLowerCase() || '';
+  return email.includes('@') ? email : '';
+}
+
+export function getEnvAdminName(): string {
+  return process.env.GPLUS_ADMIN_NAME?.trim() || 'System Admin';
+}
+
+export function verifySecretMatch(provided: string, expected: string): boolean {
+  if (!provided || !expected) return false;
+  const a = crypto.createHash('sha256').update(provided).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -110,10 +126,17 @@ export function resolveRequestUser(req: Request): { user: UserAccount; permissio
 
   const db = loadDb();
   if (payload.userId === 'env-admin' && getEnvAdminPasscode()) {
+    const envEmail = getEnvAdminEmail() || 'admin@gplus.local';
+    const matchedAdmin = db.users.find(
+      (u) => u.email.toLowerCase() === envEmail && u.role === 'admin' && u.isActive
+    );
+    if (matchedAdmin) {
+      return { user: sanitizeUser(matchedAdmin), permissions: db.rolePermissions.admin };
+    }
     const envAdmin: UserAccount = {
       id: 'env-admin',
-      name: 'System Admin',
-      email: 'admin@gplus.local',
+      name: getEnvAdminName(),
+      email: envEmail,
       role: 'admin',
       isActive: true,
       createdAt: new Date(0).toISOString(),

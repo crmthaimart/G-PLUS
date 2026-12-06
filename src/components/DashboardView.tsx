@@ -29,13 +29,22 @@ import {
   fetchDashboard,
   updatePostMetrics,
 } from '../api';
-import type { DashboardMetrics, FbPost, GroupType, PostComment, SentimentLabel } from '../types';
+import type {
+  DashboardMetrics,
+  FbPost,
+  GroupType,
+  PostComment,
+  SentimentLabel,
+  SyncRangeFilter,
+} from '../types';
 import { exportPostsToCsv, exportPostsToExcel } from '../utils/exportData';
+import { compareCommentsTimelineDesc, comparePostsTimelineDesc } from '../utils/timelineSort';
 
 interface DashboardViewProps {
   canEdit: boolean;
   syncCompletedTick?: number;
-  onTriggerAllSync?: () => void;
+  onTriggerAllSync?: (filter?: SyncRangeFilter) => void;
+  onFilterChange?: (filter: SyncRangeFilter) => void;
   isSyncRunning?: boolean;
 }
 
@@ -230,6 +239,7 @@ export function DashboardView({
   canEdit,
   syncCompletedTick = 0,
   onTriggerAllSync,
+  onFilterChange,
   isSyncRunning = false,
 }: DashboardViewProps) {
   const [posts, setPosts] = useState<FbPost[]>([]);
@@ -294,6 +304,15 @@ export function DashboardView({
     }, 150);
     return () => clearTimeout(timer);
   }, [loadData, syncCompletedTick]);
+
+  useEffect(() => {
+    onFilterChange?.({
+      range: fromDate || toDate ? 'custom' : range,
+      fromDate: fromDate || undefined,
+      toDate: toDate || undefined,
+      groupId: groupId || undefined,
+    });
+  }, [range, fromDate, toDate, groupId, onFilterChange]);
 
   useEffect(() => {
     if (!lightbox) return;
@@ -399,11 +418,7 @@ export function DashboardView({
   }, [currentPage, totalPages]);
 
   const sortedPosts = useMemo(() => {
-    return [...posts].sort((a, b) => {
-      const diff = (Date.parse(b.postedAt) || 0) - (Date.parse(a.postedAt) || 0);
-      if (diff !== 0) return diff;
-      return (Date.parse(b.scrapedAt) || 0) - (Date.parse(a.scrapedAt) || 0);
-    });
+    return [...posts].sort(comparePostsTimelineDesc);
   }, [posts]);
 
   const paginatedPosts = useMemo(() => {
@@ -456,9 +471,13 @@ export function DashboardView({
           ].map((item) => (
             <button
               key={item.id}
-              onClick={() => setRange(item.id)}
+              onClick={() => {
+                setRange(item.id);
+                setFromDate('');
+                setToDate('');
+              }}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                range === item.id
+                range === item.id && !fromDate && !toDate
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
@@ -472,12 +491,28 @@ export function DashboardView({
           {canEdit && onTriggerAllSync && (
             <button
               type="button"
-              onClick={onTriggerAllSync}
+              onClick={() =>
+                onTriggerAllSync({
+                  range: fromDate || toDate ? 'custom' : range,
+                  fromDate: fromDate || undefined,
+                  toDate: toDate || undefined,
+                  groupId: groupId || undefined,
+                })
+              }
               disabled={isSyncRunning}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="ดึงโพสต์และคอมเมนต์ครบทุกอันตามช่วงเวลา/กลุ่มที่กรองไว้โดยไม่ดึงซ้ำ"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncRunning ? 'animate-spin' : ''}`} />
-              <span>{isSyncRunning ? 'กำลังดึงข้อมูล...' : 'ดึงข้อมูลทุกกลุ่ม/เพจ'}</span>
+              <span>
+                {isSyncRunning
+                  ? 'กำลังดึงข้อมูล...'
+                  : groupId
+                    ? 'ดึงเฉพาะกลุ่มที่กรอง'
+                    : fromDate || toDate || range !== 'all'
+                      ? 'ดึงข้อมูลครบตามช่วงที่กรอง'
+                      : 'ดึงข้อมูลทุกกลุ่ม/เพจ'}
+              </span>
             </button>
           )}
           {canEdit && (metrics?.unanalyzedCount ?? 0) > 0 && (
@@ -749,14 +784,20 @@ export function DashboardView({
             <input
               type="date"
               value={fromDate}
-              onChange={(e) => setFromDate(e.target.value)}
+              onChange={(e) => {
+                setFromDate(e.target.value);
+                setRange('all');
+              }}
               className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg font-mono text-xs"
             />
             <span>ถึง</span>
             <input
               type="date"
               value={toDate}
-              onChange={(e) => setToDate(e.target.value)}
+              onChange={(e) => {
+                setToDate(e.target.value);
+                setRange('all');
+              }}
               className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg font-mono text-xs"
             />
             {(search || groupId || groupType || sentiment || tag || fromDate || toDate) && (
@@ -817,14 +858,7 @@ export function DashboardView({
               const ageHours = (Date.now() - Date.parse(post.postedAt)) / 3600000;
               const within24h = ageHours <= 24;
               const postStickers = post.stickerUrls || [];
-              const postComments = [...(post.comments || [])].sort((a, b) => {
-                const diff = (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
-                if (diff !== 0) return diff;
-                return (
-                  (Date.parse(b.firstSeenAt || b.createdAt) || 0) -
-                  (Date.parse(a.firstSeenAt || a.createdAt) || 0)
-                );
-              });
+              const postComments = [...(post.comments || [])].sort(compareCommentsTimelineDesc);
               const isCommentsExpanded =
                 expandedComments[post.id] ?? postComments.length <= 2;
 

@@ -1,9 +1,24 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Plus, Shield, Trash2, XCircle } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Copy,
+  Download,
+  KeyRound,
+  Plus,
+  Shield,
+  Trash2,
+  Upload,
+  XCircle,
+} from 'lucide-react';
 import {
   createUserAccount,
   deleteUserAccount,
+  exportUsersBackup,
+  exportUsersSeed,
   fetchUsersAndPermissions,
+  importUsersBackup,
   saveRolePermissions,
   updateUserAccount,
 } from '../api';
@@ -12,6 +27,7 @@ import type {
   PermissionLevel,
   RolePermissionMap,
   UserAccount,
+  UserPersistenceDiagnostics,
   UserRole,
 } from '../types';
 
@@ -42,10 +58,18 @@ export function UsersPermissionsView({
   const [rolePermissions, setRolePermissions] = useState<Record<UserRole, RolePermissionMap> | null>(
     null
   );
+  const [persistence, setPersistence] = useState<UserPersistenceDiagnostics | null>(null);
   const [loading, setLoading] = useState(true);
   const [savingMatrix, setSavingMatrix] = useState(false);
+  const [seedBusy, setSeedBusy] = useState(false);
+  const [seedCopied, setSeedCopied] = useState(false);
+  const [latestSeedPreview, setLatestSeedPreview] = useState<string | null>(null);
+  const [editingPasswordUserId, setEditingPasswordUserId] = useState<string | null>(null);
+  const [nextPassword, setNextPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [form, setForm] = useState({
     name: '',
@@ -60,6 +84,7 @@ export function UsersPermissionsView({
       const res = await fetchUsersAndPermissions();
       setUsers(res.users);
       setRolePermissions(res.rolePermissions);
+      setPersistence(res.persistence ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลผู้ใช้งานได้');
     } finally {
@@ -79,7 +104,7 @@ export function UsersPermissionsView({
       await createUserAccount(form);
       setForm({ name: '', email: '', password: '', role: 'viewer' });
       await load();
-      setNotice('สร้างบัญชีผู้ใช้งานใหม่เรียบร้อยแล้ว');
+      setNotice('สร้างบัญชีผู้ใช้งานใหม่เรียบร้อยแล้ว (อย่าลืมอัปเดต GPLUS_USERS_SEED ใน Secrets ก่อน Deploy ใหม่)');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'สร้างบัญชีไม่สำเร็จ');
     }
@@ -143,6 +168,95 @@ export function UsersPermissionsView({
     }
   };
 
+  const handleSavePassword = async (userId: string) => {
+    if (nextPassword.length < 6) {
+      setError('รหัสผ่านใหม่ต้องมีอย่างน้อย 6 ตัวอักษร');
+      return;
+    }
+    setSavingPassword(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await updateUserAccount(userId, { password: nextPassword });
+      setEditingPasswordUserId(null);
+      setNextPassword('');
+      await load();
+      setNotice('อัปเดตรหัสผ่านเรียบร้อยแล้ว');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'เปลี่ยนรหัสผ่านไม่สำเร็จ');
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
+  const handleCopySeed = async () => {
+    setSeedBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await exportUsersSeed();
+      setPersistence(res.persistence);
+      setLatestSeedPreview(res.usersSeed);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(res.usersSeed);
+        setSeedCopied(true);
+        setTimeout(() => setSeedCopied(false), 3000);
+      }
+      setNotice(
+        `คัดลอก GPLUS_USERS_SEED (${res.userCount} บัญชี) แล้ว — นำไปวางใน AI Studio Settings -> Secrets เพื่อให้บัญชีและรหัสผ่านทั้งหมดอยู่ครบเมื่อ Deploy`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'ไม่สามารถสร้าง Seed ได้');
+    } finally {
+      setSeedBusy(false);
+    }
+  };
+
+  const handleDownloadBackup = async () => {
+    setError(null);
+    try {
+      const backup = await exportUsersBackup();
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `gplus-users-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setNotice('ดาวน์โหลดไฟล์สำรองบัญชีผู้ใช้และสิทธิ์เรียบร้อยแล้ว');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'ดาวน์โหลดไฟล์สำรองไม่สำเร็จ');
+    }
+  };
+
+  const handleImportBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError(null);
+    setNotice(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      const res = await importUsersBackup({ backup: parsed });
+      setUsers(res.users);
+      setRolePermissions(res.rolePermissions);
+      setPersistence(res.persistence);
+      onPermissionsUpdated(res.rolePermissions);
+      setNotice(`นำเข้าข้อมูลสำเร็จ (เพิ่มใหม่ ${res.importedCount} บัญชี, อัปเดต ${res.updatedCount} บัญชี)`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'นำเข้าไฟล์สำรองไม่สำเร็จ');
+    }
+  };
+
+  const isDeployProtected = Boolean(
+    persistence &&
+      ((persistence.envUsersSeedConfigured && !persistence.outOfSyncUsers) ||
+        (persistence.envAdminConfigured && !persistence.outOfSyncUsers))
+  );
+
   return (
     <div className="space-y-6">
       {error && (
@@ -153,6 +267,122 @@ export function UsersPermissionsView({
       {notice && (
         <div className="px-4 py-3 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg">
           {notice}
+        </div>
+      )}
+
+      {/* Deploy Persistence Panel */}
+      {canEdit && persistence && (
+        <div
+          className={`border rounded-xl p-5 space-y-3 ${
+            isDeployProtected ? 'bg-emerald-50/50 border-emerald-200' : 'bg-amber-50/60 border-amber-200'
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-start gap-2.5 max-w-2xl">
+              {isDeployProtected ? (
+                <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+              )}
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  {isDeployProtected
+                    ? 'บัญชีผู้ใช้และรหัสผ่านพร้อมคงอยู่ข้ามการ Deploy แล้ว'
+                    : 'ป้องกันบัญชี Admin และ User หายเมื่อ Deploy ใหม่'}
+                </h2>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  {isDeployProtected
+                    ? 'ระบบตรวจพบข้อมูลบัญชีใน Secrets ตรงกับฐานข้อมูลปัจจุบัน เมื่อกด Deploy ใหม่บัญชีและรหัสผ่านทั้งหมดจะถูกกู้คืนอัตโนมัติ'
+                    : 'พื้นที่เก็บไฟล์บน Cloud Deploy จะถูกรีเซ็ตทุกครั้งที่ Deploy ใหม่ — กดคัดลอก GPLUS_USERS_SEED แล้วนำไปวางใน AI Studio Settings -> Secrets เพื่อเก็บบัญชี Admin และ User ที่สร้างเพิ่มไว้ถาวร (เก็บเฉพาะรหัสผ่านแบบเข้ารหัสทางเดียว)'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCopySeed}
+                disabled={seedBusy}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {seedCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{seedCopied ? 'คัดลอกแล้ว' : 'คัดลอก GPLUS_USERS_SEED'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDownloadBackup}
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>สำรองไฟล์ (.json)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>นำเข้าไฟล์สำรอง</span>
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={handleImportBackupFile}
+                className="hidden"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[11px] text-slate-600 pt-1 border-t border-slate-200/80">
+            <span>
+              บัญชีในระบบ: <strong className="font-mono text-slate-900">{persistence.totalUserCount}</strong>
+            </span>
+            <span>
+              GPLUS_USERS_SEED:{' '}
+              <strong className={persistence.envUsersSeedConfigured ? 'text-emerald-700' : 'text-amber-700'}>
+                {persistence.envUsersSeedConfigured
+                  ? persistence.outOfSyncUsers
+                    ? `ตั้งค่าแล้ว (${persistence.seedUserCount} บัญชี · มีการแก้ไขใหม่)`
+                    : `ซิงก์แล้ว (${persistence.seedUserCount} บัญชี)`
+                  : 'ยังไม่ตั้งค่า'}
+              </strong>
+            </span>
+            <span>
+              GPLUS_ADMIN_PASSCODE:{' '}
+              <strong className={persistence.envAdminConfigured ? 'text-emerald-700' : 'text-slate-700'}>
+                {persistence.envAdminConfigured
+                  ? persistence.envAdminEmail
+                    ? `ตั้งค่าแล้ว (${persistence.envAdminEmail})`
+                    : 'ตั้งค่าแล้ว'
+                  : 'ยังไม่ตั้งค่า'}
+              </strong>
+            </span>
+            <span>
+              GPLUS_EXTENSION_TOKEN:{' '}
+              <strong className={persistence.envExtensionTokenConfigured ? 'text-emerald-700' : 'text-slate-700'}>
+                {persistence.envExtensionTokenConfigured ? 'คงที่ข้าม Deploy' : 'สุ่มใหม่เมื่อรีเซ็ต'}
+              </strong>
+            </span>
+          </div>
+
+          {latestSeedPreview && (
+            <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-1.5">
+              <div className="text-[11px] font-medium text-slate-700">
+                นำค่าด้านล่างไปตั้งใน AI Studio Settings → Secrets ชื่อตัวแปร{' '}
+                <code className="font-mono text-slate-900">GPLUS_USERS_SEED</code> แล้วกด Deploy ใหม่:
+              </div>
+              <textarea
+                readOnly
+                rows={2}
+                value={latestSeedPreview}
+                onFocus={(e) => e.currentTarget.select()}
+                className="w-full text-[11px] font-mono text-slate-700 bg-slate-50 border border-slate-200 rounded p-2 focus:outline-none"
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -332,59 +562,113 @@ export function UsersPermissionsView({
                 </tr>
               ) : (
                 users.map((u) => (
-                  <tr key={u.id} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-4 font-semibold text-slate-900">
-                      {u.name} {u.id === currentUserId ? '(คุณ)' : ''}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-slate-600">{u.email}</td>
-                    <td className="py-3 px-4">
-                      <button
-                        type="button"
-                        disabled={!canEdit || u.id === currentUserId}
-                        onClick={() => handleToggleUserRole(u)}
-                        className="font-medium text-slate-900 hover:text-blue-700 disabled:hover:text-slate-900 cursor-pointer disabled:cursor-default"
-                      >
-                        {u.role === 'admin' ? 'Admin' : 'Viewer'}
-                      </button>
-                    </td>
-                    <td className="py-3 px-4">
-                      <button
-                        type="button"
-                        disabled={!canEdit || u.id === currentUserId}
-                        onClick={() => handleToggleActive(u)}
-                        className={`inline-flex items-center gap-1 font-medium cursor-pointer disabled:cursor-default ${
-                          u.isActive ? 'text-emerald-700' : 'text-slate-400'
-                        }`}
-                      >
-                        {u.isActive ? (
-                          <>
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Active</span>
-                          </>
-                        ) : (
-                          <>
-                            <XCircle className="w-3.5 h-3.5" />
-                            <span>Suspended</span>
-                          </>
-                        )}
-                      </button>
-                    </td>
-                    <td className="py-3 px-4 font-mono tabular-nums text-slate-500">
-                      {u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString('th-TH') : '-'}
-                    </td>
-                    {canEdit && (
-                      <td className="py-3 px-4 text-right">
-                        {u.id !== currentUserId && (
-                          <button
-                            onClick={() => handleDeleteUser(u.id)}
-                            className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
+                  <React.Fragment key={u.id}>
+                    <tr className="hover:bg-slate-50/70">
+                      <td className="py-3 px-4 font-semibold text-slate-900">
+                        {u.name} {u.id === currentUserId ? '(คุณ)' : ''}
                       </td>
+                      <td className="py-3 px-4 font-mono text-slate-600">{u.email}</td>
+                      <td className="py-3 px-4">
+                        <button
+                          type="button"
+                          disabled={!canEdit || u.id === currentUserId}
+                          onClick={() => handleToggleUserRole(u)}
+                          className="font-medium text-slate-900 hover:text-blue-700 disabled:hover:text-slate-900 cursor-pointer disabled:cursor-default"
+                        >
+                          {u.role === 'admin' ? 'Admin' : 'Viewer'}
+                        </button>
+                      </td>
+                      <td className="py-3 px-4">
+                        <button
+                          type="button"
+                          disabled={!canEdit || u.id === currentUserId}
+                          onClick={() => handleToggleActive(u)}
+                          className={`inline-flex items-center gap-1 font-medium cursor-pointer disabled:cursor-default ${
+                            u.isActive ? 'text-emerald-700' : 'text-slate-400'
+                          }`}
+                        >
+                          {u.isActive ? (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Active</span>
+                            </>
+                          ) : (
+                            <>
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>Suspended</span>
+                            </>
+                          )}
+                        </button>
+                      </td>
+                      <td className="py-3 px-4 font-mono tabular-nums text-slate-500">
+                        {u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString('th-TH') : '-'}
+                      </td>
+                      {canEdit && (
+                        <td className="py-3 px-4 text-right">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              title="เปลี่ยนรหัสผ่าน"
+                              onClick={() => {
+                                setEditingPasswordUserId(editingPasswordUserId === u.id ? null : u.id);
+                                setNextPassword('');
+                              }}
+                              className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer"
+                            >
+                              <KeyRound className="w-4 h-4" />
+                            </button>
+                            {u.id !== currentUserId && (
+                              <button
+                                type="button"
+                                title="ลบบัญชี"
+                                onClick={() => handleDeleteUser(u.id)}
+                                className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                    {canEdit && editingPasswordUserId === u.id && (
+                      <tr className="bg-slate-50/90">
+                        <td colSpan={6} className="px-4 py-3">
+                          <div className="flex flex-wrap items-center gap-2 justify-end">
+                            <span className="text-xs text-slate-600">
+                              ตั้งรหัสผ่านใหม่ให้ <strong>{u.email}</strong>:
+                            </span>
+                            <input
+                              type="password"
+                              minLength={6}
+                              value={nextPassword}
+                              onChange={(e) => setNextPassword(e.target.value)}
+                              placeholder="อย่างน้อย 6 ตัวอักษร"
+                              className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg w-52"
+                            />
+                            <button
+                              type="button"
+                              disabled={savingPassword}
+                              onClick={() => handleSavePassword(u.id)}
+                              className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium rounded-lg cursor-pointer"
+                            >
+                              {savingPassword ? 'กำลังบันทึก...' : 'บันทึกรหัสผ่าน'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingPasswordUserId(null);
+                                setNextPassword('');
+                              }}
+                              className="px-3 py-1.5 bg-white border border-slate-300 text-slate-700 text-xs rounded-lg cursor-pointer"
+                            >
+                              ยกเลิก
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
                     )}
-                  </tr>
+                  </React.Fragment>
                 ))
               )}
             </tbody>
