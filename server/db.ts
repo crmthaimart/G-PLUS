@@ -150,6 +150,7 @@ function getPostgresConnectionUrl(): string {
     process.env.POSTGRES_URL,
     process.env.POSTGRES_PRISMA_URL,
     process.env.DATABASE_URL,
+    process.env.POSTGRES_URL_NON_POOLING,
   ];
   for (const raw of candidates) {
     const trimmed = String(raw || '').trim();
@@ -194,14 +195,29 @@ async function getPgPool(): Promise<PgTypes.Pool> {
     throw new Error('pg Pool constructor could not be loaded');
   }
 
-  const connectionString = getPostgresConnectionUrl();
+  const rawConnectionString = getPostgresConnectionUrl();
   const isLocal =
-    connectionString.includes('localhost') ||
-    connectionString.includes('127.0.0.1') ||
-    connectionString.includes('sslmode=disable');
+    rawConnectionString.includes('localhost') ||
+    rawConnectionString.includes('127.0.0.1') ||
+    rawConnectionString.includes('sslmode=disable');
+
+  // pg@8.x / pg-connection-string treats ?sslmode=require as verify-full and overwrites pool ssl config.
+  // Strip ssl query params so our explicit ssl setting is respected for Supabase/Vercel/Neon poolers.
+  let cleanedConnectionString = rawConnectionString;
+  try {
+    const parsedUrl = new URL(rawConnectionString);
+    parsedUrl.searchParams.delete('sslmode');
+    parsedUrl.searchParams.delete('uselibpqcompat');
+    parsedUrl.searchParams.delete('sslrootcert');
+    cleanedConnectionString = parsedUrl.toString();
+  } catch {
+    cleanedConnectionString = rawConnectionString
+      .replace(/([?&])(?:sslmode|uselibpqcompat|sslrootcert)=[^&]*&?/gi, '$1')
+      .replace(/[?&]$/, '');
+  }
 
   pgPool = new PgPool({
-    connectionString,
+    connectionString: cleanedConnectionString,
     max: IS_SERVERLESS ? 3 : 8,
     connectionTimeoutMillis: 10000,
     idleTimeoutMillis: 20000,
