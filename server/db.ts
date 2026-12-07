@@ -1,8 +1,9 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import { createRequire } from 'module';
 import path from 'path';
-import Database from 'better-sqlite3';
-import pg from 'pg';
+import type Database from 'better-sqlite3';
+import type * as PgTypes from 'pg';
 import {
   AlertChannelConfig,
   AlertLog,
@@ -18,7 +19,49 @@ import {
   UserRole,
 } from '../src/types.js';
 
-const { Pool } = pg;
+type SqliteConstructor = typeof Database;
+let sqliteChecked = false;
+let sqliteCtor: SqliteConstructor | null = null;
+let sqliteRuntimeDisabled = false;
+
+function loadSqliteConstructor(): SqliteConstructor | null {
+  if (sqliteRuntimeDisabled) return null;
+  if (IS_SERVERLESS && process.env.GPLUS_FORCE_SQLITE !== '1') {
+    sqliteRuntimeDisabled = true;
+    return null;
+  }
+  if (sqliteChecked) return sqliteCtor;
+  sqliteChecked = true;
+  try {
+    let req: NodeRequire | null = null;
+    try {
+      const metaUrl = import.meta?.url;
+      if (typeof metaUrl === 'string' && metaUrl) {
+        req = createRequire(metaUrl);
+      }
+    } catch {
+      // fall through to global require in CJS bundles
+    }
+    if (!req && typeof require === 'function') {
+      req = require;
+    }
+    if (!req) {
+      sqliteRuntimeDisabled = true;
+      return null;
+    }
+    const mod = req('better-sqlite3') as SqliteConstructor & { default?: SqliteConstructor };
+    sqliteCtor = (mod?.default || mod) as SqliteConstructor;
+    return sqliteCtor;
+  } catch (err) {
+    console.warn(
+      '[G-PLUS] better-sqlite3 unavailable in this runtime, falling back to JSON/remote storage:',
+      err instanceof Error ? err.message : String(err)
+    );
+    sqliteRuntimeDisabled = true;
+    sqliteCtor = null;
+    return null;
+  }
+}
 
 export interface StoredUser extends UserAccount {
   passwordHash: string;
@@ -97,7 +140,7 @@ let cachedSessionSecret: string | null = null;
 
 let dbInstance: Database.Database | null = null;
 let cachedDb: GPlusDatabase | null = null;
-let pgPool: pg.Pool | null = null;
+let pgPool: PgTypes.Pool | null = null;
 let pgSchemaReady = false;
 let lastRemoteSyncAt = 0;
 let pendingRemoteSave: Promise<void> | null = null;
@@ -140,15 +183,24 @@ export function isRemoteDbConfigured(): boolean {
   return getActiveStorageDriver() !== 'sqlite';
 }
 
-function getPgPool(): pg.Pool {
+async function getPgPool(): Promise<PgTypes.Pool> {
   if (pgPool) return pgPool;
+  const pgMod = (await import('pg')) as unknown as {
+    Pool?: typeof PgTypes.Pool;
+    default?: { Pool?: typeof PgTypes.Pool };
+  };
+  const PgPool = pgMod.Pool || pgMod.default?.Pool;
+  if (!PgPool) {
+    throw new Error('pg Pool constructor could not be loaded');
+  }
+
   const connectionString = getPostgresConnectionUrl();
   const isLocal =
     connectionString.includes('localhost') ||
     connectionString.includes('127.0.0.1') ||
     connectionString.includes('sslmode=disable');
 
-  pgPool = new Pool({
+  pgPool = new PgPool({
     connectionString,
     max: IS_SERVERLESS ? 3 : 8,
     connectionTimeoutMillis: 10000,
@@ -161,7 +213,7 @@ function getPgPool(): pg.Pool {
   return pgPool;
 }
 
-async function ensurePgTable(pool: pg.Pool): Promise<void> {
+async function ensurePgTable(pool: PgTypes.Pool): Promise<void> {
   if (pgSchemaReady) return;
   await pool.query(
     `CREATE TABLE IF NOT EXISTS gplus_app_state (
@@ -176,7 +228,7 @@ async function ensurePgTable(pool: pg.Pool): Promise<void> {
 async function readRemoteStateRaw(): Promise<Partial<GPlusDatabase> | null> {
   const driver = getActiveStorageDriver();
   if (driver === 'postgres') {
-    const pool = getPgPool();
+    const pool = await getPgPool();
     await ensurePgTable(pool);
     const res = await pool.query<{ value: string }>(
       'SELECT value FROM gplus_app_state WHERE key = $1 LIMIT 1',
@@ -214,7 +266,7 @@ async function writeRemoteStateRaw(db: GPlusDatabase): Promise<void> {
   const serialized = JSON.stringify(db);
 
   if (driver === 'postgres') {
-    const pool = getPgPool();
+    const pool = await getPgPool();
     await ensurePgTable(pool);
     const now = new Date().toISOString();
     await pool.query(
@@ -266,13 +318,40 @@ function switchToTmpStorage() {
   }
 }
 
-function openDb(): Database.Database {
+function getJsonFallbackFile(): string {
+  return path.join(path.dirname(activeDbFile), 'gplus-state.json');
+}
+
+function readJsonFallbackFile(): Partial<GPlusDatabase> | null {
+  try {
+    const file = getJsonFallbackFile();
+    if (!fs.existsSync(file)) return null;
+    const raw = fs.readFileSync(file, 'utf8');
+    return JSON.parse(raw) as Partial<GPlusDatabase>;
+  } catch {
+    return null;
+  }
+}
+
+function writeJsonFallbackFile(db: GPlusDatabase): void {
+  try {
+    const file = getJsonFallbackFile();
+    ensureDir(path.dirname(file));
+    fs.writeFileSync(file, JSON.stringify(db), 'utf8');
+  } catch {
+    // keep in-memory cache if filesystem is completely read-only
+  }
+}
+
+function openDb(): Database.Database | null {
   if (dbInstance) return dbInstance;
+  const SqliteDb = loadSqliteConstructor();
+  if (!SqliteDb) return null;
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       ensureDir(path.dirname(activeDbFile));
-      const db = new Database(activeDbFile, { timeout: 5000 });
+      const db = new SqliteDb(activeDbFile, { timeout: 5000 });
       db.pragma('journal_mode = WAL');
       db.pragma('foreign_keys = ON');
       db.exec(
@@ -298,11 +377,16 @@ function openDb(): Database.Database {
         switchToTmpStorage();
         continue;
       }
-      throw err;
+      console.warn(
+        '[G-PLUS] SQLite open failed, switching to JSON fallback:',
+        err instanceof Error ? err.message : String(err)
+      );
+      sqliteRuntimeDisabled = true;
+      return null;
     }
   }
 
-  throw new Error('Unable to open SQLite database');
+  return null;
 }
 
 export function getOrCreateSessionSecret(): string {
@@ -1053,8 +1137,10 @@ function readBundledSeedSqlite(): Partial<GPlusDatabase> | null {
   if (!fs.existsSync(bundledSqlite) || path.resolve(bundledSqlite) === path.resolve(activeDbFile)) {
     return null;
   }
+  const SqliteDb = loadSqliteConstructor();
+  if (!SqliteDb) return null;
   try {
-    const ro = new Database(bundledSqlite, { readonly: true, timeout: 3000 });
+    const ro = new SqliteDb(bundledSqlite, { readonly: true, timeout: 3000 });
     const row = ro.prepare('SELECT value FROM app_state WHERE key = ?').get('main') as
       | { value: string }
       | undefined;
@@ -1090,6 +1176,10 @@ function readLegacyJson(): Partial<GPlusDatabase> | null {
 function saveToSqliteOnly(db: GPlusDatabase): void {
   try {
     const instance = openDb();
+    if (!instance) {
+      writeJsonFallbackFile(db);
+      return;
+    }
     const now = new Date().toISOString();
     const stmt = instance.prepare(
       `INSERT INTO app_state (key, value, updated_at)
@@ -1121,9 +1211,7 @@ function saveToSqliteOnly(db: GPlusDatabase): void {
       saveToSqliteOnly(db);
       return;
     }
-    if (!isRemoteDbConfigured()) {
-      throw err;
-    }
+    writeJsonFallbackFile(db);
   }
 }
 
@@ -1132,7 +1220,8 @@ export async function ensureRemoteDbSynced(force = false): Promise<GPlusDatabase
     return loadDb();
   }
 
-  const shouldFetch = force || IS_SERVERLESS || !cachedDb || Date.now() - lastRemoteSyncAt > 2000;
+  const syncWindowMs = IS_SERVERLESS ? 150 : 2000;
+  const shouldFetch = force || !cachedDb || Date.now() - lastRemoteSyncAt > syncWindowMs;
   if (!shouldFetch && cachedDb) {
     return cachedDb;
   }
@@ -1164,6 +1253,7 @@ export function resetDbCacheForTests(): void {
   lastRemoteSyncAt = 0;
   pendingRemoteSave = null;
   pgSchemaReady = false;
+  sqliteRuntimeDisabled = false;
   if (dbInstance) {
     try {
       dbInstance.close();
@@ -1183,25 +1273,38 @@ export function loadDb(): GPlusDatabase {
 
   try {
     const db = openDb();
-    const row = db
-      .prepare('SELECT value FROM app_state WHERE key = ?')
-      .get('main') as { value: string } | undefined;
+    if (db) {
+      const row = db
+        .prepare('SELECT value FROM app_state WHERE key = ?')
+        .get('main') as { value: string } | undefined;
 
-    if (row?.value) {
-      const hydrated = hydrateParsedDb(JSON.parse(row.value) as Partial<GPlusDatabase>);
-      const envChanged = applyEnvPersistenceOverrides(hydrated, hydrated.users.length === 0);
-      cachedDb = hydrated;
-      if (envChanged) {
-        saveDb(hydrated);
+      if (row?.value) {
+        const hydrated = hydrateParsedDb(JSON.parse(row.value) as Partial<GPlusDatabase>);
+        const envChanged = applyEnvPersistenceOverrides(hydrated, hydrated.users.length === 0);
+        cachedDb = hydrated;
+        if (envChanged) {
+          saveDb(hydrated);
+        }
+        return cachedDb;
       }
-      return cachedDb;
+    } else {
+      const jsonFallback = readJsonFallbackFile();
+      if (jsonFallback) {
+        const hydrated = hydrateParsedDb(jsonFallback);
+        const envChanged = applyEnvPersistenceOverrides(hydrated, hydrated.users.length === 0);
+        cachedDb = hydrated;
+        if (envChanged) {
+          saveDb(hydrated);
+        }
+        return cachedDb;
+      }
     }
   } catch (err) {
     if (activeDataDir !== TMP_DATA_DIR) {
       switchToTmpStorage();
       return loadDb();
     }
-    throw err;
+    console.warn('[G-PLUS] Local DB read failed, initializing cleanly:', err);
   }
 
   const seedRaw = readBundledSeedSqlite() ?? readLegacyJson();

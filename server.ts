@@ -73,10 +73,13 @@ import {
   stripFacebookBadgeNoise,
 } from './src/utils/timelineSort.js';
 
-dotenv.config({ path: '.env.local' });
-dotenv.config();
+if (!IS_SERVERLESS) {
+  dotenv.config({ path: '.env.local' });
+  dotenv.config();
+}
 
 const app = express();
+app.set('trust proxy', 1);
 const requestedPort = Number(process.env.PORT || process.env.GPLUS_PORT);
 const PORT = Number.isInteger(requestedPort) && requestedPort > 0 && requestedPort < 65536 ? requestedPort : 3000;
 const HOST = process.env.HOST || process.env.GPLUS_HOST || '0.0.0.0';
@@ -680,7 +683,7 @@ async function processIngestedBatch(
           }
         }
         const mergedComments = Array.from(commentMap.values()).sort(compareCommentsTimelineDesc);
-        existing.comments = mergedComments.length > 1000 ? mergedComments.slice(0, 1000) : mergedComments;
+        existing.comments = mergedComments.length > 2000 ? mergedComments.slice(0, 2000) : mergedComments;
         existing.engagementMetrics.comments = Math.max(
           existing.engagementMetrics.comments,
           existing.comments.length
@@ -2141,7 +2144,7 @@ app.get('/api/extension/status', requireAuth, (req, res) => {
   const tokenTail = token ? token.slice(-4) : '';
   const latestRun = db.ingestionRuns[0] ?? null;
   res.json({
-    expectedVersion: '2.1.2',
+    expectedVersion: '2.1.3',
     minCompatibleVersion: '2.1.0',
     serverOrigin: origin,
     tokenFingerprint,
@@ -2157,7 +2160,7 @@ app.options('/api/extension/verify', extensionCors);
 app.get('/api/extension/verify', extensionCors, requireExtensionToken, (_req, res) => {
   res.json({
     ok: true,
-    version: '2.1.2',
+    version: '2.1.3',
     serverTime: new Date().toISOString(),
   });
 });
