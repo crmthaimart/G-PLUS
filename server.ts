@@ -50,12 +50,16 @@ import {
   DEFAULT_ROLE_PERMISSIONS,
   encodeUsersSeedPayload,
   ensureRemoteDbSynced,
+  extractGroupKeyFromFacebookUrl,
+  extractPostOwnerGroupKeyFromUrl,
   getActiveStorageDriver,
   getPersistenceDiagnostics,
+  type GPlusDatabase,
   IS_SERVERLESS,
   isRemoteDbConfigured,
   loadDb,
   parseUsersSeedPayload,
+  reconcilePostGroupMetadata,
   sanitizeRolePermissions,
   saveDb,
   saveDbAsync,
@@ -122,17 +126,33 @@ app.use(
 );
 
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
-const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-const LOGIN_MAX_ATTEMPTS = 10;
+const LOGIN_WINDOW_MS = 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 25;
 
-function isLoginBlocked(key: string): boolean {
-  const entry = loginAttempts.get(key);
-  if (!entry) return false;
-  if (entry.resetAt <= Date.now()) {
-    loginAttempts.delete(key);
-    return false;
+function getClientIp(req: express.Request): string {
+  const candidates = [
+    firstForwardedValue(req.headers['x-vercel-forwarded-for']),
+    firstForwardedValue(req.headers['x-real-ip']),
+    firstForwardedValue(req.headers['x-forwarded-for']),
+    req.ip || '',
+  ];
+  for (const ip of candidates) {
+    const clean = String(ip || '').trim();
+    if (clean) return clean;
   }
-  return entry.count >= LOGIN_MAX_ATTEMPTS;
+  return 'unknown';
+}
+
+function getLoginBlockRemainingSeconds(key: string): number {
+  const entry = loginAttempts.get(key);
+  if (!entry) return 0;
+  const remainingMs = entry.resetAt - Date.now();
+  if (remainingMs <= 0) {
+    loginAttempts.delete(key);
+    return 0;
+  }
+  if (entry.count < LOGIN_MAX_ATTEMPTS) return 0;
+  return Math.max(1, Math.ceil(remainingMs / 1000));
 }
 
 function recordLoginFailure(key: string): void {
@@ -145,8 +165,16 @@ function recordLoginFailure(key: string): void {
   entry.count += 1;
 }
 
-function clearLoginFailures(key: string): void {
+function clearLoginFailures(key: string, email?: string): void {
   loginAttempts.delete(key);
+  if (email) {
+    const suffix = `|${email}`;
+    for (const k of loginAttempts.keys()) {
+      if (k.endsWith(suffix)) {
+        loginAttempts.delete(k);
+      }
+    }
+  }
 }
 
 // Restricted CORS only for Chrome Extension ingestion routes authenticated via X-Extension-Token
@@ -500,6 +528,16 @@ function scheduleBackgroundAiQueue() {
   });
 }
 
+function findCanonicalGroup(db: GPlusDatabase, rawIdOrKey: string): FbGroup | undefined {
+  const needle = String(rawIdOrKey || '').trim().toLowerCase();
+  if (!needle) return undefined;
+  return db.groups.find((g) => {
+    if (g.groupId.trim().toLowerCase() === needle) return true;
+    const urlKey = extractGroupKeyFromFacebookUrl(g.url);
+    return Boolean(urlKey && urlKey.toLowerCase() === needle);
+  });
+}
+
 async function processIngestedBatch(
   source: 'chrome_extension' | 'manual_trigger' | 'pipeline_test',
   groupIdInput: string,
@@ -509,8 +547,9 @@ async function processIngestedBatch(
 ) {
   const startedAt = Date.now();
   const db = loadDb();
-  const targetGroup = db.groups.find((g) => g.groupId === groupIdInput);
-  const resolvedGroupName = targetGroup?.name || groupNameInput || groupIdInput;
+  const targetGroup = findCanonicalGroup(db, groupIdInput);
+  const canonicalGroupId = targetGroup?.groupId || groupIdInput;
+  const resolvedGroupName = targetGroup?.name || groupNameInput || canonicalGroupId;
   const resolvedGroupType: GroupType = targetGroup?.type || 'community';
 
   let inserted = 0;
@@ -532,13 +571,31 @@ async function processIngestedBatch(
     const safeStickerLabels = Array.isArray(item.stickerLabels)
       ? item.stickerLabels.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).slice(0, 12)
       : [];
-    const incomingComments = sanitizeComments(item.comments, groupIdInput);
 
     if (!content && safeMediaUrls.length === 0 && safeStickerUrls.length === 0) continue;
 
+    // Cross-group attribution guard: if postUrl explicitly identifies a different registered group, never mislabel it under targetGroup
+    const postUrlOwnerKey =
+      typeof item.postUrl === 'string' ? extractPostOwnerGroupKeyFromUrl(item.postUrl) : null;
+    const postUrlOwnerGroup = postUrlOwnerKey ? findCanonicalGroup(db, postUrlOwnerKey) : undefined;
+    if (
+      postUrlOwnerGroup &&
+      targetGroup &&
+      postUrlOwnerGroup.groupId.toLowerCase() !== targetGroup.groupId.toLowerCase()
+    ) {
+      continue;
+    }
+
+    const itemEffectiveGroup = postUrlOwnerGroup || targetGroup;
+    const itemGroupId = itemEffectiveGroup?.groupId || canonicalGroupId;
+    const itemGroupName = itemEffectiveGroup?.name || resolvedGroupName;
+    const itemGroupType: GroupType = itemEffectiveGroup?.type || resolvedGroupType;
+
+    const incomingComments = sanitizeComments(item.comments, itemGroupId);
+
     const postId =
       String(item.postId || '').trim() ||
-      `fb_${crypto.createHash('sha1').update(`${groupIdInput}:${content}:${safeMediaUrls[0] || ''}`).digest('hex').slice(0, 16)}`;
+      `fb_${crypto.createHash('sha1').update(`${itemGroupId}:${content}:${safeMediaUrls[0] || ''}`).digest('hex').slice(0, 16)}`;
     const existing = db.posts.find((p) => p.postId === postId);
     const nowIso = new Date().toISOString();
     const parsedIncomingPostedAt =
@@ -566,6 +623,18 @@ async function processIngestedBatch(
 
     if (existing) {
       let didUpdate = false;
+      if (existing.groupId !== itemGroupId) {
+        existing.groupId = itemGroupId;
+        didUpdate = true;
+      }
+      if (existing.groupName !== itemGroupName) {
+        existing.groupName = itemGroupName;
+        didUpdate = true;
+      }
+      if (existing.groupType !== itemGroupType) {
+        existing.groupType = itemGroupType;
+        didUpdate = true;
+      }
       const existingPrecision =
         typeof existing.timestampPrecision === 'number' ? existing.timestampPrecision : 0;
       if (
@@ -718,10 +787,10 @@ async function processIngestedBatch(
 
     const kw = matchKeywords(content, db.keywords, incomingComments);
     const defaultTargetUrl =
-      targetGroup?.url ||
-      (targetGroup?.sourceKind === 'page'
-        ? `https://www.facebook.com/${groupIdInput}`
-        : `https://www.facebook.com/groups/${groupIdInput}/`);
+      itemEffectiveGroup?.url ||
+      (itemEffectiveGroup?.sourceKind === 'page'
+        ? `https://www.facebook.com/${itemGroupId}`
+        : `https://www.facebook.com/groups/${itemGroupId}/`);
 
     const trackedComments: PostComment[] = incomingComments
       .map((c) => ({
@@ -733,9 +802,9 @@ async function processIngestedBatch(
     const newPost: FbPost = {
       id: `post-${crypto.randomBytes(6).toString('hex')}`,
       postId,
-      groupId: groupIdInput,
-      groupName: resolvedGroupName,
-      groupType: resolvedGroupType,
+      groupId: itemGroupId,
+      groupName: itemGroupName,
+      groupType: itemGroupType,
       authorName: incomingAuthorName,
       authorUrl:
         typeof item.authorUrl === 'string' && /^https?:\/\//i.test(item.authorUrl)
@@ -806,6 +875,8 @@ async function processIngestedBatch(
     }
   }
 
+  reconcilePostGroupMetadata(db);
+
   // Keep global feed ordered from newest post by real postedAt + deterministic FB ID tie-breaker
   db.posts.sort(comparePostsTimelineDesc);
 
@@ -819,7 +890,7 @@ async function processIngestedBatch(
   db.ingestionRuns.unshift({
     id: `run-${crypto.randomBytes(6).toString('hex')}`,
     source,
-    groupId: groupIdInput,
+    groupId: canonicalGroupId,
     groupName: resolvedGroupName,
     status: 'success',
     postsFound: incomingPosts.length,
@@ -976,9 +1047,10 @@ app.post('/api/auth/setup', asyncHandler(async (req, res) => {
 app.post('/api/auth/login', asyncHandler(async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
-  const attemptKey = `${req.ip || 'unknown'}|${email}`;
-  if (isLoginBlocked(attemptKey)) {
-    res.status(429).json({ error: 'เข้าสู่ระบบผิดพลาดหลายครั้งเกินไป กรุณารออีก 15 นาที' });
+  const attemptKey = `${getClientIp(req)}|${email}`;
+  const blockedSeconds = getLoginBlockRemainingSeconds(attemptKey);
+  if (blockedSeconds > 0) {
+    res.status(429).json({ error: `เข้าสู่ระบบผิดพลาดหลายครั้งเกินไป กรุณารออีก ${blockedSeconds} วินาทีแล้วลองใหม่อีกครั้ง` });
     return;
   }
   const db = loadDb();
@@ -996,7 +1068,7 @@ app.post('/api/auth/login', asyncHandler(async (req, res) => {
     const matchedAdmin = db.users.find(
       (u) => u.email.toLowerCase() === targetEmail && u.role === 'admin' && u.isActive
     );
-    clearLoginFailures(attemptKey);
+    clearLoginFailures(attemptKey, email);
     if (matchedAdmin) {
       matchedAdmin.lastLoginAt = new Date().toISOString();
       await saveDbAsync(db);
@@ -1033,7 +1105,7 @@ app.post('/api/auth/login', asyncHandler(async (req, res) => {
     return;
   }
 
-  clearLoginFailures(attemptKey);
+  clearLoginFailures(attemptKey, email);
   user.lastLoginAt = new Date().toISOString();
   await saveDbAsync(db);
 
@@ -1294,7 +1366,7 @@ app.get('/api/dashboard', requirePermission('dashboard', 'view'), (req, res) => 
       if (cutoffMs && postTime < cutoffMs) return false;
       if (fromMs && !Number.isNaN(fromMs) && postTime < fromMs) return false;
       if (toMs && !Number.isNaN(toMs) && postTime > toMs) return false;
-      if (groupId && p.groupId !== groupId) return false;
+      if (groupId && p.groupId.toLowerCase() !== groupId.toLowerCase()) return false;
       if (groupType && p.groupType !== groupType) return false;
       if (sentiment) {
         if (sentiment === 'Pending') {
@@ -1476,7 +1548,7 @@ app.get('/api/comments/new', requirePermission('new_comments', 'view'), (req, re
       if (cutoffMs && (Number.isNaN(commentMs) || commentMs < cutoffMs)) continue;
       if (from && (!commentDateKey || commentDateKey < from)) continue;
       if (to && (!commentDateKey || commentDateKey > to)) continue;
-      if (groupId && post.groupId !== groupId) continue;
+      if (groupId && post.groupId.toLowerCase() !== groupId.toLowerCase()) continue;
       if (crisisOnly && !post.isCrisis) continue;
       if (search) {
         const hay = `${c.authorName} ${c.content} ${post.postContent} ${post.groupName} ${post.authorName}`.toLowerCase();
@@ -1758,6 +1830,7 @@ app.patch('/api/groups/:id', requirePermission('groups', 'edit'), asyncHandler(a
       group.frequencyMinutes = req.body.frequencyMinutes;
     }
 
+    reconcilePostGroupMetadata(db);
     await saveDbAsync(db);
     res.json({ group });
   } catch (err) {
@@ -2163,7 +2236,7 @@ app.get('/api/extension/status', requireAuth, (req, res) => {
   const tokenTail = token ? token.slice(-4) : '';
   const latestRun = db.ingestionRuns[0] ?? null;
   res.json({
-    expectedVersion: '2.1.6',
+    expectedVersion: '2.1.7',
     minCompatibleVersion: '2.1.0',
     serverOrigin: origin,
     tokenFingerprint,
@@ -2179,7 +2252,7 @@ app.options('/api/extension/verify', extensionCors);
 app.get('/api/extension/verify', extensionCors, requireExtensionToken, (_req, res) => {
   res.json({
     ok: true,
-    version: '2.1.6',
+    version: '2.1.7',
     serverTime: new Date().toISOString(),
   });
 });
@@ -2202,12 +2275,15 @@ app.get('/api/extension/groups', extensionCors, requireExtensionToken, (_req, re
 
 app.options('/api/extension/group-sync-state', extensionCors);
 app.get('/api/extension/group-sync-state', extensionCors, requireExtensionToken, (req, res) => {
-  const groupId = String(req.query.groupId || '').trim();
-  if (!groupId) {
+  const rawGroupId = String(req.query.groupId || '').trim();
+  if (!rawGroupId) {
     res.status(400).json({ error: 'groupId is required' });
     return;
   }
   const db = loadDb();
+  const canonical = findCanonicalGroup(db, rawGroupId);
+  const groupId = canonical?.groupId || rawGroupId;
+  const targetLower = groupId.toLowerCase();
   const posts: Record<
     string,
     {
@@ -2220,7 +2296,7 @@ app.get('/api/extension/group-sync-state', extensionCors, requireExtensionToken,
     }
   > = {};
   for (const p of db.posts) {
-    if (p.groupId !== groupId) continue;
+    if (p.groupId.toLowerCase() !== targetLower) continue;
     posts[p.postId] = {
       commentsCount: Number(p.engagementMetrics?.comments) || 0,
       capturedComments: Array.isArray(p.comments) ? p.comments.length : 0,

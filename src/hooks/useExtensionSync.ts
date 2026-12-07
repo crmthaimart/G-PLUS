@@ -214,7 +214,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
   }, [refreshServerStatus, canSyncConfig, pushConfigToBridge, pingBridge]);
 
   const connectionDiagnostics = useMemo<ExtensionConnectionDiagnostics>(() => {
-    const expectedVersion = serverStatus?.expectedVersion || '2.1.6';
+    const expectedVersion = serverStatus?.expectedVersion || '2.1.7';
     const minCompatVersion = serverStatus?.minCompatibleVersion || '2.1.0';
     const currentOrigin =
       typeof window !== 'undefined' ? window.location.origin.replace(/\/+$/, '') : '';
@@ -364,7 +364,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
       if (cmdRes.delivered && cmdRes.ok) {
         setActionNotice({
           type: 'info',
-          message: `สั่ง Chrome Extension ดึงข้อมูลครบถ้วน${rangeLabel} (${serverRes.queuedCount} เป้าหมาย) แล้ว ระบบจะไม่ดึงโพสต์ที่ครบแล้วซ้ำ...`,
+          message: `สั่ง Chrome Extension ดึงข้อมูลครบถ้วน${rangeLabel} (${serverRes.queuedCount} เป้าหมาย) แล้ว ระบบจะเจาะคอมเมนต์และตอบกลับทุกโพสต์ที่มีคอมเมนต์โดยไม่ข้าม...`,
         });
       } else if (cmdRes.delivered && !cmdRes.ok) {
         setActionNotice({
@@ -374,7 +374,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
       } else {
         setActionNotice({
           type: 'warning',
-          message: `ส่งคิวดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการไว้แล้ว แต่ยังไม่พบ Extension Bridge บนหน้าเว็บนี้ — กรุณาดาวน์โหลด Chrome Extension v${serverStatus?.expectedVersion || '2.1.6'} แล้วกด Reload ใน chrome://extensions`,
+          message: `ส่งคิวดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการไว้แล้ว แต่ยังไม่พบ Extension Bridge บนหน้าเว็บนี้ — กรุณาดาวน์โหลด Chrome Extension v${serverStatus?.expectedVersion || '2.1.7'} แล้วกด Reload ใน chrome://extensions`,
         });
       }
       setSyncCompletedTick((t) => t + 1);
@@ -409,7 +409,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         } else {
           setActionNotice({
             type: 'warning',
-            message: `ส่งคิวดึงข้อมูล "${groupName}"${rangeLabel} ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v${serverStatus?.expectedVersion || '2.1.6'} แล้ว Reload ใน chrome://extensions)`,
+            message: `ส่งคิวดึงข้อมูล "${groupName}"${rangeLabel} ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v${serverStatus?.expectedVersion || '2.1.7'} แล้ว Reload ใน chrome://extensions)`,
           });
         }
         setSyncCompletedTick((t) => t + 1);

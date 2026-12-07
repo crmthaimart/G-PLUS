@@ -1029,6 +1029,112 @@ function hydrateParsedDb(parsed: Partial<GPlusDatabase>): GPlusDatabase {
   };
 }
 
+export function extractGroupKeyFromFacebookUrl(rawUrl: string): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (!parsed.hostname.includes('facebook.com')) return null;
+    const grpMatch = parsed.pathname.match(/\/groups\/([^/?#]+)/i);
+    if (grpMatch && grpMatch[1]) {
+      const seg = grpMatch[1].trim();
+      if (seg && !/^(?:feed|discover|joins|notifications|search)$/i.test(seg)) {
+        return seg;
+      }
+    }
+    const profileId = parsed.searchParams.get('id');
+    if (parsed.pathname.includes('/profile.php') && profileId) {
+      return profileId.trim();
+    }
+    const pageMatch = parsed.pathname.match(/^\/([^/?#]+)/);
+    if (pageMatch && pageMatch[1]) {
+      const seg = pageMatch[1].trim();
+      const reserved = new Set([
+        'groups',
+        'posts',
+        'photo.php',
+        'photo',
+        'watch',
+        'reel',
+        'video',
+        'share',
+        'hashtag',
+        'search',
+        'events',
+        'marketplace',
+        'gaming',
+        'stories',
+        'permalink.php',
+        'plugins',
+        'login',
+        'help',
+        'policies',
+        'privacy',
+        'people',
+      ]);
+      if (!reserved.has(seg.toLowerCase())) {
+        return seg;
+      }
+    }
+  } catch {
+    const grpMatch = rawUrl.match(/\/groups\/([^/?#]+)/i);
+    if (grpMatch && grpMatch[1]) return grpMatch[1].trim();
+  }
+  return null;
+}
+
+export function extractPostOwnerGroupKeyFromUrl(postUrl: string): string | null {
+  if (!postUrl || typeof postUrl !== 'string') return null;
+  try {
+    const parsed = new URL(postUrl.trim());
+    if (!parsed.hostname.includes('facebook.com')) return null;
+    const m = parsed.pathname.match(/\/groups\/([^/?#]+)\/(?:posts|permalink)\/[^/?#]+/i);
+    if (m && m[1]) return m[1].trim();
+  } catch {
+    const m = postUrl.match(/\/groups\/([^/?#]+)\/(?:posts|permalink)\/[^/?#]+/i);
+    if (m && m[1]) return m[1].trim();
+  }
+  return null;
+}
+
+export function reconcilePostGroupMetadata(db: GPlusDatabase): boolean {
+  if (!Array.isArray(db.groups) || !Array.isArray(db.posts) || db.groups.length === 0) {
+    return false;
+  }
+  const groupByKey = new Map<string, FbGroup>();
+  for (const g of db.groups) {
+    if (g.groupId) {
+      groupByKey.set(g.groupId.trim().toLowerCase(), g);
+    }
+    const urlKey = extractGroupKeyFromFacebookUrl(g.url);
+    if (urlKey && !groupByKey.has(urlKey.toLowerCase())) {
+      groupByKey.set(urlKey.toLowerCase(), g);
+    }
+  }
+
+  let changed = false;
+  for (const post of db.posts) {
+    const urlOwnerKey = extractPostOwnerGroupKeyFromUrl(post.postUrl);
+    const urlOwnerGroup = urlOwnerKey ? groupByKey.get(urlOwnerKey.toLowerCase()) : undefined;
+    const idGroup = post.groupId ? groupByKey.get(post.groupId.trim().toLowerCase()) : undefined;
+    const canonicalGroup = urlOwnerGroup || idGroup;
+    if (!canonicalGroup) continue;
+
+    if (post.groupId !== canonicalGroup.groupId) {
+      post.groupId = canonicalGroup.groupId;
+      changed = true;
+    }
+    if (post.groupName !== canonicalGroup.name) {
+      post.groupName = canonicalGroup.name;
+      changed = true;
+    }
+    if (post.groupType !== canonicalGroup.type) {
+      post.groupType = canonicalGroup.type;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 function hashPasswordScrypt(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -1247,8 +1353,9 @@ export async function ensureRemoteDbSynced(force = false): Promise<GPlusDatabase
   if (remoteRaw) {
     const hydrated = hydrateParsedDb(remoteRaw);
     const envChanged = applyEnvPersistenceOverrides(hydrated, hydrated.users.length === 0);
+    const repaired = reconcilePostGroupMetadata(hydrated);
     cachedDb = hydrated;
-    if (envChanged) {
+    if (envChanged || repaired) {
       await writeRemoteStateRaw(hydrated);
     }
     return cachedDb;
@@ -1258,6 +1365,7 @@ export async function ensureRemoteDbSynced(force = false): Promise<GPlusDatabase
   const fallbackRaw = readBundledSeedSqlite() ?? readLegacyJson();
   const initial = fallbackRaw ? hydrateParsedDb(fallbackRaw) : createInitialDatabase();
   applyEnvPersistenceOverrides(initial, initial.users.length === 0);
+  reconcilePostGroupMetadata(initial);
   cachedDb = initial;
   await writeRemoteStateRaw(initial);
   return cachedDb;
@@ -1297,8 +1405,9 @@ export function loadDb(): GPlusDatabase {
       if (row?.value) {
         const hydrated = hydrateParsedDb(JSON.parse(row.value) as Partial<GPlusDatabase>);
         const envChanged = applyEnvPersistenceOverrides(hydrated, hydrated.users.length === 0);
+        const repaired = reconcilePostGroupMetadata(hydrated);
         cachedDb = hydrated;
-        if (envChanged) {
+        if (envChanged || repaired) {
           saveDb(hydrated);
         }
         return cachedDb;
@@ -1308,8 +1417,9 @@ export function loadDb(): GPlusDatabase {
       if (jsonFallback) {
         const hydrated = hydrateParsedDb(jsonFallback);
         const envChanged = applyEnvPersistenceOverrides(hydrated, hydrated.users.length === 0);
+        const repaired = reconcilePostGroupMetadata(hydrated);
         cachedDb = hydrated;
-        if (envChanged) {
+        if (envChanged || repaired) {
           saveDb(hydrated);
         }
         return cachedDb;
@@ -1327,6 +1437,7 @@ export function loadDb(): GPlusDatabase {
   if (seedRaw) {
     const hydrated = hydrateParsedDb(seedRaw);
     applyEnvPersistenceOverrides(hydrated, hydrated.users.length === 0);
+    reconcilePostGroupMetadata(hydrated);
     cachedDb = hydrated;
     saveDb(cachedDb);
     return cachedDb;
