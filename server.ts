@@ -328,6 +328,8 @@ interface IncomingPostPayload {
   postedAt?: string;
   hasParsedTimestamp?: boolean;
   timestampPrecision?: number;
+  metricsVerified?: boolean;
+  deepSyncedVersion?: string | null;
   engagementMetrics?: {
     likes?: number;
     comments?: number;
@@ -595,20 +597,33 @@ async function processIngestedBatch(
         existing.postUrl = item.postUrl;
       }
       const ageMs = Date.now() - new Date(existing.postedAt).getTime();
-      const metricsIncreased =
-        likes > existing.engagementMetrics.likes ||
-        commentsCount > existing.engagementMetrics.comments ||
-        shares > existing.engagementMetrics.shares;
-      if (ageMs <= windowMs || metricsIncreased) {
-        existing.engagementMetrics = {
-          likes: Math.max(existing.engagementMetrics.likes, likes),
-          comments: Math.max(existing.engagementMetrics.comments, commentsCount),
-          shares: Math.max(existing.engagementMetrics.shares, shares),
-        };
+      const metricsVerified = Boolean(item.metricsVerified);
+      const metricsChanged = metricsVerified
+        ? likes !== existing.engagementMetrics.likes ||
+          commentsCount !== existing.engagementMetrics.comments ||
+          shares !== existing.engagementMetrics.shares
+        : likes > existing.engagementMetrics.likes ||
+          commentsCount > existing.engagementMetrics.comments ||
+          shares > existing.engagementMetrics.shares;
+      if (ageMs <= windowMs || metricsChanged) {
+        existing.engagementMetrics = metricsVerified
+          ? {
+              likes,
+              comments: Math.max(commentsCount, existing.comments?.length || 0),
+              shares,
+            }
+          : {
+              likes: Math.max(existing.engagementMetrics.likes, likes),
+              comments: Math.max(existing.engagementMetrics.comments, commentsCount),
+              shares: Math.max(existing.engagementMetrics.shares, shares),
+            };
         existing.lastMetricSyncAt = nowIso;
-        if (metricsIncreased || ageMs <= windowMs) {
+        if (metricsChanged || ageMs <= windowMs) {
           didUpdate = true;
         }
+      }
+      if (typeof item.deepSyncedVersion === 'string' && item.deepSyncedVersion.trim()) {
+        existing.deepSyncedVersion = item.deepSyncedVersion.trim().slice(0, 24);
       }
 
       if (safeMediaUrls.length > 0) {
@@ -737,6 +752,10 @@ async function processIngestedBatch(
           : defaultTargetUrl,
       postedAt: parsedIncomingPostedAt || nowIso,
       timestampPrecision: incomingPrecision,
+      deepSyncedVersion:
+        typeof item.deepSyncedVersion === 'string' && item.deepSyncedVersion.trim()
+          ? item.deepSyncedVersion.trim().slice(0, 24)
+          : null,
       scrapedAt: nowIso,
       lastMetricSyncAt: nowIso,
       engagementMetrics: { likes, comments: commentsCount, shares },
@@ -2144,7 +2163,7 @@ app.get('/api/extension/status', requireAuth, (req, res) => {
   const tokenTail = token ? token.slice(-4) : '';
   const latestRun = db.ingestionRuns[0] ?? null;
   res.json({
-    expectedVersion: '2.1.3',
+    expectedVersion: '2.1.6',
     minCompatibleVersion: '2.1.0',
     serverOrigin: origin,
     tokenFingerprint,
@@ -2160,7 +2179,7 @@ app.options('/api/extension/verify', extensionCors);
 app.get('/api/extension/verify', extensionCors, requireExtensionToken, (_req, res) => {
   res.json({
     ok: true,
-    version: '2.1.3',
+    version: '2.1.6',
     serverTime: new Date().toISOString(),
   });
 });
@@ -2195,6 +2214,7 @@ app.get('/api/extension/group-sync-state', extensionCors, requireExtensionToken,
       commentsCount: number;
       capturedComments: number;
       timestampPrecision: number;
+      deepSyncedVersion: string | null;
       likes: number;
       postedAt: string;
     }
@@ -2205,6 +2225,7 @@ app.get('/api/extension/group-sync-state', extensionCors, requireExtensionToken,
       commentsCount: Number(p.engagementMetrics?.comments) || 0,
       capturedComments: Array.isArray(p.comments) ? p.comments.length : 0,
       timestampPrecision: typeof p.timestampPrecision === 'number' ? p.timestampPrecision : 0,
+      deepSyncedVersion: p.deepSyncedVersion ?? null,
       likes: Number(p.engagementMetrics?.likes) || 0,
       postedAt: p.postedAt,
     };
