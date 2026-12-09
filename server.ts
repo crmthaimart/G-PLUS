@@ -2245,7 +2245,7 @@ app.get('/api/extension/status', requireAuth, (req, res) => {
   const tokenTail = token ? token.slice(-4) : '';
   const latestRun = db.ingestionRuns[0] ?? null;
   res.json({
-    expectedVersion: '2.1.9',
+    expectedVersion: '2.2.1',
     minCompatibleVersion: '2.1.0',
     serverOrigin: origin,
     tokenFingerprint,
@@ -2261,7 +2261,7 @@ app.options('/api/extension/verify', extensionCors);
 app.get('/api/extension/verify', extensionCors, requireExtensionToken, (_req, res) => {
   res.json({
     ok: true,
-    version: '2.1.9',
+    version: '2.2.1',
     serverTime: new Date().toISOString(),
   });
 });
@@ -2301,7 +2301,11 @@ app.get('/api/extension/group-sync-state', extensionCors, requireExtensionToken,
       timestampPrecision: number;
       deepSyncedVersion: string | null;
       likes: number;
+      shares: number;
       postedAt: string;
+      postUrl: string;
+      authorName: string;
+      postContent: string;
     }
   > = {};
   for (const p of db.posts) {
@@ -2312,7 +2316,11 @@ app.get('/api/extension/group-sync-state', extensionCors, requireExtensionToken,
       timestampPrecision: typeof p.timestampPrecision === 'number' ? p.timestampPrecision : 0,
       deepSyncedVersion: p.deepSyncedVersion ?? null,
       likes: Number(p.engagementMetrics?.likes) || 0,
+      shares: Number(p.engagementMetrics?.shares) || 0,
       postedAt: p.postedAt,
+      postUrl: p.postUrl || '',
+      authorName: p.authorName || '',
+      postContent: (p.postContent || '').slice(0, 140),
     };
   }
   res.json({ groupId, posts });
