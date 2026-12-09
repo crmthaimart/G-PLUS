@@ -62,6 +62,13 @@ export class GeminiQuotaError extends Error {
   }
 }
 
+export class GeminiConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GeminiConfigError';
+  }
+}
+
 const MODELS_PRIORITY: string[] = process.env.GEMINI_MODELS
   ? process.env.GEMINI_MODELS.split(',')
       .map((model) => model.trim())
@@ -88,6 +95,10 @@ export function resolveGeminiApiKey(): string {
     }
   }
   return '';
+}
+
+export function isGeminiConfigured(): boolean {
+  return Boolean(resolveGeminiApiKey());
 }
 
 export function isGeminiCooldownActive(apiKeyInput?: string): { active: boolean; retryInText: string | null } {
@@ -349,7 +360,7 @@ export async function analyzePostsBatchWithGemini(
 
   const apiKey = resolveGeminiApiKey();
   if (!apiKey) {
-    throw new Error(
+    throw new GeminiConfigError(
       'ยังไม่ได้ตั้งค่า GEMINI_API_KEY ใน Settings > Secrets (หรือ Environment Variables ของเซิร์ฟเวอร์)'
     );
   }
@@ -405,7 +416,10 @@ export async function analyzePostsBatchWithGemini(
           await new Promise((r) => setTimeout(r, 1200));
           continue;
         }
-        lastError = new Error(info.readableMessage);
+        lastError =
+          info.statusCode === 403 || info.statusCode === 400
+            ? new GeminiConfigError(info.readableMessage)
+            : new Error(info.readableMessage);
         break;
       }
     }

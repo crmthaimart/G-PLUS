@@ -24,7 +24,9 @@ import type {
 import {
   analyzePostSentimentWithGemini,
   analyzePostsBatchWithGemini,
+  GeminiConfigError,
   GeminiQuotaError,
+  isGeminiConfigured,
   isGeminiCooldownActive,
   matchKeywords,
 } from './server/ai.js';
@@ -478,17 +480,23 @@ async function applySentimentResultsAndAlerts(
 
 function scheduleBackgroundAiQueue() {
   if (bgAiRunning) return;
+  if (!isGeminiConfigured()) return;
   if (isGeminiCooldownActive().active) return;
   bgAiRunning = true;
 
   setImmediate(async () => {
     try {
       while (true) {
-        if (isGeminiCooldownActive().active) break;
+        if (!isGeminiConfigured() || isGeminiCooldownActive().active) break;
 
         const db = loadDb();
         const batch = db.posts
-          .filter((p) => p.sentimentState === 'pending')
+          .filter(
+            (p) =>
+              p.sentimentState === 'pending' ||
+              (p.sentimentState === 'error' &&
+                Boolean(p.sentimentError && p.sentimentError.includes('GEMINI_API_KEY')))
+          )
           .sort((a, b) => Date.parse(b.postedAt) - Date.parse(a.postedAt))
           .slice(0, 15);
         if (batch.length === 0) break;
@@ -506,9 +514,9 @@ function scheduleBackgroundAiQueue() {
           if (count === 0) {
             break;
           }
-          saveDb(db);
+          await saveDbAsync(db);
         } catch (err) {
-          if (err instanceof GeminiQuotaError) {
+          if (err instanceof GeminiQuotaError || err instanceof GeminiConfigError) {
             // Pause background queue cleanly without corrupting remaining pending posts
             break;
           }
@@ -517,7 +525,7 @@ function scheduleBackgroundAiQueue() {
             p.sentimentState = 'error';
             p.sentimentError = msg;
           }
-          saveDb(db);
+          await saveDbAsync(db);
         }
 
         await new Promise((r) => setTimeout(r, 1500));
@@ -970,6 +978,7 @@ app.get('/api/health', (_req, res) => {
     service: 'g-plus',
     storageDriver: getActiveStorageDriver(),
     remoteDbConfigured: isRemoteDbConfigured(),
+    aiConfigured: isGeminiConfigured(),
     timestamp: new Date().toISOString(),
     uptimeSeconds: Math.round(process.uptime()),
     posts,
@@ -1677,8 +1686,8 @@ app.post('/api/posts/analyze-pending', requirePermission('dashboard', 'edit'), a
       }
     } catch (err) {
       lastError = err instanceof Error ? err.message : 'AI analysis error';
-      if (err instanceof GeminiQuotaError) {
-        hitQuota = true;
+      if (err instanceof GeminiQuotaError || err instanceof GeminiConfigError) {
+        hitQuota = err instanceof GeminiQuotaError;
         chunk[0].sentimentState = 'error';
         chunk[0].sentimentError = lastError;
         failed += targets.length - i;
@@ -2401,6 +2410,7 @@ app.use(
 async function startServer() {
   // Ensure database initialized & synced on boot
   await ensureRemoteDbSynced(true);
+  scheduleBackgroundAiQueue();
 
   if (process.env.NODE_ENV !== 'production') {
     const viteModuleName = 'vite';
