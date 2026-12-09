@@ -40,9 +40,9 @@ export function getExtensionFiles(serverOrigin: string, extensionToken: string):
     {
       manifest_version: 3,
       name: 'G-PLUS Facebook Group Collector',
-      version: '2.1.7',
+      version: '2.1.8',
       description:
-        'ดึงโพสต์ คอมเมนต์ และคอมเมนต์ตอบกลับทุกระดับครบทุกกลุ่มทุกโพสต์ที่มีคอมเมนต์ตามช่วงที่ฟิวเตอร์ พร้อมระบบตรวจชื่อกลุ่มแม่นยำ',
+        'ดึงโพสต์ คอมเมนต์ และคอมเมนต์ตอบกลับทุกระดับครบทุกกลุ่มด้วยความเร็วสูง (4 แท็บพร้อมกัน + ตรวจชื่อกลุ่มแม่นยำ)',
       permissions: ['storage', 'alarms', 'tabs', 'scripting', 'windows'],
       host_permissions: hostPermissions,
       background: {
@@ -50,7 +50,7 @@ export function getExtensionFiles(serverOrigin: string, extensionToken: string):
       },
       action: {
         default_popup: 'popup.html',
-        default_title: 'G-PLUS Collector v2.1.7',
+        default_title: 'G-PLUS Collector v2.1.8',
       },
       content_scripts: [
         {
@@ -74,7 +74,7 @@ export function getExtensionFiles(serverOrigin: string, extensionToken: string):
     2
   );
 
-  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.1.7)
+  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.1.8)
 const DEFAULT_CONFIG = {
   serverUrl: ${JSON.stringify(cleanOrigin)},
   extensionToken: ${JSON.stringify(extensionToken)},
@@ -481,7 +481,7 @@ async function fetchViaOpenTabFrame(cfg, apiPath, options) {
 
   if (sawTokenMismatch) {
     const tokenErr = new Error(
-      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.1.7 ใหม่'
+      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.1.8 ใหม่'
     );
     tokenErr.isHttpClientError = true;
     throw tokenErr;
@@ -571,7 +571,7 @@ async function isTabAlive(tabId) {
 async function ensureContentScript(tabId) {
   const check = await chrome.scripting.executeScript({
     target: { tabId },
-    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.1.7'
+    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.1.8'
   });
   const ready = check && check[0] && check[0].result;
   if (!ready) {
@@ -586,7 +586,7 @@ async function waitInitialFeed(tabId, isSinglePost = false) {
   await chrome.scripting.executeScript({
     target: { tabId },
     func: async (singlePostMode) => {
-      const deadline = Date.now() + (singlePostMode ? 14000 : 18000);
+      const deadline = Date.now() + (singlePostMode ? 9000 : 12000);
       let nudged = false;
       let firstSeenAt = 0;
       while (Date.now() < deadline) {
@@ -604,21 +604,23 @@ async function waitInitialFeed(tabId, isSinglePost = false) {
         if (postEls.length >= 2 || hasDialog) break;
         if (postEls.length >= 1) {
           if (!firstSeenAt) firstSeenAt = Date.now();
-          if (Date.now() - firstSeenAt >= 850) break;
+          if (Date.now() - firstSeenAt >= 320) break;
         }
-        if (!nudged && Date.now() > deadline - (singlePostMode ? 10000 : 12000)) {
+        if (!nudged && Date.now() > deadline - (singlePostMode ? 6500 : 8500)) {
           nudged = true;
           try {
             window.scrollBy(0, 320);
             window.dispatchEvent(new Event('scroll'));
           } catch (_e) {}
         }
-        await new Promise((r) => setTimeout(r, 150));
+        await new Promise((r) => setTimeout(r, 75));
       }
-      try {
-        window.scrollTo(0, 0);
-      } catch (_e) {}
-      await new Promise((r) => setTimeout(r, singlePostMode ? 180 : 380));
+      if (!singlePostMode) {
+        try {
+          window.scrollTo(0, 0);
+        } catch (_e) {}
+      }
+      await new Promise((r) => setTimeout(r, singlePostMode ? 70 : 140));
     },
     args: [Boolean(isSinglePost)]
   });
@@ -663,7 +665,6 @@ async function runExpandRounds(tabId, maxRounds, allowModalToggle) {
   let lastProgressSig = '';
   let idleAfterClick = 0;
   let totalClickedAny = 0;
-  let zeroWaitCount = 0;
   let prevClickedFilter = false;
 
   for (let expRound = 0; expRound < maxRounds; expRound++) {
@@ -681,25 +682,24 @@ async function runExpandRounds(tabId, maxRounds, allowModalToggle) {
     const switchedFilter = Boolean(typeof out === 'object' && out && out.switchedFilter);
 
     if (clickedCount === 0) {
-      if ((totalClickedAny > 0 || prevClickedFilter) && zeroWaitCount < 4) {
-        zeroWaitCount++;
-        await new Promise((r) => setTimeout(r, 900));
+      if (prevClickedFilter) {
+        prevClickedFilter = false;
+        await new Promise((r) => setTimeout(r, 320));
         continue;
       }
       break;
     }
 
-    zeroWaitCount = 0;
     prevClickedFilter = switchedFilter;
     totalClickedAny += clickedCount;
     if (sig && sig === lastProgressSig) {
       idleAfterClick++;
-      if (idleAfterClick >= 6) break;
+      if (idleAfterClick >= 4) break;
     } else {
       idleAfterClick = 0;
     }
     lastProgressSig = sig;
-    await new Promise((r) => setTimeout(r, switchedFilter ? 950 : 650));
+    await new Promise((r) => setTimeout(r, switchedFilter ? 380 : 220));
   }
   return totalClickedAny;
 }
@@ -897,11 +897,11 @@ async function navigateTabAndWait(tabId, targetUrl, timeoutMs = 22000, navOpts =
 
     chrome.tabs.onUpdated.addListener(listener);
     chrome.tabs.update(tabId, { url: targetUrl }).catch(() => done());
-    pollTimer = setInterval(checkTabReady, 180);
+    pollTimer = setInterval(checkTabReady, 100);
     hardTimer = setTimeout(done, timeoutMs);
   });
 
-  await new Promise((r) => setTimeout(r, 280));
+  await new Promise((r) => setTimeout(r, 80));
   const finalTab = await chrome.tabs.get(tabId).catch(() => null);
   const finalUrl = (finalTab && finalTab.url) || '';
   if (!urlMatchesNavigationTarget(finalUrl, prevUrl, targetUrl, expectedIds, forbiddenIds, true)) {
@@ -975,16 +975,17 @@ async function fetchPostDeepComments(tabId, post) {
   let deepShares = null;
   let noNewScrollSteps = 0;
 
-  for (let scrollStep = 0; scrollStep < 95; scrollStep++) {
-    const expandClicked = await runExpandRounds(tabId, 150, true);
+  for (let scrollStep = 0; scrollStep < 65; scrollStep++) {
+    const expandClicked = await runExpandRounds(tabId, 80, true);
 
-    await chrome.scripting.executeScript({
+    const hoverRes = await chrome.scripting.executeScript({
       target: { tabId },
-      func: () => {
-        if (window.__gplusHoverHydrate) window.__gplusHoverHydrate();
-      }
+      func: () => (window.__gplusHoverHydrate ? window.__gplusHoverHydrate() : 0)
     });
-    await new Promise((r) => setTimeout(r, 180));
+    const hoveredCount = Number(hoverRes && hoverRes[0] && hoverRes[0].result) || 0;
+    if (hoveredCount > 0) {
+      await new Promise((r) => setTimeout(r, 60));
+    }
 
     const prevCmtSize = bestCommentsMap.size;
     const results = await chrome.scripting.executeScript({
@@ -1065,6 +1066,17 @@ async function fetchPostDeepComments(tabId, post) {
 
     const expectedTotal = bestPost.engagementMetrics ? Number(bestPost.engagementMetrics.comments) || 0 : 0;
     const stillHasExpandable = Boolean(found && found.hasUnexpandedComments);
+
+    // Fast early exit BEFORE wasting an extra scroll when every comment is already captured
+    if (
+      !stillHasExpandable &&
+      expandClicked === 0 &&
+      ((expectedTotal > 0 && bestCommentsMap.size >= expectedTotal) ||
+        (expectedTotal === 0 && bestCommentsMap.size > 0 && scrollStep >= 1))
+    ) {
+      break;
+    }
+
     const scrollRes = await chrome.scripting.executeScript({
       target: { tabId },
       func: () => (window.__gplusScrollStep ? window.__gplusScrollStep(true, false) : { moved: false })
@@ -1075,22 +1087,21 @@ async function fetchPostDeepComments(tabId, post) {
       !moved &&
       !stillHasExpandable &&
       expandClicked === 0 &&
-      (noNewScrollSteps >= (expectedTotal > 0 && bestCommentsMap.size < expectedTotal ? 5 : 2) ||
-        (expectedTotal > 0 && bestCommentsMap.size >= expectedTotal))
+      noNewScrollSteps >= (expectedTotal > 0 && bestCommentsMap.size < expectedTotal ? 3 : 1)
     ) {
       break;
     }
-    if (noNewScrollSteps >= 6 && !stillHasExpandable) {
+    if (noNewScrollSteps >= 4 && !stillHasExpandable) {
       break;
     }
-    await new Promise((r) => setTimeout(r, moved ? 580 : 780));
+    await new Promise((r) => setTimeout(r, moved ? 240 : 340));
   }
 
   return reconcilePostAndCommentTimestamps({
     ...bestPost,
     groupId: post.groupId,
     groupName: post.groupName,
-    deepSyncedVersion: '2.1.7',
+    deepSyncedVersion: '2.1.8',
     metricsVerified: true,
     comments: Array.from(bestCommentsMap.values())
   });
@@ -1108,7 +1119,7 @@ async function ensureGroupNewestSort(tabId, isGroupTarget) {
       const clicked = Boolean(sortRes && sortRes[0] && sortRes[0].result);
       if (!clicked) break;
       switched = true;
-      await new Promise((r) => setTimeout(r, 850));
+      await new Promise((r) => setTimeout(r, 400));
     }
   } catch (_e) {}
   return switched;
@@ -1176,7 +1187,8 @@ async function scrapeTabHistory(
   sourceKind = 'group',
   extraTabIds = [],
   onProgress = null,
-  knownGroups = []
+  knownGroups = [],
+  deferDeepPass = false
 ) {
   const reportProgress = async (text) => {
     if (typeof onProgress === 'function') {
@@ -1287,7 +1299,6 @@ async function scrapeTabHistory(
 
   for (let step = 0; step < maxScrollSteps; step++) {
     if (allowDeepPostNav) {
-      // Fast feed pass: expand truncated post text + hover post/comment links so permalinks & timestamps hydrate
       const bodyExp = await chrome.scripting.executeScript({
         target: { tabId },
         func: () => {
@@ -1298,7 +1309,7 @@ async function scrapeTabHistory(
       });
       const resBody = (bodyExp && bodyExp[0] && bodyExp[0].result) || { clicked: 0, hovered: 0 };
       if ((Number(resBody.clicked) || 0) > 0 || (Number(resBody.hovered) || 0) > 0) {
-        await new Promise((r) => setTimeout(r, 240));
+        await new Promise((r) => setTimeout(r, 85));
       }
     } else {
       const dialogRes = await chrome.scripting.executeScript({
@@ -1306,14 +1317,14 @@ async function scrapeTabHistory(
         func: () => document.querySelectorAll('[role="dialog"]').length > 0
       });
       const hasAnyDialog = Boolean(dialogRes && dialogRes[0] && dialogRes[0].result);
-      await runExpandRounds(tabId, 25, hasAnyDialog);
-      await chrome.scripting.executeScript({
+      await runExpandRounds(tabId, 20, hasAnyDialog);
+      const hov = await chrome.scripting.executeScript({
         target: { tabId },
-        func: () => {
-          if (window.__gplusHoverHydrate) window.__gplusHoverHydrate();
-        }
+        func: () => (window.__gplusHoverHydrate ? window.__gplusHoverHydrate() : 0)
       });
-      await new Promise((r) => setTimeout(r, 120));
+      if (Number(hov && hov[0] && hov[0].result) > 0) {
+        await new Promise((r) => setTimeout(r, 70));
+      }
     }
 
     const results = await chrome.scripting.executeScript({
@@ -1351,7 +1362,6 @@ async function scrapeTabHistory(
       if (!resolvedGroupId && p.groupId) resolvedGroupId = p.groupId;
       if (!resolvedGroupName && p.groupName) resolvedGroupName = p.groupName;
 
-      // Ensure numeric/pfbid group posts always have a deep-fetchable permalink URL when feed hover hadn't hydrated href
       if (
         resolvedGroupId &&
         sourceKind !== 'page' &&
@@ -1362,7 +1372,6 @@ async function scrapeTabHistory(
         p.postUrl = 'https://www.facebook.com/groups/' + resolvedGroupId + '/posts/' + p.postId + '/';
       }
 
-      // If a real permalink postId just hydrated for an earlier temporary fb_ hash of the same post, upgrade it in place
       if (p.postId && !String(p.postId).startsWith('fb_') && !collectedMap.has(p.postId)) {
         for (const [k, v] of collectedMap.entries()) {
           if (
@@ -1430,7 +1439,6 @@ async function scrapeTabHistory(
       }
     }
 
-    // Track real DOM tail order (non-pinned posts) so bumped/featured posts don't cut off newer posts below
     const domOrderedNonPinned = Array.from(collectedMap.values())
       .filter((p) => p.hasParsedTimestamp && !p.isPinned)
       .sort((a, b) => (a.arrivalOrder || 0) - (b.arrivalOrder || 0));
@@ -1454,8 +1462,8 @@ async function scrapeTabHistory(
 
     const reachedHistoryTarget =
       cutoffMs > 0 &&
-      step >= 4 &&
-      tailSlice.length >= 6 &&
+      step >= 3 &&
+      tailSlice.length >= 5 &&
       tailSlice.every((p) => {
         const t = Date.parse(p.postedAt);
         return !Number.isNaN(t) && t < cutoffMs;
@@ -1470,7 +1478,7 @@ async function scrapeTabHistory(
         if (window.__gplusScrollStep) {
           return window.__gplusScrollStep(true, isStalled);
         }
-        const jump = Math.max(550, Math.min(880, Math.round((window.innerHeight || 850) * 0.72)));
+        const jump = Math.max(650, Math.min(1080, Math.round((window.innerHeight || 850) * 0.88)));
         const before = window.scrollY || 0;
         window.scrollBy({ top: jump, behavior: 'auto' });
         window.dispatchEvent(new Event('scroll'));
@@ -1493,26 +1501,32 @@ async function scrapeTabHistory(
       noDataNoMove++;
     }
 
-    if (noDataNoMove >= 8 || noDataWithMove >= 22) {
+    if (noDataNoMove >= 5 || noDataWithMove >= 10) {
       break;
     }
 
-    await new Promise((r) => setTimeout(r, noDataWithMove > 0 || noDataNoMove > 0 ? 1200 : 700));
+    await new Promise((r) => setTimeout(r, noDataWithMove > 0 || noDataNoMove > 0 ? 580 : 300));
   }
 
   let allPosts = Array.from(collectedMap.values())
     .filter(isPostOwnedByTargetGroup)
-    .map((p) =>
-      reconcilePostAndCommentTimestamps({
+    .map((p) => {
+      const reconciled = reconcilePostAndCommentTimestamps({
         ...p,
         groupId: resolvedGroupId || p.groupId,
         groupName: resolvedGroupName || p.groupName
-      })
-    )
+      });
+      const expected = Number(reconciled.engagementMetrics?.comments) || 0;
+      const captured = Array.isArray(reconciled.comments) ? reconciled.comments.length : 0;
+      if (expected > 0 && captured >= expected && !reconciled.hasUnexpandedComments) {
+        reconciled.deepSyncedVersion = '2.1.8';
+      }
+      return reconciled;
+    })
     .sort(comparePostsTimelineDesc);
 
   if (allPosts.length === 0) {
-    return await fetchWithRetry(cfg, '/api/ingest', {
+    const emptyRes = await fetchWithRetry(cfg, '/api/ingest', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1523,6 +1537,17 @@ async function scrapeTabHistory(
         posts: []
       })
     });
+    if (deferDeepPass) {
+      return {
+        inserted: Number(emptyRes && emptyRes.inserted) || 0,
+        updated: Number(emptyRes && emptyRes.updated) || 0,
+        totalFound: 0,
+        resolvedGroupId,
+        resolvedGroupName,
+        deepTargets: []
+      };
+    }
+    return emptyRes;
   }
 
   let insertedTotal = 0;
@@ -1533,10 +1558,9 @@ async function scrapeTabHistory(
   insertedTotal += initialFlush.inserted;
   updatedTotal += initialFlush.updated;
 
-  // Full Deep Comment & Reply Extraction Pass:
-  // Inspects EVERY post that has comments (or unexpanded replies) within the filtered range — NEVER skips!
+  let deepTargets = [];
   if (allowDeepPostNav && allPosts.length > 0) {
-    const deepTargets = allPosts
+    deepTargets = allPosts
       .filter((p) => {
         const ts = Date.parse(p.postedAt);
         const tolMs = (Number(p.timestampPrecision) || 0) >= 2 ? 3600000 : 86400000;
@@ -1553,7 +1577,23 @@ async function scrapeTabHistory(
         const capturedFeed = Array.isArray(p.comments) ? p.comments.length : 0;
         const hasAnyComments =
           expected > 0 || capturedFeed > 0 || Boolean(p.hasUnexpandedComments);
-        return hasAnyComments && isDeepFetchablePostUrl(p.postUrl);
+        if (!hasAnyComments || !isDeepFetchablePostUrl(p.postUrl)) return false;
+
+        // Skip tab reload ONLY when feed already has 100% of comments with zero unexpanded buttons,
+        // OR when v2.1.8 already verified all comments on the server and comment count hasn't increased.
+        if (expected > 0 && capturedFeed >= expected && !p.hasUnexpandedComments) {
+          return false;
+        }
+        if (
+          srv &&
+          srv.deepSyncedVersion === '2.1.8' &&
+          (Number(srv.capturedComments) || 0) >= expected &&
+          expected <= (Number(srv.commentsCount) || 0) &&
+          !p.hasUnexpandedComments
+        ) {
+          return false;
+        }
+        return true;
       })
       .sort((a, b) => {
         const gapA = Math.max(0, (a.engagementMetrics?.comments || 0) - (a.comments?.length || 0));
@@ -1561,70 +1601,82 @@ async function scrapeTabHistory(
         if (gapB !== gapA) return gapB - gapA;
         return comparePostsTimelineDesc(a, b);
       });
+  }
 
-    if (deepTargets.length > 0) {
-      const deepTabPool = [tabId];
-      for (const extraId of extraTabIds || []) {
-        if (extraId && !deepTabPool.includes(extraId) && (await isTabAlive(extraId))) {
-          deepTabPool.push(extraId);
-        }
+  if (deferDeepPass) {
+    return {
+      inserted: insertedTotal,
+      updated: updatedTotal,
+      totalFound: allPosts.length,
+      resolvedGroupId,
+      resolvedGroupName,
+      deepTargets
+    };
+  }
+
+  // Standalone single-tab deep pass (e.g. "ดึงหน้านี้ทันที" manual sync)
+  if (deepTargets.length > 0) {
+    const deepTabPool = [tabId];
+    for (const extraId of extraTabIds || []) {
+      if (extraId && !deepTabPool.includes(extraId) && (await isTabAlive(extraId))) {
+        deepTabPool.push(extraId);
       }
-      const deepWorkerCount = Math.min(deepTabPool.length, deepTargets.length);
-      let nextTargetIdx = 0;
-      let completedDeep = 0;
-      let deepUpdatedBuffer = [];
+    }
+    const deepWorkerCount = Math.min(deepTabPool.length, deepTargets.length);
+    let nextTargetIdx = 0;
+    let completedDeep = 0;
+    let deepUpdatedBuffer = [];
 
-      const runDeepWorker = async (workerTabId) => {
-        while (nextTargetIdx < deepTargets.length) {
-          const idx = nextTargetIdx++;
-          const target = deepTargets[idx];
-          for (let deepTry = 0; deepTry < 2; deepTry++) {
-            try {
-              const enriched = await fetchPostDeepComments(workerTabId, target);
-              if (enriched) {
-                const reconciled = reconcilePostAndCommentTimestamps({
-                  ...enriched,
-                  groupId: resolvedGroupId || target.groupId,
-                  groupName: resolvedGroupName || target.groupName
-                });
-                allPosts = allPosts.map((p) => (p.postId === target.postId ? reconciled : p));
-                deepUpdatedBuffer.push(reconciled);
-              }
-              break;
-            } catch (deepErr) {
-              const msg = (deepErr && deepErr.message) || '';
-              if (msg.includes('No tab with id')) {
-                return;
-              }
-              if (deepTry === 0) {
-                await new Promise((r) => setTimeout(r, 900));
-              }
+    const runDeepWorker = async (workerTabId) => {
+      while (nextTargetIdx < deepTargets.length) {
+        const idx = nextTargetIdx++;
+        const target = deepTargets[idx];
+        for (let deepTry = 0; deepTry < 2; deepTry++) {
+          try {
+            const enriched = await fetchPostDeepComments(workerTabId, target);
+            if (enriched) {
+              const reconciled = reconcilePostAndCommentTimestamps({
+                ...enriched,
+                groupId: resolvedGroupId || target.groupId,
+                groupName: resolvedGroupName || target.groupName
+              });
+              allPosts = allPosts.map((p) => (p.postId === target.postId ? reconciled : p));
+              deepUpdatedBuffer.push(reconciled);
+            }
+            break;
+          } catch (deepErr) {
+            const msg = (deepErr && deepErr.message) || '';
+            if (msg.includes('No tab with id')) {
+              return;
+            }
+            if (deepTry === 0) {
+              await new Promise((r) => setTimeout(r, 450));
             }
           }
-          completedDeep++;
-          if (progressPrefix) {
-            await reportProgress(
-              progressPrefix + ' · เจาะคอมเมนต์ (' + completedDeep + '/' + deepTargets.length + ')'
-            );
-          }
-
-          if (deepUpdatedBuffer.length >= 10) {
-            const batch = deepUpdatedBuffer.splice(0, deepUpdatedBuffer.length);
-            const flush = await ingestPostsInChunks(cfg, resolvedGroupId, resolvedGroupName, batch);
-            insertedTotal += flush.inserted;
-            updatedTotal += flush.updated;
-          }
         }
-      };
+        completedDeep++;
+        if (progressPrefix) {
+          await reportProgress(
+            progressPrefix + ' · เจาะคอมเมนต์ (' + completedDeep + '/' + deepTargets.length + ')'
+          );
+        }
 
-      await Promise.all(deepTabPool.slice(0, deepWorkerCount).map((wTabId) => runDeepWorker(wTabId)));
-
-      if (deepUpdatedBuffer.length > 0) {
-        const batch = deepUpdatedBuffer.splice(0, deepUpdatedBuffer.length);
-        const flush = await ingestPostsInChunks(cfg, resolvedGroupId, resolvedGroupName, batch);
-        insertedTotal += flush.inserted;
-        updatedTotal += flush.updated;
+        if (deepUpdatedBuffer.length >= 8) {
+          const batch = deepUpdatedBuffer.splice(0, deepUpdatedBuffer.length);
+          const flush = await ingestPostsInChunks(cfg, resolvedGroupId, resolvedGroupName, batch);
+          insertedTotal += flush.inserted;
+          updatedTotal += flush.updated;
+        }
       }
+    };
+
+    await Promise.all(deepTabPool.slice(0, deepWorkerCount).map((wTabId) => runDeepWorker(wTabId)));
+
+    if (deepUpdatedBuffer.length > 0) {
+      const batch = deepUpdatedBuffer.splice(0, deepUpdatedBuffer.length);
+      const flush = await ingestPostsInChunks(cfg, resolvedGroupId, resolvedGroupName, batch);
+      insertedTotal += flush.inserted;
+      updatedTotal += flush.updated;
     }
   }
 
@@ -1634,7 +1686,7 @@ async function scrapeTabHistory(
 async function createScraperTabSession(initialUrl = 'https://www.facebook.com/') {
   const extraTabs = [];
   const createEnsureTabs = (windowId, primaryTabId) => async (desiredCount) => {
-    const targetCount = Math.max(1, Math.min(3, Number(desiredCount) || 1));
+    const targetCount = Math.max(1, Math.min(4, Number(desiredCount) || 1));
     const alive = [];
     for (const tid of [primaryTabId, ...extraTabs]) {
       if (await isTabAlive(tid)) alive.push(tid);
@@ -1698,7 +1750,8 @@ async function scrapeTabAndIngest(
   reusableTabId = null,
   extraTabIds = [],
   onProgress = null,
-  knownGroups = []
+  knownGroups = [],
+  deferDeepPass = false
 ) {
   let targetUrl = group.url;
   if (group.sourceKind !== 'page' && targetUrl.includes('/groups/') && !targetUrl.includes('sorting_setting=')) {
@@ -1717,7 +1770,7 @@ async function scrapeTabAndIngest(
   const { allowedKeys, forbiddenKeys } = buildGroupKeySet(group, knownGroups);
 
   try {
-    await navigateTabAndWait(tabId, targetUrl, 22000, {
+    await navigateTabAndWait(tabId, targetUrl, 20000, {
       expectedIds: Array.from(allowedKeys),
       forbiddenIds: Array.from(forbiddenKeys)
     });
@@ -1732,7 +1785,8 @@ async function scrapeTabAndIngest(
       group.sourceKind || 'group',
       extraTabIds,
       onProgress,
-      knownGroups
+      knownGroups,
+      deferDeepPass
     );
   } finally {
     if (ownedSession) {
@@ -1830,11 +1884,25 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
           return nowMs - lastMs >= freqMs - 30000;
         });
 
-    const dueGroups = [...rawDueGroups].sort((a, b) => {
-      const ta = a.lastScrapedAt ? Date.parse(a.lastScrapedAt) : 0;
-      const tb = b.lastScrapedAt ? Date.parse(b.lastScrapedAt) : 0;
-      return (Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb);
-    });
+    const seenDueKeys = new Set();
+    const dueGroups = [...rawDueGroups]
+      .sort((a, b) => {
+        const ta = a.lastScrapedAt ? Date.parse(a.lastScrapedAt) : 0;
+        const tb = b.lastScrapedAt ? Date.parse(b.lastScrapedAt) : 0;
+        return (Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb);
+      })
+      .filter((g) => {
+        if (!g) return false;
+        const idKey = String(g.groupId || '').trim().toLowerCase();
+        const urlIdent = extractTargetIdentityFromUrl(g.url || '');
+        const urlKey = (urlIdent.targetId || '').toLowerCase();
+        if ((idKey && seenDueKeys.has(idKey)) || (urlKey && seenDueKeys.has(urlKey))) {
+          return false;
+        }
+        if (idKey) seenDueKeys.add(idKey);
+        if (urlKey) seenDueKeys.add(urlKey);
+        return true;
+      });
 
     if (dueGroups.length === 0) {
       await chrome.storage.local.set({
@@ -1846,13 +1914,14 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
     }
 
     scraperSession = await createScraperTabSession('https://www.facebook.com/');
-    const workerTabs = await scraperSession.ensureTabs(Math.min(3, dueGroups.length === 1 ? 3 : dueGroups.length));
+    const workerTabs = await scraperSession.ensureTabs(Math.min(4, dueGroups.length));
 
     let nextGroupIdx = 0;
     let finishedGroups = 0;
     let abortAllLogin = false;
     const workerStatuses = new Map();
     let lastProgressWriteMs = 0;
+    const allDeepTasks = [];
 
     const publishWorkerProgress = async (workerIdx, text, force = false) => {
       if (text) {
@@ -1863,11 +1932,11 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
       const nowTick = Date.now();
       if (!force && nowTick - lastProgressWriteMs < 350) return;
       lastProgressWriteMs = nowTick;
-      const activeList = Array.from(workerStatuses.values()).slice(0, 3);
+      const activeList = Array.from(workerStatuses.values()).slice(0, 4);
       const summary =
         dueGroups.length === 1
           ? activeList[0] || ''
-          : 'เสร็จแล้ว ' +
+          : 'ดึงฟีด ' +
             finishedGroups +
             '/' +
             dueGroups.length +
@@ -1878,15 +1947,13 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
       await chrome.storage.local.set({ syncProgress: summary });
     };
 
-    const runGroupWorker = async (workerIdx, initialTabId, extraDeepTabs) => {
+    // Phase 1: Parallel fast feed scan across all due groups using up to 4 worker tabs
+    const runFeedWorker = async (workerIdx, initialTabId) => {
       let currentTabId = initialTabId;
       while (!abortAllLogin && nextGroupIdx < dueGroups.length) {
         const i = nextGroupIdx++;
         const group = dueGroups[i];
-        const prefix =
-          dueGroups.length === 1
-            ? group.name + ' [' + effectiveWindow.label + ']'
-            : group.name;
+        const prefix = dueGroups.length === 1 ? group.name + ' [' + effectiveWindow.label + ']' : group.name;
         await publishWorkerProgress(workerIdx, prefix, true);
 
         let groupDone = false;
@@ -1904,17 +1971,25 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
                 effectiveWindow,
                 prefix,
                 currentTabId,
-                extraDeepTabs,
+                [],
                 (msgText) => publishWorkerProgress(workerIdx, msgText, false),
-                allGroups
+                allGroups,
+                true // defer deep pass to Phase 2 global 4-tab worker pool!
               ),
-              7200000,
-              'หมดเวลาในการดึงข้อมูลกลุ่ม ' + group.name
+              1800000,
+              'หมดเวลาในการดึงฟีดกลุ่ม ' + group.name
             );
             totalInserted += Number(res && res.inserted) || 0;
             totalUpdated += Number(res && res.updated) || 0;
             syncedCount++;
             groupDone = true;
+
+            const gId = (res && res.resolvedGroupId) || group.groupId;
+            const gName = (res && res.resolvedGroupName) || group.name;
+            const dTargets = Array.isArray(res && res.deepTargets) ? res.deepTargets : [];
+            for (const post of dTargets) {
+              allDeepTasks.push({ groupId: gId, groupName: gName, post });
+            }
           } catch (err) {
             const msg = (err && err.message) || 'Scrape failed';
             if (tabRetry === 0 && msg.includes('No tab with id')) {
@@ -1936,15 +2011,107 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
       }
     };
 
-    if (dueGroups.length === 1) {
-      await runGroupWorker(0, workerTabs[0], workerTabs.slice(1));
-    } else {
-      const parallelGroupWorkers = Math.min(3, dueGroups.length, workerTabs.length);
+    const feedWorkerCount = Math.min(workerTabs.length, dueGroups.length);
+    await Promise.all(
+      Array.from({ length: feedWorkerCount }, (_, wIdx) => runFeedWorker(wIdx, workerTabs[wIdx]))
+    );
+
+    // Phase 2: Global 4-tab parallel pool for deep comment & reply extraction across all groups
+    if (!abortAllLogin && allDeepTasks.length > 0) {
+      const liveDeepTabs = await scraperSession.ensureTabs(Math.min(4, Math.max(1, allDeepTasks.length)));
+      let nextTaskIdx = 0;
+      let completedDeepTasks = 0;
+      let lastDeepProgressMs = 0;
+      const groupBuffers = new Map();
+
+      const flushGroupBuffer = async (groupIdKey, forceAllBuf = false) => {
+        const entry = groupBuffers.get(groupIdKey);
+        if (!entry || entry.posts.length === 0) return;
+        if (!forceAllBuf && entry.posts.length < 8) return;
+        const batch = entry.posts.splice(0, entry.posts.length);
+        try {
+          const flush = await ingestPostsInChunks(cfg, entry.groupId, entry.groupName, batch);
+          totalInserted += flush.inserted;
+          totalUpdated += flush.updated;
+        } catch (_e) {}
+      };
+
+      const runGlobalDeepWorker = async (workerIdx, initialTabId) => {
+        let wTabId = initialTabId;
+        while (nextTaskIdx < allDeepTasks.length) {
+          const tIdx = nextTaskIdx++;
+          const task = allDeepTasks[tIdx];
+
+          if (!(await isTabAlive(wTabId))) {
+            const refreshed = await scraperSession.ensureTabs(liveDeepTabs.length);
+            wTabId = refreshed[workerIdx] || refreshed[0];
+            if (!wTabId) return;
+          }
+
+          for (let deepTry = 0; deepTry < 2; deepTry++) {
+            try {
+              const enriched = await withTimeout(
+                fetchPostDeepComments(wTabId, task.post),
+                180000,
+                'Deep comment timeout'
+              );
+              if (enriched) {
+                const reconciled = reconcilePostAndCommentTimestamps({
+                  ...enriched,
+                  groupId: task.groupId,
+                  groupName: task.groupName
+                });
+                const bufKey = String(task.groupId || '').toLowerCase();
+                if (!groupBuffers.has(bufKey)) {
+                  groupBuffers.set(bufKey, {
+                    groupId: task.groupId,
+                    groupName: task.groupName,
+                    posts: []
+                  });
+                }
+                groupBuffers.get(bufKey).posts.push(reconciled);
+                await flushGroupBuffer(bufKey, false);
+              }
+              break;
+            } catch (deepErr) {
+              const msg = (deepErr && deepErr.message) || '';
+              if (msg.includes('No tab with id')) {
+                const refreshed = await scraperSession.ensureTabs(liveDeepTabs.length);
+                wTabId = refreshed[workerIdx] || refreshed[0];
+                if (!wTabId) return;
+              }
+              if (deepTry === 0) {
+                await new Promise((r) => setTimeout(r, 350));
+              }
+            }
+          }
+
+          completedDeepTasks++;
+          const nowP = Date.now();
+          if (nowP - lastDeepProgressMs >= 300 || completedDeepTasks === allDeepTasks.length) {
+            lastDeepProgressMs = nowP;
+            await chrome.storage.local.set({
+              syncProgress:
+                'เจาะคอมเมนต์ & ตอบกลับ (' +
+                completedDeepTasks +
+                '/' +
+                allDeepTasks.length +
+                ' โพสต์ · ' +
+                liveDeepTabs.length +
+                ' แท็บพร้อมกัน) · ' +
+                task.groupName
+            });
+          }
+        }
+      };
+
       await Promise.all(
-        Array.from({ length: parallelGroupWorkers }, (_, wIdx) =>
-          runGroupWorker(wIdx, workerTabs[wIdx], [])
-        )
+        liveDeepTabs.map((wTabId, wIdx) => runGlobalDeepWorker(wIdx, wTabId))
       );
+
+      for (const bufKey of Array.from(groupBuffers.keys())) {
+        await flushGroupBuffer(bufKey, true);
+      }
     }
 
     await chrome.storage.local.set({
@@ -2207,7 +2374,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         sendResponse({
           ok: true,
-          version: '2.1.7',
+          version: '2.1.8',
           serverUrl: cfg.serverUrl || '',
           hasToken: Boolean(tokenStr),
           tokenTail,
@@ -2247,7 +2414,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.1.7
+  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.1.8
 (function () {
   function hashId(str) {
     let h1 = 0xdeadbeef ^ str.length;
@@ -2521,12 +2688,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const opts = { bubbles: true, cancelable: true, view: window };
       el.dispatchEvent(new MouseEvent('pointerover', opts));
       el.dispatchEvent(new MouseEvent('mouseover', opts));
-      el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false, cancelable: false, view: window }));
-      if (typeof el.focus === 'function') {
-        try {
-          el.focus({ preventScroll: true });
-        } catch (_e) {}
-      }
     } catch (_e) {}
   }
 
@@ -2542,15 +2703,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         'a[href*="reply_comment_id="], a[href*="reply_comment_id%3D"], a[href*="comment_id="], a[href*="comment_id%3D"], a[href*="/posts/"], a[href*="/permalink/"], a[href="#"]'
       )
     );
-    const secondaryCandidates = Array.from(scope.querySelectorAll('a[role="link"]'));
     const seenHover = new Set();
-    for (const a of [...priorityCandidates, ...secondaryCandidates]) {
+    for (const a of priorityCandidates) {
       if (seenHover.has(a)) continue;
       seenHover.add(a);
-      if (touched >= 450) break;
+      if (touched >= 100) break;
       if (a.dataset && a.dataset.gplusHovered === '1') continue;
       const href = a.getAttribute('href') || '';
-      const txt = cleanTimeText(a.innerText || a.textContent || '');
+      const txt = cleanTimeText(a.textContent || '');
       const looksLikeTimeLink =
         href === '#' ||
         href.includes('/posts/') ||
@@ -3345,19 +3505,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const dlg = openDialogs[openDialogs.length - 1];
         const scrollables = [dlg, ...Array.from(dlg.querySelectorAll('div'))]
           .filter((el) => {
+            if (el.scrollHeight <= el.clientHeight + 60) return false;
             const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
-            return (
-              el.scrollHeight > el.clientHeight + 60 &&
-              style &&
-              /(auto|scroll)/.test(style.overflowY || '')
-            );
+            return Boolean(style && /(auto|scroll)/.test(style.overflowY || ''));
           })
           .sort((a, b) => (b.scrollHeight - b.clientHeight) - (a.scrollHeight - a.clientHeight));
 
         for (const sc of scrollables) {
           if (sc.scrollTop + sc.clientHeight < sc.scrollHeight - 16) {
             const before = sc.scrollTop;
-            sc.scrollTop += Math.max(440, Math.round(sc.clientHeight * 0.75));
+            sc.scrollTop += Math.max(480, Math.round(sc.clientHeight * 0.85));
             sc.dispatchEvent(new Event('scroll'));
             if (sc.scrollTop > before + 5) {
               return { moved: true, mode: 'dialog', scrollTop: sc.scrollTop, scrollHeight: sc.scrollHeight };
@@ -3366,31 +3523,31 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
       }
 
-      // Also scroll split-pane / Photo-Theater comment sidebars inside [role="main"] or [role="complementary"]
-      const commentPaneScrollables = Array.from(
-        document.querySelectorAll('[role="main"] div, [role="complementary"] div')
-      )
-        .filter((el) => {
-          const st = window.getComputedStyle ? window.getComputedStyle(el) : null;
-          return (
-            st &&
-            /(auto|scroll)/.test(st.overflowY || '') &&
-            el.scrollHeight > el.clientHeight + 80 &&
-            el.clientHeight >= 200 &&
-            el.querySelector(
-              '[role="article"], a[href*="comment_id="], a[href*="reply_comment_id="], [aria-label*="ความคิดเห็น"], [aria-label*="ตอบกลับ"]'
-            )
-          );
-        })
-        .sort((a, b) => (b.scrollHeight - b.clientHeight) - (a.scrollHeight - a.clientHeight));
+      if (isSinglePostPageUrl() || document.querySelector('[role="complementary"]')) {
+        const commentPaneScrollables = Array.from(
+          document.querySelectorAll('[role="main"] div, [role="complementary"] div')
+        )
+          .filter((el) => {
+            if (el.clientHeight < 200 || el.scrollHeight <= el.clientHeight + 80) return false;
+            const st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+            return Boolean(
+              st &&
+                /(auto|scroll)/.test(st.overflowY || '') &&
+                el.querySelector(
+                  '[role="article"], a[href*="comment_id="], a[href*="reply_comment_id="], [aria-label*="ความคิดเห็น"], [aria-label*="ตอบกลับ"]'
+                )
+            );
+          })
+          .sort((a, b) => (b.scrollHeight - b.clientHeight) - (a.scrollHeight - a.clientHeight));
 
-      for (const pane of commentPaneScrollables) {
-        if (pane.scrollTop + pane.clientHeight < pane.scrollHeight - 16) {
-          const before = pane.scrollTop;
-          pane.scrollTop += Math.max(420, Math.round(pane.clientHeight * 0.75));
-          pane.dispatchEvent(new Event('scroll'));
-          if (pane.scrollTop > before + 5) {
-            return { moved: true, mode: 'pane', scrollTop: pane.scrollTop, scrollHeight: pane.scrollHeight };
+        for (const pane of commentPaneScrollables) {
+          if (pane.scrollTop + pane.clientHeight < pane.scrollHeight - 16) {
+            const before = pane.scrollTop;
+            pane.scrollTop += Math.max(480, Math.round(pane.clientHeight * 0.85));
+            pane.dispatchEvent(new Event('scroll'));
+            if (pane.scrollTop > before + 5) {
+              return { moved: true, mode: 'pane', scrollTop: pane.scrollTop, scrollHeight: pane.scrollHeight };
+            }
           }
         }
       }
@@ -3401,7 +3558,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       (document.scrollingElement && document.scrollingElement.scrollTop) ||
       document.documentElement.scrollTop ||
       0;
-    const stepPx = Math.max(520, Math.min(860, Math.round((window.innerHeight || 850) * 0.72)));
+    const stepPx = Math.max(650, Math.min(1080, Math.round((window.innerHeight || 850) * 0.88)));
     if (isStalled) {
       window.scrollBy(0, -220);
       window.dispatchEvent(new Event('scroll'));
@@ -3473,20 +3630,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   function isElementVisible(el) {
     if (!el || !el.getBoundingClientRect) return false;
-    let style = null;
-    try {
-      style = window.getComputedStyle ? window.getComputedStyle(el) : null;
-      if (style && (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0')) {
-        return false;
-      }
-    } catch (_e) {}
+    if (typeof el.checkVisibility === 'function') {
+      try {
+        if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
+          return false;
+        }
+      } catch (_e) {}
+    } else {
+      try {
+        const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+        if (style && (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0')) {
+          return false;
+        }
+      } catch (_e) {}
+    }
     const r = el.getBoundingClientRect();
     if (r.width > 0 && r.height > 0) return true;
     if (el.getClientRects && el.getClientRects().length > 0) return true;
-    // Handle CSS display: contents wrappers whose own rect is 0x0 while descendants are visible
     if (el.querySelectorAll) {
       const kids = el.querySelectorAll('*');
-      const limit = Math.min(kids.length, 10);
+      const limit = Math.min(kids.length, 6);
       for (let i = 0; i < limit; i++) {
         const ch = kids[i];
         if (!ch || !ch.getBoundingClientRect) continue;
@@ -3649,24 +3812,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     // 2. Switch "เกี่ยวข้องมากที่สุด" / "Most relevant" dropdown once per control to reveal hidden comments & nested replies
-    const filterButtons = Array.from(
+    const filterCandidates = Array.from(
       expandScope.querySelectorAll('[role="button"], span[role="button"], [aria-haspopup="menu"], button')
-    ).filter(isElementVisible);
-    for (const btn of filterButtons) {
+    );
+    for (const btn of filterCandidates) {
       const tries = btn.dataset ? Number(btn.dataset.gplusFilterClicks || '0') : 0;
       if (tries >= 1) continue;
-      const txt = cleanTimeText(btn.innerText || btn.textContent || btn.getAttribute('aria-label') || '');
-      if (COMMENT_FILTER_BTN_RE.test(txt)) {
-        if (btn.dataset) btn.dataset.gplusFilterClicks = String(tries + 1);
-        safeTriggerInlineExpand(btn);
-        clicked++;
-        switchedFilter = true;
-        return { clicked, switchedFilter, sig: buildExpandProgressSignature(expandScope) };
-      }
+      const rawTxt = cleanTimeText(btn.textContent || btn.getAttribute('aria-label') || '');
+      if (!rawTxt || rawTxt.length > 100 || !COMMENT_FILTER_BTN_RE.test(rawTxt)) continue;
+      if (!isElementVisible(btn)) continue;
+      if (btn.dataset) btn.dataset.gplusFilterClicks = String(tries + 1);
+      safeTriggerInlineExpand(btn, true);
+      clicked++;
+      switchedFilter = true;
+      return { clicked, switchedFilter, sig: buildExpandProgressSignature(expandScope) };
     }
 
-    // 3. Expand ALL "รายการตอบกลับ", "ดูการตอบกลับ", "ดูอีก X ความคิดเห็น", "View X replies", and "See more" controls
-    // Include plain <a href> controls too (not only a[href="#"]), and preserve true role="button"/link/a over bare [tabindex="0"] wrappers
+    // 3. Zero-reflow pre-filtered expansion for replies, comments & See more
     const controlSpecificity = (el) => {
       if (!el || !el.getAttribute) return 0;
       const r = el.getAttribute('role') || '';
@@ -3674,80 +3836,74 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return 1;
     };
 
-    const rawButtons = Array.from(
+    const rawControls = Array.from(
       expandScope.querySelectorAll('[role="button"], [role="link"], button, a[href], [tabindex="0"]')
-    ).filter(isElementVisible);
+    );
+    const matchingControls = [];
+    for (const btn of rawControls) {
+      const txt = cleanTimeText(btn.textContent || '');
+      const aria = cleanTimeText(btn.getAttribute('aria-label') || '');
+      const effLabel = txt || aria;
+      if (!effLabel || effLabel.length > 180) continue;
+      if (HIDE_CONTROL_RE.test(txt) || HIDE_CONTROL_RE.test(aria)) continue;
+      const isSeeMore = /^(?:ดูเพิ่มเติม|ดูข้อความทั้งหมด|See more)$/i.test(txt);
+      const isExp = EXPAND_CONTROL_RE.test(txt) || (aria && EXPAND_CONTROL_RE.test(aria));
+      if (!isSeeMore && !isExp) continue;
+      if (!isElementVisible(btn)) continue;
+      matchingControls.push({ el: btn, txt, aria, effLabel, spec: controlSpecificity(btn), isSeeMore, isExp });
+    }
 
-    const buttons = rawButtons.filter((btn) => {
-      const btnLabel = cleanTimeText(btn.innerText || btn.textContent || '');
-      const btnAria = cleanTimeText(btn.getAttribute('aria-label') || '');
-      const effLabel = btnLabel || btnAria;
-      if (!effLabel || effLabel.length > 180) return false;
-      const mySpec = controlSpecificity(btn);
-      const shadowedByAncestor = rawButtons.some(
-        (other) =>
-          other !== btn &&
-          other.contains(btn) &&
-          controlSpecificity(other) >= mySpec &&
-          cleanTimeText(other.innerText || other.textContent || other.getAttribute('aria-label') || '') === effLabel
+    const buttons = matchingControls.filter((item) => {
+      const shadowedByAncestor = matchingControls.some(
+        (other) => other !== item && other.el.contains(item.el) && other.spec >= item.spec && other.effLabel === item.effLabel
       );
       if (shadowedByAncestor) return false;
-      const wrapsHigherSpecChild = rawButtons.some(
-        (child) =>
-          child !== btn &&
-          btn.contains(child) &&
-          controlSpecificity(child) > mySpec &&
-          cleanTimeText(child.innerText || child.textContent || child.getAttribute('aria-label') || '') === effLabel
+      const wrapsHigherSpecChild = matchingControls.some(
+        (child) => child !== item && item.el.contains(child.el) && child.spec > item.spec && child.effLabel === item.effLabel
       );
       return !wrapsHigherSpecChild;
     });
 
-    for (const btn of buttons) {
-      if (clicked >= 15) break;
-      const txt = cleanTimeText(btn.innerText || btn.textContent || '');
-      const aria = cleanTimeText(btn.getAttribute('aria-label') || '');
-      const candidateLabel = txt || aria;
-      if (!candidateLabel || candidateLabel.length > 180) continue;
-      if (HIDE_CONTROL_RE.test(txt) || HIDE_CONTROL_RE.test(aria)) continue;
+    for (const item of buttons) {
+      if (clicked >= 35) break;
+      const btn = item.el;
+      const txt = item.txt;
+      const aria = item.aria;
       if (btn.tagName === 'A') {
         const hrefVal = btn.getAttribute('href') || '';
-        const isExpandText = EXPAND_CONTROL_RE.test(txt) || (aria && EXPAND_CONTROL_RE.test(aria));
         if (
           isProfileHref(hrefVal) &&
           !hrefVal.includes('comment_id=') &&
           !hrefVal.includes('reply_comment_id=') &&
-          !isExpandText
+          !item.isExp
         ) {
           continue;
         }
-        // Never follow non-expander external or group-navigation links
-        if (!isExpandText && !/^(?:ดูเพิ่มเติม|ดูข้อความทั้งหมด|See more)$/i.test(txt)) {
+        if (!item.isExp && !item.isSeeMore) {
           continue;
         }
       }
 
       const expandClicks = btn.dataset ? Number(btn.dataset.gplusExpandClicks || '0') : 0;
-      const isSeeMoreToggle = /^(?:ดูเพิ่มเติม|ดูข้อความทั้งหมด|See more)$/i.test(txt);
-
-      const isPostOrCommentBtn = Boolean(
-        btn.closest('[role="article"], [aria-posinset], [data-pagelet^="FeedUnit_"], [data-pagelet^="TimelineFeedUnit_"], [role="dialog"], [role="main"]')
-      );
-      if (isSeeMoreToggle) {
+      if (item.isSeeMore) {
+        const isPostOrCommentBtn = Boolean(
+          btn.closest('[role="article"], [aria-posinset], [data-pagelet^="FeedUnit_"], [data-pagelet^="TimelineFeedUnit_"], [role="dialog"], [role="main"]')
+        );
         if (!isPostOrCommentBtn || expandClicks >= 2) continue;
         if (btn.dataset) {
           btn.dataset.gplusExpandClicks = String(expandClicks + 1);
         }
-        safeTriggerInlineExpand(btn, isElementInViewport(btn));
+        safeTriggerInlineExpand(btn, true);
         clicked++;
         continue;
       }
 
-      if (EXPAND_CONTROL_RE.test(txt) || (aria && EXPAND_CONTROL_RE.test(aria))) {
+      if (item.isExp) {
         if (expandClicks >= 40) continue;
         if (btn.dataset) {
           btn.dataset.gplusExpandClicks = String(expandClicks + 1);
         }
-        safeTriggerInlineExpand(btn, isElementInViewport(btn));
+        safeTriggerInlineExpand(btn, true);
         clicked++;
       }
     }
@@ -4611,7 +4767,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         timestampPrecision: ts.precision,
         hasUnexpandedComments: metrics.hasUnexpandedComments || commentCount > comments.length,
         metricsVerified: true,
-        deepSyncedVersion: !metrics.hasUnexpandedComments && comments.length >= commentCount ? '2.1.7' : null,
+        deepSyncedVersion: !metrics.hasUnexpandedComments && comments.length >= commentCount ? '2.1.8' : null,
         feedOrder: domIdx,
         isPinned,
         engagementMetrics: {
@@ -4648,7 +4804,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     };
   }
 
-  window.__gplusVersion = '2.1.7';
+  window.__gplusVersion = '2.1.8';
   window.__gplusHoverHydrate = hoverHydrateMetadata;
   window.__gplusEnsureNewestFeedSort = ensureNewestFeedSort;
   window.__gplusExpandComments = expandComments;
@@ -4694,8 +4850,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>G-PLUS Collector v2.1.7</h1>
-  <p>เจาะทุกโพสต์ที่มีคอมเมนต์และตอบกลับทุกระดับครบทุกกลุ่มตามช่วงที่ฟิวเตอร์ (ไม่ข้ามโพสต์ที่มีคอมเมนต์)</p>
+  <h1>G-PLUS Collector v2.1.8</h1>
+  <p>ดึงโพสต์ คอมเมนต์ และคำตอบย่อยครบทุกกลุ่มด้วยความเร็วสูง (4 แท็บพร้อมกัน ไม่เปิดซ้ำโพสต์ที่ครบแล้ว)</p>
 
   <label>G-PLUS Server URL</label>
   <input id="serverUrl" type="url" />
@@ -4734,7 +4890,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     <button id="syncAllBtn" class="secondary">ซิงค์ทุกกลุ่มที่เปิดใช้งาน</button>
   </div>
 
-  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.1.7</div>
+  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.1.8</div>
   <div id="meta" class="meta"></div>
   <script src="popup.js"></script>
 </body>
@@ -4752,7 +4908,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   function renderMeta(cfg) {
     const parts = [];
-    parts.push('v2.1.7 · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน' : 'ปิด'));
+    parts.push('v2.1.8 · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน' : 'ปิด'));
     if (cfg.lastSyncAt) {
       parts.push('ล่าสุด: ' + new Date(cfg.lastSyncAt).toLocaleString('th-TH'));
     }
@@ -4857,7 +5013,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.1.7)
+  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.1.8)
 (function () {
   let pendingConfigResolvers = [];
 
@@ -4929,7 +5085,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (!chrome.runtime.lastError && diag && diag.ok) {
             emitBridgePayload({
               connected: true,
-              version: diag.version || '2.1.7',
+              version: diag.version || '2.1.8',
               serverUrl: diag.serverUrl || null,
               hasToken: Boolean(diag.hasToken),
               tokenTail: diag.tokenTail || null,
@@ -4961,7 +5117,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             .then((state) => {
               emitBridgePayload({
                 connected: true,
-                version: '2.1.7',
+                version: '2.1.8',
                 serverUrl: state.serverUrl || null,
                 syncState: state.syncState || 'idle',
                 syncProgress: state.syncProgress || '',
@@ -5130,19 +5286,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'manifest.json',
       language: 'json',
-      description: 'Manifest V3 permission and content-script configuration (v2.1.7)',
+      description: 'Manifest V3 permission and content-script configuration (v2.1.8)',
       content: manifestJson,
     },
     {
       filename: 'background.js',
       language: 'javascript',
-      description: 'Auto-Sync v2.1.7 scheduler with strict target URL verification, cross-group guard, and full deep comment extraction on every post with comments',
+      description: 'High-Speed Auto-Sync v2.1.8 with 4-tab parallel feed scan + global deep comment pool, smart server completeness check & cross-group guard',
       content: backgroundJs,
     },
     {
       filename: 'content.js',
       language: 'javascript',
-      description: 'v2.1.7 Facebook DOM extractor with safe main-header group name parsing, multi-level nested reply extraction & exact engagement counters',
+      description: 'v2.1.8 Facebook DOM extractor with zero-reflow expander, native checkVisibility, safe group name parsing & multi-level nested replies',
       content: contentJs,
     },
     {

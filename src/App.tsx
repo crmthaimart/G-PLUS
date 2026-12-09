@@ -588,7 +588,7 @@ export default function App() {
                 }
                 disabled={isSyncRunning}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                title="สั่ง Chrome Extension ดึงโพสต์ คอมเมนต์ และตอบกลับครบตามช่วงที่กรอง (ไม่ดึงโพสต์ที่ครบแล้วซ้ำ)"
+                title="สั่ง Chrome Extension ดึงโพสต์ คอมเมนต์ และตอบกลับครบตามช่วงที่กรอง (โหมดเร็ว 4 แท็บ)"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncRunning ? 'animate-spin' : ''}`} />
                 <span>
