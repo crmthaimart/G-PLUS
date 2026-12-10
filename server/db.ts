@@ -1135,6 +1135,67 @@ export function reconcilePostGroupMetadata(db: GPlusDatabase): boolean {
   return changed;
 }
 
+export function isJunkFacebookAssetUrl(rawUrl: string): boolean {
+  const clean = String(rawUrl || '').split('#')[0].trim().toLowerCase();
+  if (!clean || (!clean.startsWith('http://') && !clean.startsWith('https://'))) return true;
+  if (clean.includes('/rsrc.php/')) return true;
+  if (clean.includes('emoji.php') || clean.includes('/images/emoji')) return true;
+  if (clean.includes('/reaction/') || clean.includes('/reactions/')) return true;
+  if (!clean.includes('/t39.1997-6/') && !clean.includes('/stickers/')) {
+    if (
+      /(?:^|[/_?&])(?:p|s)(?:16|20|24|28|32|36|40|48|50|56|60)x(?:16|20|24|28|32|36|40|48|50|56|60)(?:[/_&.?]|$)/i.test(
+        clean
+      )
+    ) {
+      return true;
+    }
+    if (/\/c\d+\.\d+\.(?:24|28|32|36|40|48|50|56|60)\.\d+\//i.test(clean)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function purgeJunkMediaFromDb(db: GPlusDatabase): boolean {
+  if (!Array.isArray(db.posts)) return false;
+  let changed = false;
+  for (const post of db.posts) {
+    if (Array.isArray(post.mediaUrls)) {
+      const next = post.mediaUrls.filter((u) => !isJunkFacebookAssetUrl(u));
+      if (next.length !== post.mediaUrls.length) {
+        post.mediaUrls = next;
+        changed = true;
+      }
+    }
+    if (Array.isArray(post.stickerUrls)) {
+      const next = post.stickerUrls.filter((u) => !isJunkFacebookAssetUrl(u));
+      if (next.length !== post.stickerUrls.length) {
+        post.stickerUrls = next;
+        changed = true;
+      }
+    }
+    if (Array.isArray(post.comments)) {
+      for (const c of post.comments) {
+        if (Array.isArray(c.mediaUrls)) {
+          const next = c.mediaUrls.filter((u) => !isJunkFacebookAssetUrl(u));
+          if (next.length !== c.mediaUrls.length) {
+            c.mediaUrls = next;
+            changed = true;
+          }
+        }
+        if (Array.isArray(c.stickerUrls)) {
+          const next = c.stickerUrls.filter((u) => !isJunkFacebookAssetUrl(u));
+          if (next.length !== c.stickerUrls.length) {
+            c.stickerUrls = next;
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+  return changed;
+}
+
 function hashPasswordScrypt(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -1353,7 +1414,7 @@ export async function ensureRemoteDbSynced(force = false): Promise<GPlusDatabase
   if (remoteRaw) {
     const hydrated = hydrateParsedDb(remoteRaw);
     const envChanged = applyEnvPersistenceOverrides(hydrated, hydrated.users.length === 0);
-    const repaired = reconcilePostGroupMetadata(hydrated);
+    const repaired = reconcilePostGroupMetadata(hydrated) || purgeJunkMediaFromDb(hydrated);
     cachedDb = hydrated;
     if (envChanged || repaired) {
       await writeRemoteStateRaw(hydrated);
@@ -1366,6 +1427,7 @@ export async function ensureRemoteDbSynced(force = false): Promise<GPlusDatabase
   const initial = fallbackRaw ? hydrateParsedDb(fallbackRaw) : createInitialDatabase();
   applyEnvPersistenceOverrides(initial, initial.users.length === 0);
   reconcilePostGroupMetadata(initial);
+  purgeJunkMediaFromDb(initial);
   cachedDb = initial;
   await writeRemoteStateRaw(initial);
   return cachedDb;
@@ -1405,7 +1467,7 @@ export function loadDb(): GPlusDatabase {
       if (row?.value) {
         const hydrated = hydrateParsedDb(JSON.parse(row.value) as Partial<GPlusDatabase>);
         const envChanged = applyEnvPersistenceOverrides(hydrated, hydrated.users.length === 0);
-        const repaired = reconcilePostGroupMetadata(hydrated);
+        const repaired = reconcilePostGroupMetadata(hydrated) || purgeJunkMediaFromDb(hydrated);
         cachedDb = hydrated;
         if (envChanged || repaired) {
           saveDb(hydrated);
@@ -1417,7 +1479,7 @@ export function loadDb(): GPlusDatabase {
       if (jsonFallback) {
         const hydrated = hydrateParsedDb(jsonFallback);
         const envChanged = applyEnvPersistenceOverrides(hydrated, hydrated.users.length === 0);
-        const repaired = reconcilePostGroupMetadata(hydrated);
+        const repaired = reconcilePostGroupMetadata(hydrated) || purgeJunkMediaFromDb(hydrated);
         cachedDb = hydrated;
         if (envChanged || repaired) {
           saveDb(hydrated);
@@ -1438,6 +1500,7 @@ export function loadDb(): GPlusDatabase {
     const hydrated = hydrateParsedDb(seedRaw);
     applyEnvPersistenceOverrides(hydrated, hydrated.users.length === 0);
     reconcilePostGroupMetadata(hydrated);
+    purgeJunkMediaFromDb(hydrated);
     cachedDb = hydrated;
     saveDb(cachedDb);
     return cachedDb;

@@ -58,6 +58,7 @@ import {
   getPersistenceDiagnostics,
   type GPlusDatabase,
   IS_SERVERLESS,
+  isJunkFacebookAssetUrl,
   isRemoteDbConfigured,
   loadDb,
   parseUsersSeedPayload,
@@ -359,6 +360,7 @@ interface IncomingPostPayload {
   hasParsedTimestamp?: boolean;
   timestampPrecision?: number;
   metricsVerified?: boolean;
+  replaceAssets?: boolean;
   deepSyncedVersion?: string | null;
   deepSyncedCommentCount?: number | null;
   engagementMetrics?: {
@@ -373,7 +375,12 @@ function sanitizeHttpUrls(urls: unknown, maxCount: number): string[] {
   return Array.from(
     new Set(
       urls
-        .filter((u): u is string => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
+        .filter(
+          (u): u is string =>
+            typeof u === 'string' &&
+            /^https?:\/\//i.test(u.trim()) &&
+            !isJunkFacebookAssetUrl(u.trim())
+        )
         .map((u) => u.trim())
     )
   ).slice(0, maxCount);
@@ -707,11 +714,38 @@ async function processIngestedBatch(
         existing.deepSyncedCommentCount = Math.round(item.deepSyncedCommentCount);
       }
 
-      if (safeMediaUrls.length > 0) {
-        existing.mediaUrls = Array.from(new Set([...(existing.mediaUrls || []), ...safeMediaUrls])).slice(0, 30);
-      }
-      if (safeStickerUrls.length > 0) {
-        existing.stickerUrls = Array.from(new Set([...(existing.stickerUrls || []), ...safeStickerUrls])).slice(0, 12);
+      const cleanExistingMedia = sanitizeHttpUrls(existing.mediaUrls, 30);
+      const cleanExistingStickers = sanitizeHttpUrls(existing.stickerUrls, 12);
+      if (item.replaceAssets === true) {
+        if (
+          JSON.stringify(cleanExistingMedia) !== JSON.stringify(safeMediaUrls) ||
+          cleanExistingMedia.length !== (existing.mediaUrls || []).length
+        ) {
+          didUpdate = true;
+        }
+        if (
+          JSON.stringify(cleanExistingStickers) !== JSON.stringify(safeStickerUrls) ||
+          cleanExistingStickers.length !== (existing.stickerUrls || []).length
+        ) {
+          didUpdate = true;
+        }
+        existing.mediaUrls = safeMediaUrls;
+        existing.stickerUrls = safeStickerUrls;
+        existing.stickerLabels = safeStickerLabels;
+      } else {
+        existing.mediaUrls =
+          safeMediaUrls.length > 0
+            ? Array.from(new Set([...cleanExistingMedia, ...safeMediaUrls])).slice(0, 30)
+            : cleanExistingMedia;
+        existing.stickerUrls =
+          safeStickerUrls.length > 0
+            ? Array.from(new Set([...cleanExistingStickers, ...safeStickerUrls])).slice(0, 12)
+            : cleanExistingStickers;
+        if (safeStickerLabels.length > 0) {
+          existing.stickerLabels = Array.from(
+            new Set([...(existing.stickerLabels || []), ...safeStickerLabels])
+          ).slice(0, 12);
+        }
       }
       if (incomingComments.length > 0) {
         const existingComments = existing.comments || [];
@@ -720,15 +754,20 @@ async function processIngestedBatch(
         for (const c of incomingComments) {
           const prev = commentMap.get(c.commentId);
           if (prev) {
-            const mergedMedia = Array.from(
-              new Set([...(prev.mediaUrls || []), ...(c.mediaUrls || [])])
-            ).slice(0, 12);
-            const mergedStickers = Array.from(
-              new Set([...(prev.stickerUrls || []), ...(c.stickerUrls || [])])
-            ).slice(0, 10);
-            const mergedStickerLabels = Array.from(
-              new Set([...(prev.stickerLabels || []), ...(c.stickerLabels || [])])
-            ).slice(0, 10);
+            const cleanPrevMedia = sanitizeHttpUrls(prev.mediaUrls, 12);
+            const cleanPrevStickers = sanitizeHttpUrls(prev.stickerUrls, 10);
+            const mergedMedia =
+              item.replaceAssets === true
+                ? c.mediaUrls || []
+                : Array.from(new Set([...cleanPrevMedia, ...(c.mediaUrls || [])])).slice(0, 12);
+            const mergedStickers =
+              item.replaceAssets === true
+                ? c.stickerUrls || []
+                : Array.from(new Set([...cleanPrevStickers, ...(c.stickerUrls || [])])).slice(0, 10);
+            const mergedStickerLabels =
+              item.replaceAssets === true
+                ? c.stickerLabels || []
+                : Array.from(new Set([...(prev.stickerLabels || []), ...(c.stickerLabels || [])])).slice(0, 10);
             const nextAuthorName = !isPlaceholderAuthorName(c.authorName)
               ? c.authorName
               : prev.authorName;
@@ -750,8 +789,8 @@ async function processIngestedBatch(
             if (
               nextAuthorName !== prev.authorName ||
               nextContent !== prev.content ||
-              mergedMedia.length !== (prev.mediaUrls || []).length ||
-              mergedStickers.length !== (prev.stickerUrls || []).length ||
+              JSON.stringify(mergedMedia) !== JSON.stringify(prev.mediaUrls || []) ||
+              JSON.stringify(mergedStickers) !== JSON.stringify(prev.stickerUrls || []) ||
               mergedStickerLabels.length !== (prev.stickerLabels || []).length ||
               nextCreatedAt !== prev.createdAt
             ) {
@@ -2254,7 +2293,7 @@ app.get('/api/extension/status', requireAuth, (req, res) => {
   const tokenTail = token ? token.slice(-4) : '';
   const latestRun = db.ingestionRuns[0] ?? null;
   res.json({
-    expectedVersion: '2.2.2',
+    expectedVersion: '2.2.3',
     minCompatibleVersion: '2.1.0',
     serverOrigin: origin,
     tokenFingerprint,
@@ -2270,7 +2309,7 @@ app.options('/api/extension/verify', extensionCors);
 app.get('/api/extension/verify', extensionCors, requireExtensionToken, (_req, res) => {
   res.json({
     ok: true,
-    version: '2.2.2',
+    version: '2.2.3',
     serverTime: new Date().toISOString(),
   });
 });

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { fetchNewComments, type NewCommentsResponse } from '../api';
 import type { GroupType, NewCommentItem, SyncRangeFilter } from '../types';
+import { filterDisplayMediaUrls, parseMediaDisplayUrl } from '../utils/mediaDisplay';
 import { compareCommentsTimelineDesc } from '../utils/timelineSort';
 
 interface NewCommentsViewProps {
@@ -48,6 +49,9 @@ function CommentMediaThumb({
   onOpen: () => void;
 }) {
   const [failed, setFailed] = useState(false);
+  const display = useMemo(() => parseMediaDisplayUrl(url), [url]);
+
+  if (display.isJunk) return null;
 
   if (failed) {
     return (
@@ -65,13 +69,25 @@ function CommentMediaThumb({
       className={`block ${isSticker ? 'w-16 h-16 bg-white p-1' : 'w-24 h-20 bg-slate-100'} rounded-lg overflow-hidden border border-slate-200 hover:border-blue-500 transition-colors shrink-0 cursor-pointer`}
       title="คลิกเพื่อดูขนาดเต็ม"
     >
-      <img
-        src={url}
-        alt={alt}
-        referrerPolicy="no-referrer"
-        onError={() => setFailed(true)}
-        className={`w-full h-full ${isSticker ? 'object-contain' : 'object-cover'}`}
-      />
+      {display.isSprite ? (
+        <div className="relative w-full h-full overflow-hidden">
+          <img
+            src={display.cleanUrl}
+            alt={alt}
+            referrerPolicy="no-referrer"
+            onError={() => setFailed(true)}
+            className={`max-w-none block ${display.wClass} ${display.hClass} object-fill`}
+          />
+        </div>
+      ) : (
+        <img
+          src={display.cleanUrl}
+          alt={alt}
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          className={`w-full h-full ${isSticker ? 'object-contain' : 'object-cover'}`}
+        />
+      )}
     </button>
   );
 }
@@ -479,13 +495,15 @@ export function NewCommentsView({
                 const isToday =
                   !Number.isNaN(commentDateMs) &&
                   BANGKOK_DAY_FMT.format(new Date(commentDateMs)) === todayKey;
+                const cleanMedia = filterDisplayMediaUrls(comment.mediaUrls);
+                const cleanStickers = filterDisplayMediaUrls(comment.stickerUrls);
                 const commentAssets: LightboxItem[] = [
-                  ...comment.mediaUrls.map((url, idx) => ({
+                  ...cleanMedia.map((url, idx) => ({
                     url,
                     kind: 'รูปภาพคอมเมนต์' as const,
                     caption: `${comment.authorName} · รูปภาพที่ ${idx + 1}`,
                   })),
-                  ...comment.stickerUrls.map((url, idx) => ({
+                  ...cleanStickers.map((url, idx) => ({
                     url,
                     kind: 'สติกเกอร์' as const,
                     caption: `${comment.authorName} · ${comment.stickerLabels?.[idx] || 'สติกเกอร์'}`,
@@ -557,9 +575,9 @@ export function NewCommentsView({
                     </div>
 
                     {/* Comment Media & Stickers */}
-                    {(comment.mediaUrls.length > 0 || comment.stickerUrls.length > 0) && (
+                    {(cleanMedia.length > 0 || cleanStickers.length > 0) && (
                       <div className="flex flex-wrap items-center gap-2">
-                        {comment.mediaUrls.map((url, idx) => (
+                        {cleanMedia.map((url, idx) => (
                           <CommentMediaThumb
                             key={`${key}-m-${idx}`}
                             url={url}
@@ -567,7 +585,7 @@ export function NewCommentsView({
                             onOpen={() => setLightbox({ items: commentAssets, index: idx })}
                           />
                         ))}
-                        {comment.stickerUrls.map((url, idx) => (
+                        {cleanStickers.map((url, idx) => (
                           <div key={`${key}-stk-${idx}`} className="flex flex-col items-center gap-1">
                             <CommentMediaThumb
                               url={url}
@@ -576,7 +594,7 @@ export function NewCommentsView({
                               onOpen={() =>
                                 setLightbox({
                                   items: commentAssets,
-                                  index: comment.mediaUrls.length + idx,
+                                  index: cleanMedia.length + idx,
                                 })
                               }
                             />
@@ -717,12 +735,31 @@ export function NewCommentsView({
             </div>
 
             <div className="bg-slate-950 flex items-center justify-center min-h-[320px] max-h-[75vh] p-4 relative">
-              <img
-                src={lightbox.items[lightbox.index].url}
-                alt={lightbox.items[lightbox.index].caption}
-                referrerPolicy="no-referrer"
-                className="max-h-[70vh] max-w-full object-contain"
-              />
+              {(() => {
+                const activeDisplay = parseMediaDisplayUrl(lightbox.items[lightbox.index].url);
+                if (activeDisplay.isSprite) {
+                  return (
+                    <div className="w-60 h-60 rounded-lg overflow-hidden bg-white p-2">
+                      <div className="relative w-full h-full overflow-hidden">
+                        <img
+                          src={activeDisplay.cleanUrl}
+                          alt={lightbox.items[lightbox.index].caption}
+                          referrerPolicy="no-referrer"
+                          className={`max-w-none block ${activeDisplay.wClass} ${activeDisplay.hClass} object-fill`}
+                        />
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <img
+                    src={activeDisplay.cleanUrl}
+                    alt={lightbox.items[lightbox.index].caption}
+                    referrerPolicy="no-referrer"
+                    className="max-h-[70vh] max-w-full object-contain"
+                  />
+                );
+              })()}
               {lightbox.items.length > 1 && (
                 <>
                   <button

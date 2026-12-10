@@ -38,6 +38,7 @@ import type {
   SyncRangeFilter,
 } from '../types';
 import { exportPostsToCsv, exportPostsToExcel } from '../utils/exportData';
+import { filterDisplayMediaUrls, parseMediaDisplayUrl } from '../utils/mediaDisplay';
 import { compareCommentsTimelineDesc, comparePostsTimelineDesc } from '../utils/timelineSort';
 
 interface DashboardViewProps {
@@ -130,6 +131,9 @@ function MediaThumbnail({
   onOpen: () => void;
 }) {
   const [failed, setFailed] = useState(false);
+  const display = useMemo(() => parseMediaDisplayUrl(url), [url]);
+
+  if (display.isJunk) return null;
 
   if (failed) {
     return (
@@ -151,13 +155,25 @@ function MediaThumbnail({
       } hover:border-blue-500 transition-colors shrink-0 cursor-pointer`}
       title="คลิกเพื่อดูขนาดเต็ม"
     >
-      <img
-        src={url}
-        alt={alt}
-        referrerPolicy="no-referrer"
-        onError={() => setFailed(true)}
-        className={`w-full h-full ${isSticker ? 'object-contain' : 'object-cover'}`}
-      />
+      {display.isSprite ? (
+        <div className="relative w-full h-full overflow-hidden">
+          <img
+            src={display.cleanUrl}
+            alt={alt}
+            referrerPolicy="no-referrer"
+            onError={() => setFailed(true)}
+            className={`max-w-none block ${display.wClass} ${display.hClass} object-fill`}
+          />
+        </div>
+      ) : (
+        <img
+          src={display.cleanUrl}
+          alt={alt}
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          className={`w-full h-full ${isSticker ? 'object-contain' : 'object-cover'}`}
+        />
+      )}
     </button>
   );
 }
@@ -169,13 +185,15 @@ function CommentItemRow({
   comment: PostComment;
   onOpenLightbox: (items: LightboxItem[], startIndex: number) => void;
 }) {
+  const cleanMedia = filterDisplayMediaUrls(comment.mediaUrls);
+  const cleanStickers = filterDisplayMediaUrls(comment.stickerUrls);
   const commentAssets: LightboxItem[] = [
-    ...comment.mediaUrls.map((url, idx) => ({
+    ...cleanMedia.map((url, idx) => ({
       url,
       kind: 'รูปภาพคอมเมนต์' as const,
       caption: `${comment.authorName} · รูปภาพที่ ${idx + 1}`,
     })),
-    ...comment.stickerUrls.map((url, idx) => ({
+    ...cleanStickers.map((url, idx) => ({
       url,
       kind: 'สติกเกอร์' as const,
       caption: `${comment.authorName} · ${comment.stickerLabels?.[idx] || 'สติกเกอร์'}`,
@@ -204,9 +222,9 @@ function CommentItemRow({
         </p>
       )}
 
-      {(comment.mediaUrls.length > 0 || comment.stickerUrls.length > 0) && (
+      {(cleanMedia.length > 0 || cleanStickers.length > 0) && (
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
-          {comment.mediaUrls.map((url, idx) => (
+          {cleanMedia.map((url, idx) => (
             <MediaThumbnail
               key={`${comment.commentId}-img-${idx}`}
               url={url}
@@ -215,14 +233,14 @@ function CommentItemRow({
               onOpen={() => onOpenLightbox(commentAssets, idx)}
             />
           ))}
-          {comment.stickerUrls.map((url, idx) => (
+          {cleanStickers.map((url, idx) => (
             <div key={`${comment.commentId}-stk-${idx}`} className="flex flex-col items-center gap-1">
               <MediaThumbnail
                 url={url}
                 alt={comment.stickerLabels?.[idx] || `สติกเกอร์ของ ${comment.authorName}`}
                 isSticker
                 sizeClass="w-16 h-16"
-                onOpen={() => onOpenLightbox(commentAssets, comment.mediaUrls.length + idx)}
+                onOpen={() => onOpenLightbox(commentAssets, cleanMedia.length + idx)}
               />
               <span className="text-[10px] text-slate-500">
                 {comment.stickerLabels?.[idx] || 'สติกเกอร์'}
@@ -857,13 +875,14 @@ export function DashboardView({
             {paginatedPosts.map((post) => {
               const ageHours = (Date.now() - Date.parse(post.postedAt)) / 3600000;
               const within24h = ageHours <= 24;
-              const postStickers = post.stickerUrls || [];
+              const postMedia = filterDisplayMediaUrls(post.mediaUrls);
+              const postStickers = filterDisplayMediaUrls(post.stickerUrls);
               const postComments = [...(post.comments || [])].sort(compareCommentsTimelineDesc);
               const isCommentsExpanded =
                 expandedComments[post.id] ?? postComments.length <= 2;
 
               const postAssets: LightboxItem[] = [
-                ...post.mediaUrls.map((url, idx) => ({
+                ...postMedia.map((url, idx) => ({
                   url,
                   kind: 'รูปภาพโพสต์' as const,
                   caption: `${post.authorName} · รูปภาพที่ ${idx + 1}`,
@@ -926,13 +945,13 @@ export function DashboardView({
                   </div>
 
                   {/* Post Photos & Stickers */}
-                  {(post.mediaUrls.length > 0 || postStickers.length > 0) && (
+                  {(postMedia.length > 0 || postStickers.length > 0) && (
                     <div className="space-y-1.5 pt-1">
                       <div className="text-[11px] font-medium text-slate-500">
-                        สื่อในโพสต์ ({post.mediaUrls.length} รูป · {postStickers.length} สติกเกอร์ — คลิกเพื่อดูขนาดเต็ม)
+                        สื่อในโพสต์ ({postMedia.length} รูป · {postStickers.length} สติกเกอร์ — คลิกเพื่อดูขนาดเต็ม)
                       </div>
                       <div className="flex flex-wrap gap-2">
-                        {post.mediaUrls.map((m, idx) => (
+                        {postMedia.map((m, idx) => (
                           <MediaThumbnail
                             key={`${post.id}-m-${idx}`}
                             url={m}
@@ -948,7 +967,7 @@ export function DashboardView({
                             alt={post.stickerLabels?.[idx] || `สติกเกอร์โพสต์ที่ ${idx + 1}`}
                             isSticker
                             sizeClass="w-20 h-20"
-                            onOpen={() => openLightbox(postAssets, post.mediaUrls.length + idx)}
+                            onOpen={() => openLightbox(postAssets, postMedia.length + idx)}
                           />
                         ))}
                       </div>
@@ -1218,7 +1237,7 @@ export function DashboardView({
               </div>
               <div className="flex items-center gap-3 shrink-0">
                 <a
-                  href={lightbox.items[lightbox.index]?.url}
+                  href={parseMediaDisplayUrl(lightbox.items[lightbox.index]?.url || '').cleanUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-xs font-medium text-blue-700 hover:underline inline-flex items-center gap-1"
@@ -1258,12 +1277,31 @@ export function DashboardView({
                 </button>
               )}
 
-              <img
-                src={lightbox.items[lightbox.index]?.url}
-                alt={lightbox.items[lightbox.index]?.caption}
-                referrerPolicy="no-referrer"
-                className="max-h-[68vh] max-w-full object-contain rounded"
-              />
+              {(() => {
+                const activeDisplay = parseMediaDisplayUrl(lightbox.items[lightbox.index]?.url || '');
+                if (activeDisplay.isSprite) {
+                  return (
+                    <div className="w-60 h-60 rounded-lg overflow-hidden bg-white p-2">
+                      <div className="relative w-full h-full overflow-hidden">
+                        <img
+                          src={activeDisplay.cleanUrl}
+                          alt={lightbox.items[lightbox.index]?.caption}
+                          referrerPolicy="no-referrer"
+                          className={`max-w-none block ${activeDisplay.wClass} ${activeDisplay.hClass} object-fill`}
+                        />
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <img
+                    src={activeDisplay.cleanUrl}
+                    alt={lightbox.items[lightbox.index]?.caption}
+                    referrerPolicy="no-referrer"
+                    className="max-h-[68vh] max-w-full object-contain rounded"
+                  />
+                );
+              })()}
 
               {lightbox.items.length > 1 && (
                 <button
