@@ -364,7 +364,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
       if (cmdRes.delivered && cmdRes.ok) {
         setActionNotice({
           type: 'info',
-          message: `สั่ง Chrome Extension ดึงข้อมูลโหมดประหยัดทรัพยากร (2 แท็บพร้อมกัน)${rangeLabel} (${serverRes.queuedCount} เป้าหมาย) แล้ว ระบบจะเจาะคอมเมนต์และตอบกลับที่ยังไม่ครบให้โดยอัตโนมัติ...`,
+          message: `สั่ง Chrome Extension ดึงข้อมูลโหมดประหยัดทรัพยากร (1 แท็บหมุนเวียน · ปิดแท็บเดิมอัตโนมัติ)${rangeLabel} (${serverRes.queuedCount} เป้าหมาย) แล้ว ระบบจะเจาะคอมเมนต์และตอบกลับที่ยังไม่ครบให้โดยอัตโนมัติ...`,
         });
       } else if (cmdRes.delivered && !cmdRes.ok) {
         setActionNotice({

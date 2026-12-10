@@ -86,13 +86,127 @@ const DEFAULT_CONFIG = {
 const SYNC_STALE_MS = 6 * 60 * 60 * 1000;
 let isSyncRunning = false;
 let syncStartedAtMs = 0;
+let activeSyncRunId = 0;
+let activeSyncPromise = Promise.resolve();
+const ownedSessionWindowIds = new Set();
+const ownedSessionTabIds = new Set();
 
-// Clear any stale 'running' state left in storage if MV3 Service Worker restarted mid-sync
+function isRunAborted(runId) {
+  return Boolean(runId && runId !== activeSyncRunId);
+}
+
+function throwIfAborted(shouldAbort) {
+  if (shouldAbort && shouldAbort()) {
+    const err = new Error('คำสั่งดึงข้อมูลถูกแทนที่ด้วยคำสั่งใหม่');
+    err.isSyncAborted = true;
+    throw err;
+  }
+}
+
+async function persistOwnedScraperHandles() {
+  try {
+    await chrome.storage.local.set({
+      ownedScraperWindowIds: Array.from(ownedSessionWindowIds),
+      ownedScraperTabIds: Array.from(ownedSessionTabIds)
+    });
+  } catch (_e) {}
+}
+
+async function registerOwnedScraperHandles(winIds = [], tabIds = []) {
+  for (const wid of winIds) {
+    if (typeof wid === 'number' && wid > 0) ownedSessionWindowIds.add(wid);
+  }
+  for (const tid of tabIds) {
+    if (typeof tid === 'number' && tid > 0) ownedSessionTabIds.add(tid);
+  }
+  try {
+    const stored = await chrome.storage.local.get(['ownedScraperWindowIds', 'ownedScraperTabIds']);
+    for (const wid of Array.isArray(stored.ownedScraperWindowIds) ? stored.ownedScraperWindowIds : []) {
+      if (typeof wid === 'number' && wid > 0) ownedSessionWindowIds.add(wid);
+    }
+    for (const tid of Array.isArray(stored.ownedScraperTabIds) ? stored.ownedScraperTabIds : []) {
+      if (typeof tid === 'number' && tid > 0) ownedSessionTabIds.add(tid);
+    }
+  } catch (_e) {}
+  await persistOwnedScraperHandles();
+}
+
+function isLegacyOrphanedScraperPopup(win) {
+  if (!win || win.type !== 'popup' || win.focused) return false;
+  const tabs = Array.isArray(win.tabs) ? win.tabs : [];
+  if (tabs.length !== 1) return false;
+  const u = String((tabs[0] && (tabs[0].url || tabs[0].pendingUrl)) || '');
+  if (u && u !== 'about:blank' && !u.includes('facebook.com/')) return false;
+  const w = Number(win.width) || 0;
+  const h = Number(win.height) || 0;
+  return (
+    (w === 960 && h === 720) ||
+    (w === 1024 && h === 760) ||
+    (w === 1040 && h === 780) ||
+    (w === 1180 && h === 880) ||
+    (w === 1220 && h === 900)
+  );
+}
+
+async function cleanupAllOwnedScraperSessions(extraWinIds = [], extraTabIds = []) {
+  const winIdsToClose = new Set(ownedSessionWindowIds);
+  const tabIdsToClose = new Set(ownedSessionTabIds);
+  for (const wid of extraWinIds || []) {
+    if (typeof wid === 'number' && wid > 0) winIdsToClose.add(wid);
+  }
+  for (const tid of extraTabIds || []) {
+    if (typeof tid === 'number' && tid > 0) tabIdsToClose.add(tid);
+  }
+
+  try {
+    const stored = await chrome.storage.local.get(['ownedScraperWindowIds', 'ownedScraperTabIds']);
+    for (const wid of Array.isArray(stored.ownedScraperWindowIds) ? stored.ownedScraperWindowIds : []) {
+      if (typeof wid === 'number' && wid > 0) winIdsToClose.add(wid);
+    }
+    for (const tid of Array.isArray(stored.ownedScraperTabIds) ? stored.ownedScraperTabIds : []) {
+      if (typeof tid === 'number' && tid > 0) tabIdsToClose.add(tid);
+    }
+  } catch (_e) {}
+
+  try {
+    if (chrome.windows && chrome.windows.getAll) {
+      const popupWins = await chrome.windows.getAll({ populate: true, windowTypes: ['popup'] });
+      for (const w of popupWins || []) {
+        if (w && w.id && isLegacyOrphanedScraperPopup(w)) {
+          winIdsToClose.add(w.id);
+        }
+      }
+    }
+  } catch (_e) {}
+
+  for (const wid of winIdsToClose) {
+    await chrome.windows.remove(wid).catch(() => {});
+    ownedSessionWindowIds.delete(wid);
+  }
+  for (const tid of tabIdsToClose) {
+    await chrome.tabs.remove(tid).catch(() => {});
+    ownedSessionTabIds.delete(tid);
+  }
+
+  ownedSessionWindowIds.clear();
+  ownedSessionTabIds.clear();
+  await persistOwnedScraperHandles();
+}
+
+// On MV3 Service Worker startup/restart, clear stale 'running' state AND close any orphaned scraper windows/tabs left behind
 chrome.storage.local
-  .get(['syncState'])
-  .then((s) => {
-    if (s && s.syncState === 'running' && !isSyncRunning) {
-      return chrome.storage.local.set({ syncState: 'idle', syncProgress: '' });
+  .get(['syncState', 'ownedScraperWindowIds', 'ownedScraperTabIds'])
+  .then(async (s) => {
+    if (!isSyncRunning) {
+      const hasLeftovers =
+        (Array.isArray(s && s.ownedScraperWindowIds) && s.ownedScraperWindowIds.length > 0) ||
+        (Array.isArray(s && s.ownedScraperTabIds) && s.ownedScraperTabIds.length > 0);
+      if ((s && s.syncState === 'running') || hasLeftovers) {
+        await cleanupAllOwnedScraperSessions();
+      }
+      if (s && s.syncState === 'running') {
+        await chrome.storage.local.set({ syncState: 'idle', syncProgress: '' });
+      }
     }
   })
   .catch(() => {});
@@ -193,6 +307,7 @@ function setupAlarm(enabled) {
 }
 
 chrome.runtime.onInstalled.addListener(async (details) => {
+  await cleanupAllOwnedScraperSessions();
   const stored = await chrome.storage.local.get(['frequencyMinutes', 'historyDays', 'autoEnabled']);
   const nextCfg = {
     serverUrl: DEFAULT_CONFIG.serverUrl,
@@ -213,6 +328,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 });
 
 chrome.runtime.onStartup.addListener(async () => {
+  await cleanupAllOwnedScraperSessions();
   const cfg = await getConfig();
   await chrome.storage.local.set({ syncState: 'idle', syncProgress: '' });
   setupAlarm(cfg.autoEnabled);
@@ -582,12 +698,13 @@ async function ensureContentScript(tabId) {
   }
 }
 
-async function waitInitialFeed(tabId, isSinglePost = false) {
+async function waitInitialFeed(tabId, isSinglePost = false, shouldAbort = null) {
   const deadline = Date.now() + (isSinglePost ? 10000 : 12000);
   let nudged = false;
   let firstSeenAt = 0;
 
   while (Date.now() < deadline) {
+    throwIfAborted(shouldAbort);
     let snap = null;
     try {
       const res = await chrome.scripting.executeScript({
@@ -705,7 +822,7 @@ function mergeScrapedComments(existingComments, incomingComments) {
   return Array.from(commentMap.values()).sort(compareCommentsTimelineDesc);
 }
 
-async function runExpandRounds(tabId, maxRounds, allowModalToggle, scrollToButtons = false) {
+async function runExpandRounds(tabId, maxRounds, allowModalToggle, scrollToButtons = false, shouldAbort = null) {
   let lastProgressSig = '';
   let idleAfterClick = 0;
   let totalClickedAny = 0;
@@ -715,6 +832,7 @@ async function runExpandRounds(tabId, maxRounds, allowModalToggle, scrollToButto
   let asyncWaitRetries = 0;
 
   for (let expRound = 0; expRound < maxRounds; expRound++) {
+    throwIfAborted(shouldAbort);
     const skipFilterTriggers = waitingForMenuSince > 0 && menuWaitPolls < 5;
     const expRes = await chrome.scripting.executeScript({
       target: { tabId },
@@ -924,7 +1042,8 @@ function urlMatchesNavigationTarget(curUrl, prevUrl, targetUrl, expectedIds, for
   return Boolean(sawLoading || curUrl !== prevUrl);
 }
 
-async function navigateTabAndWait(tabId, targetUrl, timeoutMs = 22000, navOpts = null) {
+async function navigateTabAndWait(tabId, targetUrl, timeoutMs = 22000, navOpts = null, shouldAbort = null) {
+  throwIfAborted(shouldAbort);
   let prevUrl = '';
   try {
     const existingTab = await chrome.tabs.get(tabId);
@@ -957,6 +1076,10 @@ async function navigateTabAndWait(tabId, targetUrl, timeoutMs = 22000, navOpts =
     };
 
     const checkTabReady = async () => {
+      if (shouldAbort && shouldAbort()) {
+        done();
+        return;
+      }
       try {
         const t = await chrome.tabs.get(tabId);
         const curUrl = (t && t.url) || '';
@@ -973,6 +1096,10 @@ async function navigateTabAndWait(tabId, targetUrl, timeoutMs = 22000, navOpts =
 
     const listener = (updatedTabId, info, tab) => {
       if (updatedTabId !== tabId) return;
+      if (shouldAbort && shouldAbort()) {
+        done();
+        return;
+      }
       if (info.status === 'loading' || (info.url && info.url !== prevUrl)) {
         sawLoading = true;
       }
@@ -986,11 +1113,13 @@ async function navigateTabAndWait(tabId, targetUrl, timeoutMs = 22000, navOpts =
 
     chrome.tabs.onUpdated.addListener(listener);
     chrome.tabs.update(tabId, { url: targetUrl }).catch(() => done());
-    pollTimer = setInterval(checkTabReady, 240);
+    pollTimer = setInterval(checkTabReady, 220);
     hardTimer = setTimeout(done, timeoutMs);
   });
 
+  throwIfAborted(shouldAbort);
   await new Promise((r) => setTimeout(r, 80));
+  throwIfAborted(shouldAbort);
   const finalTab = await chrome.tabs.get(tabId).catch(() => null);
   const finalUrl = (finalTab && finalTab.url) || '';
   if (!urlMatchesNavigationTarget(finalUrl, prevUrl, targetUrl, expectedIds, forbiddenIds, true)) {
@@ -1036,12 +1165,19 @@ function reconcilePostAndCommentTimestamps(post) {
   };
 }
 
-async function fetchPostDeepComments(tabId, post) {
+async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
+  throwIfAborted(shouldAbort);
   if (!isDeepFetchablePostUrl(post.postUrl)) return null;
-  await navigateTabAndWait(tabId, post.postUrl, 22000, {
-    expectedIds: [post.postId].filter(Boolean)
-  });
-  await waitInitialFeed(tabId, true);
+  await navigateTabAndWait(
+    tabId,
+    post.postUrl,
+    22000,
+    {
+      expectedIds: [post.postId].filter(Boolean)
+    },
+    shouldAbort
+  );
+  await waitInitialFeed(tabId, true, shouldAbort);
   await ensureContentScript(tabId);
 
   await chrome.scripting.executeScript({
@@ -1077,7 +1213,8 @@ async function fetchPostDeepComments(tabId, post) {
   const targetPidForPage = extractPostIdFromUrl(post.postUrl) || post.postId || '';
 
   for (let scrollStep = 0; scrollStep < 45; scrollStep++) {
-    const expandClicked = await runExpandRounds(tabId, 45, true, true);
+    throwIfAborted(shouldAbort);
+    const expandClicked = await runExpandRounds(tabId, 45, true, true, shouldAbort);
 
     const hoverRes = await chrome.scripting.executeScript({
       target: { tabId },
@@ -1334,9 +1471,12 @@ async function scrapeTabHistory(
   extraTabIds = [],
   onProgress = null,
   knownGroups = [],
-  deferDeepPass = false
+  deferDeepPass = false,
+  shouldAbort = null
 ) {
+  throwIfAborted(shouldAbort);
   const reportProgress = async (text) => {
+    if (shouldAbort && shouldAbort()) return;
     if (typeof onProgress === 'function') {
       await onProgress(text);
     } else {
@@ -1344,12 +1484,12 @@ async function scrapeTabHistory(
     }
   };
 
-  await waitInitialFeed(tabId, false);
+  await waitInitialFeed(tabId, false, shouldAbort);
   await ensureContentScript(tabId);
   const switchedSort = await ensureGroupNewestSort(tabId, sourceKind !== 'page');
   if (switchedSort) {
     await new Promise((r) => setTimeout(r, 380));
-    await waitInitialFeed(tabId, false);
+    await waitInitialFeed(tabId, false, shouldAbort);
   }
 
   await chrome.scripting.executeScript({
@@ -1445,6 +1585,7 @@ async function scrapeTabHistory(
   let noDataNoMove = 0;
 
   for (let step = 0; step < maxScrollSteps; step++) {
+    throwIfAborted(shouldAbort);
     if (allowDeepPostNav) {
       const bodyExp = await chrome.scripting.executeScript({
         target: { tabId },
@@ -1464,7 +1605,7 @@ async function scrapeTabHistory(
         func: () => document.querySelectorAll('[role="dialog"]').length > 0
       });
       const hasAnyDialog = Boolean(dialogRes && dialogRes[0] && dialogRes[0].result);
-      await runExpandRounds(tabId, 20, hasAnyDialog);
+      await runExpandRounds(tabId, 20, hasAnyDialog, false, shouldAbort);
       const hov = await chrome.scripting.executeScript({
         target: { tabId },
         func: () => (window.__gplusHoverHydrate ? window.__gplusHoverHydrate() : 0)
@@ -1875,11 +2016,13 @@ async function scrapeTabHistory(
 
     const runDeepWorker = async (workerTabId) => {
       while (nextTargetIdx < deepTargets.length) {
+        throwIfAborted(shouldAbort);
         const idx = nextTargetIdx++;
         const target = deepTargets[idx];
         for (let deepTry = 0; deepTry < 2; deepTry++) {
+          throwIfAborted(shouldAbort);
           try {
-            const enriched = await fetchPostDeepComments(workerTabId, target);
+            const enriched = await fetchPostDeepComments(workerTabId, target, shouldAbort);
             if (enriched) {
               const reconciled = reconcilePostAndCommentTimestamps({
                 ...enriched,
@@ -1891,6 +2034,7 @@ async function scrapeTabHistory(
             }
             break;
           } catch (deepErr) {
+            if (deepErr && deepErr.isSyncAborted) throw deepErr;
             const msg = (deepErr && deepErr.message) || '';
             if (msg.includes('No tab with id')) {
               return;
@@ -1930,46 +2074,31 @@ async function scrapeTabHistory(
   return { inserted: insertedTotal, updated: updatedTotal, totalFound: allPosts.length };
 }
 
-async function createScraperTabSession(initialUrl = 'https://www.facebook.com/') {
+async function createScraperTabSession(initialUrl = 'https://www.facebook.com/', shouldAbort = null) {
+  // Always close any leftover/orphaned scraper windows and tabs BEFORE opening a fresh session
+  await cleanupAllOwnedScraperSessions();
+  throwIfAborted(shouldAbort);
+
   const extraTabs = [];
   const ownedWindowIds = [];
-  const MAX_SCRAPER_TABS = 2;
+  const MAX_SCRAPER_TABS = 1;
   const createEnsureTabs = (primaryWindowId, primaryTabId) => async (desiredCount) => {
+    throwIfAborted(shouldAbort);
     const targetCount = Math.max(1, Math.min(MAX_SCRAPER_TABS, Number(desiredCount) || 1));
     const alive = [];
     for (const tid of [primaryTabId, ...extraTabs]) {
       if (await isTabAlive(tid)) alive.push(tid);
     }
     while (alive.length < targetCount) {
+      throwIfAborted(shouldAbort);
       let createdTabId = null;
-      // Cap at max 2 lightweight popup windows (focused: false) so Facebook rAF/IO stays unthrottled without freezing CPU/RAM
-      if (chrome.windows && chrome.windows.create) {
-        try {
-          const wIdx = alive.length;
-          const workerWin = await chrome.windows.create({
-            url: 'about:blank',
-            focused: false,
-            width: 1024,
-            height: 760,
-            left: 40 + wIdx * 28,
-            top: 40 + wIdx * 24,
-            type: 'popup'
-          });
-          const wTab = workerWin && workerWin.tabs && workerWin.tabs[0];
-          if (workerWin && workerWin.id && wTab && wTab.id) {
-            ownedWindowIds.push(workerWin.id);
-            createdTabId = wTab.id;
-          }
-        } catch (_e) {}
-      }
-      if (!createdTabId) {
-        const createOpts = primaryWindowId
-          ? { windowId: primaryWindowId, url: 'about:blank', active: false }
-          : { url: 'about:blank', active: false };
-        const t = await chrome.tabs.create(createOpts);
-        if (t && t.id) createdTabId = t.id;
-      }
-      if (createdTabId) {
+      const createOpts = primaryWindowId
+        ? { windowId: primaryWindowId, url: 'about:blank', active: false }
+        : { url: 'about:blank', active: false };
+      const t = await chrome.tabs.create(createOpts);
+      if (t && t.id) {
+        createdTabId = t.id;
+        await registerOwnedScraperHandles([], [t.id]);
         extraTabs.push(createdTabId);
         alive.push(createdTabId);
       } else {
@@ -1984,8 +2113,8 @@ async function createScraperTabSession(initialUrl = 'https://www.facebook.com/')
       const win = await chrome.windows.create({
         url: initialUrl,
         focused: false,
-        width: 1040,
-        height: 780,
+        width: 1024,
+        height: 760,
         left: 40,
         top: 40,
         type: 'popup'
@@ -1993,32 +2122,37 @@ async function createScraperTabSession(initialUrl = 'https://www.facebook.com/')
       const tab = win && win.tabs && win.tabs[0];
       if (win && win.id && tab && tab.id) {
         ownedWindowIds.push(win.id);
+        await registerOwnedScraperHandles([win.id], [tab.id]);
+        if (shouldAbort && shouldAbort()) {
+          await cleanupAllOwnedScraperSessions([win.id], [tab.id]);
+          throwIfAborted(shouldAbort);
+        }
         return {
           tabId: tab.id,
           windowId: win.id,
           ensureTabs: createEnsureTabs(win.id, tab.id),
           cleanup: async () => {
-            for (const wid of ownedWindowIds) {
-              await chrome.windows.remove(wid).catch(() => {});
-            }
+            await cleanupAllOwnedScraperSessions(ownedWindowIds, [tab.id, ...extraTabs]);
           }
         };
       }
     }
-  } catch (_e) {}
+  } catch (e) {
+    if (e && e.isSyncAborted) throw e;
+  }
 
   const fallbackTab = await chrome.tabs.create({ url: initialUrl, active: false });
+  await registerOwnedScraperHandles([], [fallbackTab.id]);
+  if (shouldAbort && shouldAbort()) {
+    await cleanupAllOwnedScraperSessions([], [fallbackTab.id]);
+    throwIfAborted(shouldAbort);
+  }
   return {
     tabId: fallbackTab.id,
     windowId: null,
     ensureTabs: createEnsureTabs(null, fallbackTab.id),
     cleanup: async () => {
-      for (const wid of ownedWindowIds) {
-        await chrome.windows.remove(wid).catch(() => {});
-      }
-      for (const tid of [fallbackTab.id, ...extraTabs]) {
-        if (tid) await chrome.tabs.remove(tid).catch(() => {});
-      }
+      await cleanupAllOwnedScraperSessions(ownedWindowIds, [fallbackTab.id, ...extraTabs]);
     }
   };
 }
@@ -2032,8 +2166,10 @@ async function scrapeTabAndIngest(
   extraTabIds = [],
   onProgress = null,
   knownGroups = [],
-  deferDeepPass = false
+  deferDeepPass = false,
+  shouldAbort = null
 ) {
+  throwIfAborted(shouldAbort);
   let targetUrl = group.url;
   if (group.sourceKind !== 'page' && targetUrl.includes('/groups/') && !targetUrl.includes('sorting_setting=')) {
     targetUrl = targetUrl.includes('?')
@@ -2044,17 +2180,23 @@ async function scrapeTabAndIngest(
   let ownedSession = null;
   let tabId = reusableTabId;
   if (!tabId || !(await isTabAlive(tabId))) {
-    ownedSession = await createScraperTabSession(targetUrl);
+    ownedSession = await createScraperTabSession(targetUrl, shouldAbort);
     tabId = ownedSession.tabId;
   }
 
   const { allowedKeys, forbiddenKeys } = buildGroupKeySet(group, knownGroups);
 
   try {
-    await navigateTabAndWait(tabId, targetUrl, 20000, {
-      expectedIds: Array.from(allowedKeys),
-      forbiddenIds: Array.from(forbiddenKeys)
-    });
+    await navigateTabAndWait(
+      tabId,
+      targetUrl,
+      20000,
+      {
+        expectedIds: Array.from(allowedKeys),
+        forbiddenIds: Array.from(forbiddenKeys)
+      },
+      shouldAbort
+    );
     return await scrapeTabHistory(
       cfg,
       tabId,
@@ -2067,7 +2209,8 @@ async function scrapeTabAndIngest(
       extraTabIds,
       onProgress,
       knownGroups,
-      deferDeepPass
+      deferDeepPass,
+      shouldAbort
     );
   } finally {
     if (ownedSession) {
@@ -2092,17 +2235,8 @@ function withTimeout(promise, ms, timeoutMessage) {
   });
 }
 
-async function runScheduledSync(forceAll = false, targetGroupId = null, overrideWindow = null) {
-  if (isSyncRunning) {
-    if (syncStartedAtMs && Date.now() - syncStartedAtMs > SYNC_STALE_MS) {
-      isSyncRunning = false;
-    } else {
-      return { skipped: true };
-    }
-  }
-  isSyncRunning = true;
-  syncStartedAtMs = Date.now();
-
+async function executeScheduledSyncRun(myRunId, forceAll = false, targetGroupId = null, overrideWindow = null) {
+  const shouldAbort = () => isRunAborted(myRunId);
   const cfg = await getConfig();
   let totalInserted = 0;
   let totalUpdated = 0;
@@ -2111,6 +2245,10 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
   let scraperSession = null;
 
   try {
+    throwIfAborted(shouldAbort);
+    await cleanupAllOwnedScraperSessions();
+    throwIfAborted(shouldAbort);
+
     await chrome.storage.local.set({
       syncState: 'running',
       syncProgress: 'กำลังตรวจสอบรายการกลุ่ม/เพจและช่วงเวลาที่กรอง...',
@@ -2118,6 +2256,7 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
     });
 
     const data = await fetchWithRetry(cfg, '/api/extension/groups', { method: 'GET' });
+    throwIfAborted(shouldAbort);
     if (data.settings && data.settings.globalFrequencyMinutes) {
       cfg.frequencyMinutes = Number(data.settings.globalFrequencyMinutes) || cfg.frequencyMinutes;
     }
@@ -2186,16 +2325,18 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
       });
 
     if (dueGroups.length === 0) {
-      await chrome.storage.local.set({
-        syncState: 'idle',
-        syncProgress: '',
-        nextSyncAt: new Date(Date.now() + cfg.frequencyMinutes * 60 * 1000).toISOString()
-      });
+      if (!shouldAbort()) {
+        await chrome.storage.local.set({
+          syncState: 'idle',
+          syncProgress: '',
+          nextSyncAt: new Date(Date.now() + cfg.frequencyMinutes * 60 * 1000).toISOString()
+        });
+      }
       return { ok: true, syncedCount: 0, inserted: 0, updated: 0 };
     }
 
-    scraperSession = await createScraperTabSession('https://www.facebook.com/');
-    const workerTabs = await scraperSession.ensureTabs(Math.min(2, dueGroups.length));
+    scraperSession = await createScraperTabSession('https://www.facebook.com/', shouldAbort);
+    const workerTabs = await scraperSession.ensureTabs(1);
 
     let nextGroupIdx = 0;
     let finishedGroups = 0;
@@ -2205,6 +2346,7 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
     const rawDeepTasks = [];
 
     const publishWorkerProgress = async (workerIdx, text, force = false) => {
+      if (shouldAbort()) return;
       if (text) {
         workerStatuses.set(workerIdx, text);
       } else {
@@ -2213,7 +2355,7 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
       const nowTick = Date.now();
       if (!force && nowTick - lastProgressWriteMs < 400) return;
       lastProgressWriteMs = nowTick;
-      const activeList = Array.from(workerStatuses.values()).slice(0, 2);
+      const activeList = Array.from(workerStatuses.values()).slice(0, 1);
       const summary =
         dueGroups.length === 1
           ? activeList[0] || ''
@@ -2228,10 +2370,10 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
       await chrome.storage.local.set({ syncProgress: summary });
     };
 
-    // Phase 1: Lightweight 2-tab feed scan across due groups (prevents Chrome CPU/RAM freeze)
+    // Phase 1: Sequential single-tab feed scan (reuses 1 tab cleanly without piling up tabs/windows)
     const runFeedWorker = async (workerIdx, initialTabId) => {
       let currentTabId = initialTabId;
-      while (!abortAllLogin && nextGroupIdx < dueGroups.length) {
+      while (!abortAllLogin && !shouldAbort() && nextGroupIdx < dueGroups.length) {
         const i = nextGroupIdx++;
         const group = dueGroups[i];
         const prefix = dueGroups.length === 1 ? group.name + ' [' + effectiveWindow.label + ']' : group.name;
@@ -2239,9 +2381,10 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
 
         let groupDone = false;
         for (let tabRetry = 0; tabRetry < 2 && !groupDone; tabRetry++) {
+          throwIfAborted(shouldAbort);
           if (!(await isTabAlive(currentTabId))) {
-            const refreshed = await scraperSession.ensureTabs(workerTabs.length);
-            currentTabId = refreshed[workerIdx] || refreshed[0];
+            const refreshed = await scraperSession.ensureTabs(1);
+            currentTabId = refreshed[0];
           }
 
           try {
@@ -2255,7 +2398,8 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
                 [],
                 (msgText) => publishWorkerProgress(workerIdx, msgText, false),
                 allGroups,
-                true // defer deep pass to Phase 2 lightweight worker pool
+                true,
+                shouldAbort
               ),
               1800000,
               'หมดเวลาในการดึงฟีดกลุ่ม ' + group.name
@@ -2272,16 +2416,19 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
               rawDeepTasks.push({ groupId: gId, groupName: gName, post });
             }
           } catch (err) {
+            if (err && err.isSyncAborted) throw err;
             const msg = (err && err.message) || 'Scrape failed';
             if (tabRetry === 0 && msg.includes('No tab with id')) {
-              const refreshed = await scraperSession.ensureTabs(workerTabs.length);
-              currentTabId = refreshed[workerIdx] || refreshed[0];
+              const refreshed = await scraperSession.ensureTabs(1);
+              currentTabId = refreshed[0];
               continue;
             }
             if (!firstError) firstError = msg;
             await reportFailure(cfg, group.groupId, group.name, msg);
             if (msg.includes('ล็อกอิน')) {
-              await chrome.storage.local.set({ lastError: msg });
+              if (!shouldAbort()) {
+                await chrome.storage.local.set({ lastError: msg });
+              }
               abortAllLogin = true;
             }
             break;
@@ -2289,18 +2436,16 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
         }
         finishedGroups++;
         await publishWorkerProgress(workerIdx, '', true);
-        if (nextGroupIdx < dueGroups.length) {
-          await new Promise((r) => setTimeout(r, 220));
+        if (!shouldAbort() && nextGroupIdx < dueGroups.length) {
+          await new Promise((r) => setTimeout(r, 180));
         }
       }
     };
 
-    const feedWorkerCount = Math.min(workerTabs.length, dueGroups.length);
-    await Promise.all(
-      Array.from({ length: feedWorkerCount }, (_, wIdx) => runFeedWorker(wIdx, workerTabs[wIdx]))
-    );
+    await runFeedWorker(0, workerTabs[0]);
+    throwIfAborted(shouldAbort);
 
-    // Prioritize 100% of IN-WINDOW deep tasks first, plus up to 45 newest/highest-gap out-of-window repairs so huge multi-group syncs finish super fast
+    // Prioritize 100% of IN-WINDOW deep tasks first, plus up to 45 newest/highest-gap out-of-window repairs
     const inWinDeepTasks = rawDeepTasks.filter((t) => !(t.post && t.post._isOlderBacklog));
     const olderDeepTasks = rawDeepTasks
       .filter((t) => Boolean(t.post && t.post._isOlderBacklog))
@@ -2314,9 +2459,9 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
       return t;
     });
 
-    // Phase 2: Global 2-tab parallel pool + non-blocking pipelined ingest (keeps CPU/RAM low & smooth)
-    if (!abortAllLogin && allDeepTasks.length > 0) {
-      const liveDeepTabs = await scraperSession.ensureTabs(Math.min(2, Math.max(1, allDeepTasks.length)));
+    // Phase 2: Reuse the same single tab for deep comment extraction (prevents multi-tab freeze)
+    if (!abortAllLogin && !shouldAbort() && allDeepTasks.length > 0) {
+      const liveDeepTabs = await scraperSession.ensureTabs(1);
       let nextTaskIdx = 0;
       let completedDeepTasks = 0;
       let lastDeepProgressMs = 0;
@@ -2339,82 +2484,76 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
         });
       };
 
-      const runGlobalDeepWorker = async (workerIdx, initialTabId) => {
-        let wTabId = initialTabId;
-        while (nextTaskIdx < allDeepTasks.length) {
-          const tIdx = nextTaskIdx++;
-          const task = allDeepTasks[tIdx];
+      let wTabId = liveDeepTabs[0];
+      while (!shouldAbort() && nextTaskIdx < allDeepTasks.length) {
+        const tIdx = nextTaskIdx++;
+        const task = allDeepTasks[tIdx];
 
-          if (!(await isTabAlive(wTabId))) {
-            const refreshed = await scraperSession.ensureTabs(liveDeepTabs.length);
-            wTabId = refreshed[workerIdx] || refreshed[0];
-            if (!wTabId) return;
-          }
+        if (!(await isTabAlive(wTabId))) {
+          const refreshed = await scraperSession.ensureTabs(1);
+          wTabId = refreshed[0];
+          if (!wTabId) break;
+        }
 
-          for (let deepTry = 0; deepTry < 2; deepTry++) {
-            try {
-              const enriched = await withTimeout(
-                fetchPostDeepComments(wTabId, task.post),
-                180000,
-                'Deep comment timeout'
-              );
-              if (enriched) {
-                const reconciled = reconcilePostAndCommentTimestamps({
-                  ...enriched,
+        for (let deepTry = 0; deepTry < 2; deepTry++) {
+          throwIfAborted(shouldAbort);
+          try {
+            const enriched = await withTimeout(
+              fetchPostDeepComments(wTabId, task.post, shouldAbort),
+              180000,
+              'Deep comment timeout'
+            );
+            if (enriched) {
+              const reconciled = reconcilePostAndCommentTimestamps({
+                ...enriched,
+                groupId: task.groupId,
+                groupName: task.groupName
+              });
+              const bufKey = String(task.groupId || '').toLowerCase();
+              if (!groupBuffers.has(bufKey)) {
+                groupBuffers.set(bufKey, {
                   groupId: task.groupId,
-                  groupName: task.groupName
+                  groupName: task.groupName,
+                  lastFlushAt: Date.now(),
+                  posts: []
                 });
-                const bufKey = String(task.groupId || '').toLowerCase();
-                if (!groupBuffers.has(bufKey)) {
-                  groupBuffers.set(bufKey, {
-                    groupId: task.groupId,
-                    groupName: task.groupName,
-                    lastFlushAt: Date.now(),
-                    posts: []
-                  });
-                }
-                groupBuffers.get(bufKey).posts.push(reconciled);
-                enqueueGroupFlush(bufKey, false);
               }
-              break;
-            } catch (deepErr) {
-              const msg = (deepErr && deepErr.message) || '';
-              if (msg.includes('No tab with id')) {
-                const refreshed = await scraperSession.ensureTabs(liveDeepTabs.length);
-                wTabId = refreshed[workerIdx] || refreshed[0];
-                if (!wTabId) return;
-              }
-              if (deepTry === 0) {
-                await new Promise((r) => setTimeout(r, 260));
-              }
+              groupBuffers.get(bufKey).posts.push(reconciled);
+              enqueueGroupFlush(bufKey, false);
+            }
+            break;
+          } catch (deepErr) {
+            if (deepErr && deepErr.isSyncAborted) throw deepErr;
+            const msg = (deepErr && deepErr.message) || '';
+            if (msg.includes('No tab with id')) {
+              const refreshed = await scraperSession.ensureTabs(1);
+              wTabId = refreshed[0];
+              if (!wTabId) break;
+            }
+            if (deepTry === 0) {
+              await new Promise((r) => setTimeout(r, 240));
             }
           }
-
-          completedDeepTasks++;
-          const nowP = Date.now();
-          if (nowP - lastDeepProgressMs >= 250 || completedDeepTasks === allDeepTasks.length) {
-            lastDeepProgressMs = nowP;
-            await chrome.storage.local.set({
-              syncProgress:
-                'เจาะคอมเมนต์ & รูป/สติกเกอร์ (' +
-                completedDeepTasks +
-                '/' +
-                allDeepTasks.length +
-                ' โพสต์ · ' +
-                liveDeepTabs.length +
-                ' แท็บพร้อมกัน) · ' +
-                task.groupName
-            });
-          }
-          if (nextTaskIdx < allDeepTasks.length) {
-            await new Promise((r) => setTimeout(r, 150));
-          }
         }
-      };
 
-      await Promise.all(
-        liveDeepTabs.map((wTabId, wIdx) => runGlobalDeepWorker(wIdx, wTabId))
-      );
+        completedDeepTasks++;
+        const nowP = Date.now();
+        if (!shouldAbort() && (nowP - lastDeepProgressMs >= 250 || completedDeepTasks === allDeepTasks.length)) {
+          lastDeepProgressMs = nowP;
+          await chrome.storage.local.set({
+            syncProgress:
+              'เจาะคอมเมนต์ & รูป/สติกเกอร์ (' +
+              completedDeepTasks +
+              '/' +
+              allDeepTasks.length +
+              ' โพสต์) · ' +
+              task.groupName
+          });
+        }
+        if (!shouldAbort() && nextTaskIdx < allDeepTasks.length) {
+          await new Promise((r) => setTimeout(r, 120));
+        }
+      }
 
       for (const bufKey of Array.from(groupBuffers.keys())) {
         enqueueGroupFlush(bufKey, true);
@@ -2422,6 +2561,7 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
       await flushChain;
     }
 
+    throwIfAborted(shouldAbort);
     await chrome.storage.local.set({
       syncState: 'idle',
       syncProgress: '',
@@ -2447,19 +2587,59 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
       error: firstError || undefined
     };
   } catch (err) {
-    await chrome.storage.local.set({
-      syncState: 'idle',
-      syncProgress: '',
-      lastError: (err && err.message) || 'Sync error'
-    });
+    if (err && err.isSyncAborted) {
+      return { ok: false, aborted: true };
+    }
+    if (!shouldAbort()) {
+      await chrome.storage.local.set({
+        syncState: 'idle',
+        syncProgress: '',
+        lastError: (err && err.message) || 'Sync error'
+      });
+    }
     return { ok: false, error: (err && err.message) || 'Sync error' };
   } finally {
-    if (scraperSession) {
-      await scraperSession.cleanup();
+    if (myRunId === activeSyncRunId) {
+      if (scraperSession) {
+        await scraperSession.cleanup();
+      } else {
+        await cleanupAllOwnedScraperSessions();
+      }
+      isSyncRunning = false;
+      syncStartedAtMs = 0;
+    }
+  }
+}
+
+async function runScheduledSync(forceAll = false, targetGroupId = null, overrideWindow = null, replaceExisting = false) {
+  if (!replaceExisting && isSyncRunning) {
+    if (syncStartedAtMs && Date.now() - syncStartedAtMs <= SYNC_STALE_MS) {
+      return { skipped: true };
     }
     isSyncRunning = false;
-    syncStartedAtMs = 0;
   }
+
+  const prevPromise = activeSyncPromise;
+  const myRunId = ++activeSyncRunId;
+  isSyncRunning = true;
+  syncStartedAtMs = Date.now();
+
+  const runPromise = (async () => {
+    if (replaceExisting) {
+      await cleanupAllOwnedScraperSessions();
+      await Promise.race([
+        prevPromise.catch(() => {}),
+        new Promise((r) => setTimeout(r, 900))
+      ]);
+      if (myRunId !== activeSyncRunId) {
+        return { ok: false, aborted: true };
+      }
+    }
+    return await executeScheduledSyncRun(myRunId, forceAll, targetGroupId, overrideWindow);
+  })();
+
+  activeSyncPromise = runPromise.catch(() => ({ ok: false }));
+  return await runPromise;
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -2505,36 +2685,32 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg.type === 'START_SYNC_NOW') {
-    if (isSyncRunning && (!syncStartedAtMs || Date.now() - syncStartedAtMs <= SYNC_STALE_MS)) {
-      sendResponse({ ok: false, started: false, busy: true, error: 'กำลังดึงข้อมูลอยู่ในขณะนี้ กรุณารอสักครู่' });
-      return false;
-    }
-    if (isSyncRunning) isSyncRunning = false;
     const overrideWin = msg.syncWindow || (msg.syncRange && msg.syncRange !== 'server' ? { range: msg.syncRange } : null);
     const targetGrp = msg.targetGroupId ? String(msg.targetGroupId) : null;
-    runScheduledSync(true, targetGrp, overrideWin).catch(() => {});
+    runScheduledSync(true, targetGrp, overrideWin, true).catch(() => {});
     sendResponse({ ok: true, started: true });
     return false;
   }
   if (msg.type === 'START_SYNC_GROUP' && msg.groupId) {
-    if (isSyncRunning && (!syncStartedAtMs || Date.now() - syncStartedAtMs <= SYNC_STALE_MS)) {
-      sendResponse({ ok: false, started: false, busy: true, error: 'กำลังดึงข้อมูลอยู่ในขณะนี้ กรุณารอสักครู่' });
-      return false;
-    }
-    if (isSyncRunning) isSyncRunning = false;
     const overrideWin = msg.syncWindow || null;
-    runScheduledSync(true, String(msg.groupId), overrideWin).catch(() => {});
+    runScheduledSync(true, String(msg.groupId), overrideWin, true).catch(() => {});
     sendResponse({ ok: true, started: true });
     return false;
   }
   if (msg.type === 'START_SYNC_TAB' && msg.tabId) {
-    if (isSyncRunning && (!syncStartedAtMs || Date.now() - syncStartedAtMs <= SYNC_STALE_MS)) {
-      sendResponse({ ok: false, started: false, busy: true, error: 'กำลังดึงข้อมูลอยู่ในขณะนี้ กรุณารอสักครู่' });
-      return false;
-    }
+    const prevPromise = activeSyncPromise;
+    const myRunId = ++activeSyncRunId;
+    const shouldAbort = () => isRunAborted(myRunId);
     isSyncRunning = true;
     syncStartedAtMs = Date.now();
-    (async () => {
+    activeSyncPromise = (async () => {
+      await cleanupAllOwnedScraperSessions();
+      await Promise.race([
+        prevPromise.catch(() => {}),
+        new Promise((r) => setTimeout(r, 900))
+      ]);
+      if (shouldAbort()) return;
+
       const cfg = await getConfig();
       let days = Math.max(1, Math.min(3650, Number(cfg.historyDays) || 15));
       let serverWin = null;
@@ -2555,6 +2731,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             }
           }
         } catch (_e) {}
+        throwIfAborted(shouldAbort);
 
         const explicitWin =
           msg.syncRange && msg.syncRange !== 'server'
@@ -2582,39 +2759,48 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           kind,
           [],
           null,
-          knownGroups
+          knownGroups,
+          false,
+          shouldAbort
         );
-        await chrome.storage.local.set({
-          syncState: 'idle',
-          syncProgress: '',
-          lastSyncAt: new Date().toISOString(),
-          lastSyncSummary:
-            'ดึงหน้านี้สำเร็จ (' +
-            syncWindow.label +
-            ': +ใหม่ ' +
-            (res.inserted || 0) +
-            ' / อัปเดต ' +
-            (res.updated || 0) +
-            ' จาก ' +
-            (res.totalFound || 0) +
-            ' โพสต์)'
-        });
+        if (!shouldAbort()) {
+          await chrome.storage.local.set({
+            syncState: 'idle',
+            syncProgress: '',
+            lastSyncAt: new Date().toISOString(),
+            lastSyncSummary:
+              'ดึงหน้านี้สำเร็จ (' +
+              syncWindow.label +
+              ': +ใหม่ ' +
+              (res.inserted || 0) +
+              ' / อัปเดต ' +
+              (res.updated || 0) +
+              ' จาก ' +
+              (res.totalFound || 0) +
+              ' โพสต์)'
+          });
+        }
       } catch (err) {
-        await chrome.storage.local.set({
-          syncState: 'idle',
-          syncProgress: '',
-          lastError: (err && err.message) || 'ดึงข้อมูลหน้านี้ไม่สำเร็จ'
-        });
+        if (!(err && err.isSyncAborted) && !shouldAbort()) {
+          await chrome.storage.local.set({
+            syncState: 'idle',
+            syncProgress: '',
+            lastError: (err && err.message) || 'ดึงข้อมูลหน้านี้ไม่สำเร็จ'
+          });
+        }
       } finally {
-        isSyncRunning = false;
-        syncStartedAtMs = 0;
+        if (myRunId === activeSyncRunId) {
+          await cleanupAllOwnedScraperSessions();
+          isSyncRunning = false;
+          syncStartedAtMs = 0;
+        }
       }
     })();
     sendResponse({ ok: true, started: true });
     return false;
   }
   if (msg.type === 'RUN_SYNC_NOW') {
-    runScheduledSync(true)
+    runScheduledSync(true, null, null, true)
       .then((res) => sendResponse(res))
       .catch((e) => sendResponse({ ok: false, error: e.message }));
     return true;
@@ -5834,7 +6020,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 </head>
 <body>
   <h1>G-PLUS Collector v2.2.3</h1>
-  <p>ดึงโพสต์ คอมเมนต์ รูปภาพ สติกเกอร์ และคำตอบย่อยครบทุกกลุ่มและเพจ (โหมดประหยัดทรัพยากร 2 แท็บ ไม่ค้าง)</p>
+  <p>ดึงโพสต์ คอมเมนต์ รูปภาพ สติกเกอร์ และคำตอบย่อยครบทุกกลุ่มและเพจ (1 แท็บหมุนเวียน ปิดแท็บเดิมอัตโนมัติ ไม่ค้าง)</p>
 
   <label>G-PLUS Server URL</label>
   <input id="serverUrl" type="url" />
@@ -6275,7 +6461,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'background.js',
       language: 'javascript',
-      description: 'Auto-Sync v2.2.3 with resource-safe 2-worker pool, non-early-break jiggle retry & auto-repair for incomplete posts',
+      description: 'Auto-Sync v2.2.3 with single reusable tab, persistent window cleanup on every command, and complete deep comment extraction',
       content: backgroundJs,
     },
     {
