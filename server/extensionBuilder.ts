@@ -131,10 +131,13 @@ async function registerOwnedScraperHandles(winIds = [], tabIds = []) {
   await persistOwnedScraperHandles();
 }
 
-function isLegacyOrphanedScraperPopup(win) {
-  if (!win || win.type !== 'popup' || win.focused) return false;
+function isLegacyOrphanedScraperPopup(win, protectedTabIds = null) {
+  if (!win || win.focused) return false;
   const tabs = Array.isArray(win.tabs) ? win.tabs : [];
   if (tabs.length < 1 || tabs.length > 4) return false;
+  if (protectedTabIds && tabs.some((t) => t && protectedTabIds.has(t.id))) {
+    return false;
+  }
   const allScraperTabs = tabs.every((t) => {
     const u = String((t && (t.url || t.pendingUrl)) || '');
     return !u || u === 'about:blank' || u.includes('facebook.com/');
@@ -142,13 +145,23 @@ function isLegacyOrphanedScraperPopup(win) {
   if (!allScraperTabs) return false;
   const w = Number(win.width) || 0;
   const h = Number(win.height) || 0;
-  return (
-    (w === 960 && h === 720) ||
-    (w === 1024 && h === 760) ||
-    (w === 1040 && h === 780) ||
-    (w === 1180 && h === 880) ||
-    (w === 1220 && h === 900)
-  );
+  if (win.type === 'popup') {
+    return (
+      (w === 960 && h === 720) ||
+      (w === 1024 && h === 760) ||
+      (w === 1040 && h === 780) ||
+      (w === 1180 && h === 880) ||
+      (w === 1220 && h === 900)
+    );
+  }
+  if (win.type === 'normal') {
+    const left = Number(win.left);
+    const top = Number(win.top);
+    const nearScraperOrigin = Math.abs(left - 40) <= 16 && Math.abs(top - 40) <= 16;
+    const nearScraperSize = Math.abs(w - 1024) <= 24 && Math.abs(h - 760) <= 48;
+    return nearScraperOrigin && nearScraperSize;
+  }
+  return false;
 }
 
 async function cleanupAllOwnedScraperSessions(extraWinIds = [], extraTabIds = []) {
@@ -161,21 +174,27 @@ async function cleanupAllOwnedScraperSessions(extraWinIds = [], extraTabIds = []
     if (typeof tid === 'number' && tid > 0) tabIdsToClose.add(tid);
   }
 
+  const protectedTabIds = new Set();
   try {
-    const stored = await chrome.storage.local.get(['ownedScraperWindowIds', 'ownedScraperTabIds']);
+    const stored = await chrome.storage.local.get(['ownedScraperWindowIds', 'ownedScraperTabIds', 'bridgeTabId']);
+    if (typeof stored.bridgeTabId === 'number' && stored.bridgeTabId > 0) {
+      protectedTabIds.add(stored.bridgeTabId);
+    }
     for (const wid of Array.isArray(stored.ownedScraperWindowIds) ? stored.ownedScraperWindowIds : []) {
       if (typeof wid === 'number' && wid > 0) winIdsToClose.add(wid);
     }
     for (const tid of Array.isArray(stored.ownedScraperTabIds) ? stored.ownedScraperTabIds : []) {
-      if (typeof tid === 'number' && tid > 0) tabIdsToClose.add(tid);
+      if (typeof tid === 'number' && tid > 0 && !protectedTabIds.has(tid)) {
+        tabIdsToClose.add(tid);
+      }
     }
   } catch (_e) {}
 
   try {
     if (chrome.windows && chrome.windows.getAll) {
-      const popupWins = await chrome.windows.getAll({ populate: true, windowTypes: ['popup'] });
-      for (const w of popupWins || []) {
-        if (w && w.id && isLegacyOrphanedScraperPopup(w)) {
+      const allWins = await chrome.windows.getAll({ populate: true });
+      for (const w of allWins || []) {
+        if (w && w.id && isLegacyOrphanedScraperPopup(w, protectedTabIds)) {
           winIdsToClose.add(w.id);
         }
       }
@@ -1689,7 +1708,14 @@ async function scrapeTabHistory(
           arrivalOrder: nextArrivalOrder++
         });
       } else {
-        updatedExistingCount++;
+        const prevCommentsLen = Array.isArray(existing.comments) ? existing.comments.length : 0;
+        const prevMediaLen = Array.isArray(existing.mediaUrls) ? existing.mediaUrls.length : 0;
+        const prevStickersLen = Array.isArray(existing.stickerUrls) ? existing.stickerUrls.length : 0;
+        const prevContentLen = (existing.postContent || '').length;
+        const prevLikes = existing.engagementMetrics?.likes || 0;
+        const prevCmtMetric = existing.engagementMetrics?.comments || 0;
+        const prevShares = existing.engagementMetrics?.shares || 0;
+
         const mergedComments = mergeScrapedComments(existing.comments || [], p.comments || []);
         const mergedMedia = Array.from(new Set([...(existing.mediaUrls || []), ...(p.mediaUrls || [])])).slice(0, 30);
         const mergedStickers = Array.from(new Set([...(existing.stickerUrls || []), ...(p.stickerUrls || [])])).slice(0, 12);
@@ -1703,17 +1729,40 @@ async function scrapeTabHistory(
           (p.hasParsedTimestamp && !existing.hasParsedTimestamp) ||
           nextPrec > prevPrec ||
           (nextPrec === prevPrec && p.hasParsedTimestamp && nextPrec >= 2);
+        const nextContent =
+          p.postContent && p.postContent.length >= prevContentLen
+            ? p.postContent
+            : existing.postContent;
+        const nextAuthor = !isPlaceholderAuthor(p.authorName) ? p.authorName : existing.authorName;
+        const nextLikes = Math.max(prevLikes, p.engagementMetrics?.likes || 0);
+        const nextCmtMetric = Math.max(
+          prevCmtMetric,
+          p.engagementMetrics?.comments || 0,
+          mergedComments.length
+        );
+        const nextShares = Math.max(prevShares, p.engagementMetrics?.shares || 0);
+
+        const actuallyImproved =
+          mergedComments.length > prevCommentsLen ||
+          mergedMedia.length > prevMediaLen ||
+          mergedStickers.length > prevStickersLen ||
+          (nextContent || '').length > prevContentLen ||
+          nextPrec > prevPrec ||
+          nextLikes > prevLikes ||
+          nextCmtMetric > prevCmtMetric ||
+          nextShares > prevShares ||
+          (isPlaceholderAuthor(existing.authorName) && !isPlaceholderAuthor(nextAuthor));
+        if (actuallyImproved) {
+          updatedExistingCount++;
+        }
 
         collectedMap.set(p.postId, {
           ...existing,
           ...p,
           arrivalOrder: existing.arrivalOrder,
-          authorName: !isPlaceholderAuthor(p.authorName) ? p.authorName : existing.authorName,
+          authorName: nextAuthor,
           authorUrl: p.authorUrl || existing.authorUrl,
-          postContent:
-            p.postContent && p.postContent.length >= (existing.postContent || '').length
-              ? p.postContent
-              : existing.postContent,
+          postContent: nextContent,
           postedAt: useNewTs ? p.postedAt : existing.postedAt,
           hasParsedTimestamp: Boolean(p.hasParsedTimestamp || existing.hasParsedTimestamp),
           timestampPrecision: Math.max(prevPrec, nextPrec),
@@ -1723,13 +1772,9 @@ async function scrapeTabHistory(
           stickerUrls: mergedStickers,
           stickerLabels: mergedStickerLabels,
           engagementMetrics: {
-            likes: Math.max(existing.engagementMetrics?.likes || 0, p.engagementMetrics?.likes || 0),
-            comments: Math.max(
-              existing.engagementMetrics?.comments || 0,
-              p.engagementMetrics?.comments || 0,
-              mergedComments.length
-            ),
-            shares: Math.max(existing.engagementMetrics?.shares || 0, p.engagementMetrics?.shares || 0)
+            likes: nextLikes,
+            comments: nextCmtMetric,
+            shares: nextShares
           }
         });
       }
@@ -2168,7 +2213,7 @@ async function createScraperTabSession(initialUrl = 'https://www.facebook.com/',
         height: 760,
         left: 40,
         top: 40,
-        type: 'popup'
+        type: 'normal'
       });
       const tab = win && win.tabs && win.tabs[0];
       if (win && win.id && tab && tab.id) {
@@ -2290,6 +2335,123 @@ function withTimeout(promise, ms, timeoutMessage) {
   });
 }
 
+async function runDeepCommentPool(cfg, deepTasks, scraperSession, shouldAbort = null) {
+  if (!Array.isArray(deepTasks) || deepTasks.length === 0) {
+    return { inserted: 0, updated: 0 };
+  }
+  const deepWorkerCount = Math.max(1, Math.min(4, deepTasks.length));
+  const liveDeepTabs = await scraperSession.ensureTabs(4);
+  let nextTaskIdx = 0;
+  let completedDeepTasks = 0;
+  let lastDeepProgressMs = 0;
+  let inserted = 0;
+  let updated = 0;
+  const groupBuffers = new Map();
+  let flushChain = Promise.resolve();
+
+  const enqueueGroupFlush = (groupIdKey, forceAllBuf = false) => {
+    const entry = groupBuffers.get(groupIdKey);
+    if (!entry || entry.posts.length === 0) return;
+    const staleMs = entry.lastFlushAt ? Date.now() - entry.lastFlushAt : 0;
+    if (!forceAllBuf && entry.posts.length < 4 && staleMs < 10000) return;
+    const batch = entry.posts.splice(0, entry.posts.length);
+    entry.lastFlushAt = Date.now();
+    flushChain = flushChain.then(async () => {
+      try {
+        const flush = await ingestPostsInChunks(cfg, entry.groupId, entry.groupName, batch);
+        inserted += flush.inserted;
+        updated += flush.updated;
+      } catch (_e) {}
+    });
+  };
+
+  const runDeepWorker = async (workerIdx, initialTabId) => {
+    if (workerIdx > 0) {
+      await new Promise((r) => setTimeout(r, workerIdx * 240));
+    }
+    let wTabId = initialTabId;
+    while (!(shouldAbort && shouldAbort()) && nextTaskIdx < deepTasks.length) {
+      const tIdx = nextTaskIdx++;
+      const task = deepTasks[tIdx];
+
+      if (!wTabId || !(await isTabAlive(wTabId))) {
+        wTabId = await scraperSession.replaceDeadTab(wTabId);
+        if (!wTabId) break;
+      }
+
+      for (let deepTry = 0; deepTry < 2; deepTry++) {
+        throwIfAborted(shouldAbort);
+        try {
+          const enriched = await withTimeout(
+            fetchPostDeepComments(wTabId, task.post, shouldAbort),
+            180000,
+            'Deep comment timeout'
+          );
+          if (enriched) {
+            const reconciled = reconcilePostAndCommentTimestamps({
+              ...enriched,
+              groupId: task.groupId,
+              groupName: task.groupName
+            });
+            const bufKey = String(task.groupId || '').toLowerCase();
+            if (!groupBuffers.has(bufKey)) {
+              groupBuffers.set(bufKey, {
+                groupId: task.groupId,
+                groupName: task.groupName,
+                lastFlushAt: Date.now(),
+                posts: []
+              });
+            }
+            groupBuffers.get(bufKey).posts.push(reconciled);
+            enqueueGroupFlush(bufKey, false);
+          }
+          break;
+        } catch (deepErr) {
+          if (deepErr && deepErr.isSyncAborted) throw deepErr;
+          const msg = (deepErr && deepErr.message) || '';
+          if (msg.includes('No tab with id')) {
+            wTabId = await scraperSession.replaceDeadTab(wTabId);
+            if (!wTabId) break;
+          }
+          if (deepTry === 0) {
+            await new Promise((r) => setTimeout(r, 240));
+          }
+        }
+      }
+
+      completedDeepTasks++;
+      const nowP = Date.now();
+      if (!(shouldAbort && shouldAbort()) && (nowP - lastDeepProgressMs >= 250 || completedDeepTasks === deepTasks.length)) {
+        lastDeepProgressMs = nowP;
+        await chrome.storage.local.set({
+          syncProgress:
+            'เจาะคอมเมนต์ & รูป/สติกเกอร์ (' +
+            deepWorkerCount +
+            ' แท็บ · ' +
+            completedDeepTasks +
+            '/' +
+            deepTasks.length +
+            ' โพสต์)' +
+            (task.groupName ? ' · ' + task.groupName : '')
+        });
+      }
+      if (!(shouldAbort && shouldAbort()) && nextTaskIdx < deepTasks.length) {
+        await new Promise((r) => setTimeout(r, 180));
+      }
+    }
+  };
+
+  await Promise.all(
+    liveDeepTabs.slice(0, deepWorkerCount).map((wTabId, idx) => runDeepWorker(idx, wTabId))
+  );
+
+  for (const bufKey of Array.from(groupBuffers.keys())) {
+    enqueueGroupFlush(bufKey, true);
+  }
+  await flushChain;
+  return { inserted, updated };
+}
+
 async function executeScheduledSyncRun(myRunId, forceAll = false, targetGroupId = null, overrideWindow = null) {
   const shouldAbort = () => isRunAborted(myRunId);
   const cfg = await getConfig();
@@ -2391,8 +2553,8 @@ async function executeScheduledSyncRun(myRunId, forceAll = false, targetGroupId 
     }
 
     scraperSession = await createScraperTabSession('https://www.facebook.com/', shouldAbort);
+    const workerTabs = await scraperSession.ensureTabs(4);
     const feedWorkerCount = Math.max(1, Math.min(4, dueGroups.length));
-    const workerTabs = await scraperSession.ensureTabs(feedWorkerCount);
 
     let nextGroupIdx = 0;
     let finishedGroups = 0;
@@ -2524,114 +2686,9 @@ async function executeScheduledSyncRun(myRunId, forceAll = false, targetGroupId 
 
     // Phase 2: Run up to 4 tabs concurrently inside the same managed window for deep comment & media extraction
     if (!abortAllLogin && !shouldAbort() && allDeepTasks.length > 0) {
-      const deepWorkerCount = Math.max(1, Math.min(4, allDeepTasks.length));
-      const liveDeepTabs = await scraperSession.ensureTabs(deepWorkerCount);
-      let nextTaskIdx = 0;
-      let completedDeepTasks = 0;
-      let lastDeepProgressMs = 0;
-      const groupBuffers = new Map();
-      let flushChain = Promise.resolve();
-
-      const enqueueGroupFlush = (groupIdKey, forceAllBuf = false) => {
-        const entry = groupBuffers.get(groupIdKey);
-        if (!entry || entry.posts.length === 0) return;
-        const staleMs = entry.lastFlushAt ? Date.now() - entry.lastFlushAt : 0;
-        if (!forceAllBuf && entry.posts.length < 4 && staleMs < 10000) return;
-        const batch = entry.posts.splice(0, entry.posts.length);
-        entry.lastFlushAt = Date.now();
-        flushChain = flushChain.then(async () => {
-          try {
-            const flush = await ingestPostsInChunks(cfg, entry.groupId, entry.groupName, batch);
-            totalInserted += flush.inserted;
-            totalUpdated += flush.updated;
-          } catch (_e) {}
-        });
-      };
-
-      const runDeepWorker = async (workerIdx, initialTabId) => {
-        if (workerIdx > 0) {
-          await new Promise((r) => setTimeout(r, workerIdx * 240));
-        }
-        let wTabId = initialTabId;
-        while (!shouldAbort() && nextTaskIdx < allDeepTasks.length) {
-          const tIdx = nextTaskIdx++;
-          const task = allDeepTasks[tIdx];
-
-          if (!wTabId || !(await isTabAlive(wTabId))) {
-            wTabId = await scraperSession.replaceDeadTab(wTabId);
-            if (!wTabId) break;
-          }
-
-          for (let deepTry = 0; deepTry < 2; deepTry++) {
-            throwIfAborted(shouldAbort);
-            try {
-              const enriched = await withTimeout(
-                fetchPostDeepComments(wTabId, task.post, shouldAbort),
-                180000,
-                'Deep comment timeout'
-              );
-              if (enriched) {
-                const reconciled = reconcilePostAndCommentTimestamps({
-                  ...enriched,
-                  groupId: task.groupId,
-                  groupName: task.groupName
-                });
-                const bufKey = String(task.groupId || '').toLowerCase();
-                if (!groupBuffers.has(bufKey)) {
-                  groupBuffers.set(bufKey, {
-                    groupId: task.groupId,
-                    groupName: task.groupName,
-                    lastFlushAt: Date.now(),
-                    posts: []
-                  });
-                }
-                groupBuffers.get(bufKey).posts.push(reconciled);
-                enqueueGroupFlush(bufKey, false);
-              }
-              break;
-            } catch (deepErr) {
-              if (deepErr && deepErr.isSyncAborted) throw deepErr;
-              const msg = (deepErr && deepErr.message) || '';
-              if (msg.includes('No tab with id')) {
-                wTabId = await scraperSession.replaceDeadTab(wTabId);
-                if (!wTabId) break;
-              }
-              if (deepTry === 0) {
-                await new Promise((r) => setTimeout(r, 240));
-              }
-            }
-          }
-
-          completedDeepTasks++;
-          const nowP = Date.now();
-          if (!shouldAbort() && (nowP - lastDeepProgressMs >= 250 || completedDeepTasks === allDeepTasks.length)) {
-            lastDeepProgressMs = nowP;
-            await chrome.storage.local.set({
-              syncProgress:
-                'เจาะคอมเมนต์ & รูป/สติกเกอร์ (' +
-                deepWorkerCount +
-                ' แท็บ · ' +
-                completedDeepTasks +
-                '/' +
-                allDeepTasks.length +
-                ' โพสต์) · ' +
-                task.groupName
-            });
-          }
-          if (!shouldAbort() && nextTaskIdx < allDeepTasks.length) {
-            await new Promise((r) => setTimeout(r, 180));
-          }
-        }
-      };
-
-      await Promise.all(
-        liveDeepTabs.slice(0, deepWorkerCount).map((wTabId, idx) => runDeepWorker(idx, wTabId))
-      );
-
-      for (const bufKey of Array.from(groupBuffers.keys())) {
-        enqueueGroupFlush(bufKey, true);
-      }
-      await flushChain;
+      const deepRes = await runDeepCommentPool(cfg, allDeepTasks, scraperSession, shouldAbort);
+      totalInserted += deepRes.inserted;
+      totalUpdated += deepRes.updated;
     }
 
     throwIfAborted(shouldAbort);
@@ -2821,37 +2878,59 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           syncProgress: 'กำลังดึงโพสต์และเจาะคอมเมนต์ทุกโพสต์ (' + syncWindow.label + ') จากหน้านี้...',
           lastError: ''
         });
-        const res = await scrapeTabHistory(
-          cfg,
-          msg.tabId,
-          '',
-          '',
-          syncWindow,
-          'กำลังดึงหน้าปัจจุบัน (' + syncWindow.label + ')',
-          true,
-          kind,
-          [],
-          null,
-          knownGroups,
-          false,
-          shouldAbort
-        );
-        if (!shouldAbort()) {
-          await chrome.storage.local.set({
-            syncState: 'idle',
-            syncProgress: '',
-            lastSyncAt: new Date().toISOString(),
-            lastSyncSummary:
-              'ดึงหน้านี้สำเร็จ (' +
-              syncWindow.label +
-              ': +ใหม่ ' +
-              (res.inserted || 0) +
-              ' / อัปเดต ' +
-              (res.updated || 0) +
-              ' จาก ' +
-              (res.totalFound || 0) +
-              ' โพสต์)'
-          });
+        let deepScraperSession = null;
+        try {
+          const res = await scrapeTabHistory(
+            cfg,
+            msg.tabId,
+            '',
+            '',
+            syncWindow,
+            'กำลังดึงหน้าปัจจุบัน (' + syncWindow.label + ')',
+            true,
+            kind,
+            [],
+            null,
+            knownGroups,
+            true,
+            shouldAbort
+          );
+          let insertedCount = Number(res && res.inserted) || 0;
+          let updatedCount = Number(res && res.updated) || 0;
+          const dTargets = Array.isArray(res && res.deepTargets) ? res.deepTargets : [];
+          if (!shouldAbort() && dTargets.length > 0) {
+            deepScraperSession = await createScraperTabSession('https://www.facebook.com/', shouldAbort);
+            await deepScraperSession.ensureTabs(4);
+            const deepTasks = dTargets.map((post) => ({
+              groupId: (res && res.resolvedGroupId) || '',
+              groupName: (res && res.resolvedGroupName) || '',
+              post
+            }));
+            const deepRes = await runDeepCommentPool(cfg, deepTasks, deepScraperSession, shouldAbort);
+            insertedCount += deepRes.inserted;
+            updatedCount += deepRes.updated;
+          }
+          if (!shouldAbort()) {
+            await chrome.storage.local.set({
+              syncState: 'idle',
+              syncProgress: '',
+              lastSyncAt: new Date().toISOString(),
+              lastSyncSummary:
+                'ดึงหน้านี้สำเร็จ (' +
+                syncWindow.label +
+                ': +ใหม่ ' +
+                insertedCount +
+                ' / อัปเดต ' +
+                updatedCount +
+                ' จาก ' +
+                ((res && res.totalFound) || 0) +
+                ' โพสต์)'
+            });
+          }
+        } finally {
+          if (deepScraperSession) {
+            await deepScraperSession.cleanup();
+          }
         }
       } catch (err) {
         if (!(err && err.isSyncAborted) && !shouldAbort()) {

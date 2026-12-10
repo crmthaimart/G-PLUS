@@ -25,6 +25,7 @@ interface ExtensionViewProps {
   bridge?: ExtensionBridgeStatus;
   onTriggerAllSync?: (filter?: SyncRangeFilter) => void;
   isSyncRunning?: boolean;
+  isSyncTriggering?: boolean;
 }
 
 export function ExtensionView({
@@ -33,6 +34,7 @@ export function ExtensionView({
   bridge,
   onTriggerAllSync,
   isSyncRunning = false,
+  isSyncTriggering = false,
 }: ExtensionViewProps) {
   const [serverOrigin, setServerOrigin] = useState('');
   const [settings, setSettings] = useState<PipelineSettings | null>(null);
@@ -204,7 +206,7 @@ export function ExtensionView({
             <button
               type="button"
               onClick={() => onTriggerAllSync()}
-              disabled={isSyncRunning}
+              disabled={isSyncTriggering}
               className="inline-flex items-center gap-2 px-4 py-2.5 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RefreshCw className={`w-4 h-4 ${isSyncRunning ? 'animate-spin' : ''}`} />

@@ -37,6 +37,7 @@ interface GroupsViewProps {
     filter?: SyncRangeFilter
   ) => Promise<void>;
   isSyncRunning?: boolean;
+  isSyncTriggering?: boolean;
 }
 
 const TYPE_LABEL: Record<GroupType, string> = {
@@ -51,6 +52,7 @@ export function GroupsView({
   onTriggerAllSync,
   onTriggerSingleGroup,
   isSyncRunning = false,
+  isSyncTriggering = false,
 }: GroupsViewProps) {
   const [groups, setGroups] = useState<FbGroup[]>([]);
   const [loading, setLoading] = useState(true);
@@ -295,13 +297,13 @@ export function GroupsView({
             <button
               type="button"
               onClick={() => onTriggerAllSync()}
-              disabled={isSyncRunning}
+              disabled={isSyncTriggering}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncRunning ? 'animate-spin' : ''}`} />
               <span>
                 {isSyncRunning
-                  ? 'กำลังสั่งดึงข้อมูล...'
+                  ? 'กำลังดึง (คลิกเพื่อปิดแท็บเดิมและดึงใหม่)'
                   : `ดึงข้อมูลทุกกลุ่ม/เพจตอนนี้ (${groups.filter((g) => g.status === 'active').length})`}
               </span>
             </button>

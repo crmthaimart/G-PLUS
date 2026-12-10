@@ -586,13 +586,13 @@ export default function App() {
                       : undefined
                   )
                 }
-                disabled={isSyncRunning}
+                disabled={triggering}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 title="สั่ง Chrome Extension ดึงโพสต์ คอมเมนต์ และตอบกลับครบตามช่วงที่กรอง (เปิด 4 แท็บ · ปิดแท็บเดิมอัตโนมัติ)"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncRunning ? 'animate-spin' : ''}`} />
                 <span>
-                  {isSyncRunning ? 'กำลังดึงข้อมูล...' : 'ดึงข้อมูลทุกกลุ่ม/เพจ'}
+                  {isSyncRunning ? 'กำลังดึง (คลิกเพื่อดึงใหม่)' : 'ดึงข้อมูลทุกกลุ่ม/เพจ'}
                 </span>
               </button>
             )}
@@ -655,6 +655,7 @@ export default function App() {
                   onTriggerAllSync={canTriggerAnySync ? triggerAllSync : undefined}
                   onFilterChange={setActiveViewFilter}
                   isSyncRunning={isSyncRunning}
+                  isSyncTriggering={triggering}
                 />
               )}
               {activeMenu === 'new_comments' && (
@@ -664,6 +665,7 @@ export default function App() {
                   onTriggerAllSync={canTriggerAnySync ? triggerAllSync : undefined}
                   onFilterChange={setActiveViewFilter}
                   isSyncRunning={isSyncRunning}
+                  isSyncTriggering={triggering}
                   onTodayCountChange={setTodayCommentCount}
                 />
               )}
@@ -675,6 +677,7 @@ export default function App() {
                   onTriggerAllSync={canTriggerAnySync ? triggerAllSync : undefined}
                   onTriggerSingleGroup={triggerSingleGroupSync}
                   isSyncRunning={isSyncRunning}
+                  isSyncTriggering={triggering}
                 />
               )}
               {activeMenu === 'keywords' && <KeywordsView canEdit={canEdit} />}
@@ -686,6 +689,7 @@ export default function App() {
                   bridge={bridge}
                   onTriggerAllSync={canTriggerAnySync ? triggerAllSync : undefined}
                   isSyncRunning={isSyncRunning}
+                  isSyncTriggering={triggering}
                 />
               )}
               {activeMenu === 'docs' && <DocsView />}

@@ -47,6 +47,7 @@ interface DashboardViewProps {
   onTriggerAllSync?: (filter?: SyncRangeFilter) => void;
   onFilterChange?: (filter: SyncRangeFilter) => void;
   isSyncRunning?: boolean;
+  isSyncTriggering?: boolean;
 }
 
 const GROUP_TYPE_LABEL: Record<GroupType, string> = {
@@ -259,6 +260,7 @@ export function DashboardView({
   onTriggerAllSync,
   onFilterChange,
   isSyncRunning = false,
+  isSyncTriggering = false,
 }: DashboardViewProps) {
   const [posts, setPosts] = useState<FbPost[]>([]);
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
@@ -517,14 +519,14 @@ export function DashboardView({
                   groupId: groupId || undefined,
                 })
               }
-              disabled={isSyncRunning}
+              disabled={isSyncTriggering}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="ดึงโพสต์และคอมเมนต์ครบทุกอันตามช่วงเวลา/กลุ่มที่กรองไว้โดยไม่ดึงซ้ำ"
+              title="ดึงโพสต์และคอมเมนต์ครบทุกอันตามช่วงเวลา/กลุ่มที่กรองไว้ (เปิด 4 แท็บ · ปิดแท็บเดิมอัตโนมัติ)"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncRunning ? 'animate-spin' : ''}`} />
               <span>
                 {isSyncRunning
-                  ? 'กำลังดึงข้อมูล...'
+                  ? 'กำลังดึง (คลิกเพื่อดึงใหม่)'
                   : groupId
                     ? 'ดึงเฉพาะกลุ่มที่กรอง'
                     : fromDate || toDate || range !== 'all'
