@@ -102,6 +102,7 @@ export interface FbPost {
   postedAt: string;
   timestampPrecision?: number;
   deepSyncedVersion?: string | null;
+  deepSyncedCommentCount?: number | null;
   scrapedAt: string;
   lastMetricSyncAt: string;
   engagementMetrics: EngagementMetrics;

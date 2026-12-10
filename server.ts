@@ -360,6 +360,7 @@ interface IncomingPostPayload {
   timestampPrecision?: number;
   metricsVerified?: boolean;
   deepSyncedVersion?: string | null;
+  deepSyncedCommentCount?: number | null;
   engagementMetrics?: {
     likes?: number;
     comments?: number;
@@ -702,6 +703,9 @@ async function processIngestedBatch(
       if (typeof item.deepSyncedVersion === 'string' && item.deepSyncedVersion.trim()) {
         existing.deepSyncedVersion = item.deepSyncedVersion.trim().slice(0, 24);
       }
+      if (typeof item.deepSyncedCommentCount === 'number' && Number.isFinite(item.deepSyncedCommentCount) && item.deepSyncedCommentCount >= 0) {
+        existing.deepSyncedCommentCount = Math.round(item.deepSyncedCommentCount);
+      }
 
       if (safeMediaUrls.length > 0) {
         existing.mediaUrls = Array.from(new Set([...(existing.mediaUrls || []), ...safeMediaUrls])).slice(0, 30);
@@ -748,6 +752,7 @@ async function processIngestedBatch(
               nextContent !== prev.content ||
               mergedMedia.length !== (prev.mediaUrls || []).length ||
               mergedStickers.length !== (prev.stickerUrls || []).length ||
+              mergedStickerLabels.length !== (prev.stickerLabels || []).length ||
               nextCreatedAt !== prev.createdAt
             ) {
               commentsChanged = true;
@@ -832,6 +837,10 @@ async function processIngestedBatch(
       deepSyncedVersion:
         typeof item.deepSyncedVersion === 'string' && item.deepSyncedVersion.trim()
           ? item.deepSyncedVersion.trim().slice(0, 24)
+          : null,
+      deepSyncedCommentCount:
+        typeof item.deepSyncedCommentCount === 'number' && Number.isFinite(item.deepSyncedCommentCount) && item.deepSyncedCommentCount >= 0
+          ? Math.round(item.deepSyncedCommentCount)
           : null,
       scrapedAt: nowIso,
       lastMetricSyncAt: nowIso,
@@ -2245,7 +2254,7 @@ app.get('/api/extension/status', requireAuth, (req, res) => {
   const tokenTail = token ? token.slice(-4) : '';
   const latestRun = db.ingestionRuns[0] ?? null;
   res.json({
-    expectedVersion: '2.2.1',
+    expectedVersion: '2.2.2',
     minCompatibleVersion: '2.1.0',
     serverOrigin: origin,
     tokenFingerprint,
@@ -2261,7 +2270,7 @@ app.options('/api/extension/verify', extensionCors);
 app.get('/api/extension/verify', extensionCors, requireExtensionToken, (_req, res) => {
   res.json({
     ok: true,
-    version: '2.2.1',
+    version: '2.2.2',
     serverTime: new Date().toISOString(),
   });
 });
@@ -2300,6 +2309,7 @@ app.get('/api/extension/group-sync-state', extensionCors, requireExtensionToken,
       capturedComments: number;
       timestampPrecision: number;
       deepSyncedVersion: string | null;
+      deepSyncedCommentCount: number | null;
       likes: number;
       shares: number;
       postedAt: string;
@@ -2315,6 +2325,7 @@ app.get('/api/extension/group-sync-state', extensionCors, requireExtensionToken,
       capturedComments: Array.isArray(p.comments) ? p.comments.length : 0,
       timestampPrecision: typeof p.timestampPrecision === 'number' ? p.timestampPrecision : 0,
       deepSyncedVersion: p.deepSyncedVersion ?? null,
+      deepSyncedCommentCount: typeof p.deepSyncedCommentCount === 'number' ? p.deepSyncedCommentCount : null,
       likes: Number(p.engagementMetrics?.likes) || 0,
       shares: Number(p.engagementMetrics?.shares) || 0,
       postedAt: p.postedAt,

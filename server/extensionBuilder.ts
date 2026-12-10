@@ -40,9 +40,9 @@ export function getExtensionFiles(serverOrigin: string, extensionToken: string):
     {
       manifest_version: 3,
       name: 'G-PLUS Facebook Group Collector',
-      version: '2.2.1',
+      version: '2.2.2',
       description:
-        'ดึงโพสต์ คอมเมนต์ และคอมเมนต์ตอบกลับทุกระดับครบทุกกลุ่มและเพจด้วยความเร็วสูง (ซ่อมโพสต์ค้างอัตโนมัติ + เลื่อนฟีดไม่สะดุด + เจาะคอมเมนต์ครบ)',
+        'ดึงโพสต์ คอมเมนต์ รูปภาพ สติกเกอร์ และคำตอบย่อยครบทุกกลุ่มและเพจด้วยความเร็วสูง (5-6 แท็บพร้อมกัน + ไม่ข้ามรูป/สติกเกอร์ + ตัดลูปซ้ำ)',
       permissions: ['storage', 'alarms', 'tabs', 'scripting', 'windows'],
       host_permissions: hostPermissions,
       background: {
@@ -50,7 +50,7 @@ export function getExtensionFiles(serverOrigin: string, extensionToken: string):
       },
       action: {
         default_popup: 'popup.html',
-        default_title: 'G-PLUS Collector v2.2.1',
+        default_title: 'G-PLUS Collector v2.2.2',
       },
       content_scripts: [
         {
@@ -74,7 +74,7 @@ export function getExtensionFiles(serverOrigin: string, extensionToken: string):
     2
   );
 
-  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.1)
+  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.2)
 const DEFAULT_CONFIG = {
   serverUrl: ${JSON.stringify(cleanOrigin)},
   extensionToken: ${JSON.stringify(extensionToken)},
@@ -481,7 +481,7 @@ async function fetchViaOpenTabFrame(cfg, apiPath, options) {
 
   if (sawTokenMismatch) {
     const tokenErr = new Error(
-      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.1 ใหม่'
+      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.2 ใหม่'
     );
     tokenErr.isHttpClientError = true;
     throw tokenErr;
@@ -571,7 +571,7 @@ async function isTabAlive(tabId) {
 async function ensureContentScript(tabId) {
   const check = await chrome.scripting.executeScript({
     target: { tabId },
-    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.1'
+    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.2'
   });
   const ready = check && check[0] && check[0].result;
   if (!ready) {
@@ -583,7 +583,7 @@ async function ensureContentScript(tabId) {
 }
 
 async function waitInitialFeed(tabId, isSinglePost = false) {
-  const deadline = Date.now() + (isSinglePost ? 12000 : 14000);
+  const deadline = Date.now() + (isSinglePost ? 10000 : 12000);
   let nudged = false;
   let firstSeenAt = 0;
 
@@ -600,7 +600,7 @@ async function waitInitialFeed(tabId, isSinglePost = false) {
           const rawCards = Array.from(document.querySelectorAll(cardSelector));
           const distinctCards = rawCards.filter((el) => {
             const aria = (el.getAttribute && el.getAttribute('aria-label')) || '';
-            if (/ความคิดเห็น|Comment|ตอบกลับ|Reply/i.test(aria) && el.getAttribute('role') === 'article') return false;
+            if (/ความคิดเห็น|ความเห็น|Comment|ตอบกลับ|Reply/i.test(aria) && el.getAttribute('role') === 'article') return false;
             return Boolean(
               el.querySelector(
                 '[data-ad-rendering-role="story_message"], [data-ad-preview="message"], a[href*="/posts/"], a[href*="/permalink/"], a[href*="story_fbid="], a[href*="multi_permalinks="], a[href*="/photo"], a[href*="/videos/"], a[href*="/reel/"]'
@@ -615,7 +615,7 @@ async function waitInitialFeed(tabId, isSinglePost = false) {
           );
           const hasCommentsMounted = Boolean(
             document.querySelector(
-              'a[href*="comment_id="], a[href*="reply_comment_id="], [aria-label*="ความคิดเห็นจาก"], [aria-label*="ความคิดเห็นของ"], [aria-label*="การตอบกลับ"], [aria-label*="Comment by"]'
+              'a[href*="comment_id="], a[href*="reply_comment_id="], [aria-label*="ความคิดเห็นจาก"], [aria-label*="ความคิดเห็นของ"], [aria-label*="ความเห็นของ"], [aria-label*="การตอบกลับ"], [aria-label*="Comment by"]'
             )
           );
           const hasLogin = Boolean(document.querySelector('form[action*="login"], input[name="pass"], #login_form'));
@@ -627,10 +627,10 @@ async function waitInitialFeed(tabId, isSinglePost = false) {
           }
           return { postCount, hasDialog, hasCommentsMounted, hasLogin };
         },
-        args: [Boolean(isSinglePost), !nudged && Date.now() > deadline - (isSinglePost ? 8500 : 9500)]
+        args: [Boolean(isSinglePost), !nudged && Date.now() > deadline - (isSinglePost ? 7000 : 8500)]
       });
       snap = res && res[0] && res[0].result;
-      if (!nudged && Date.now() > deadline - (isSinglePost ? 8500 : 9500)) {
+      if (!nudged && Date.now() > deadline - (isSinglePost ? 7000 : 8500)) {
         nudged = true;
       }
     } catch (_e) {
@@ -643,18 +643,18 @@ async function waitInitialFeed(tabId, isSinglePost = false) {
         firstSeenAt = Date.now();
       }
       if (snap.hasCommentsMounted && (snap.postCount >= 1 || snap.hasDialog)) {
-        await new Promise((r) => setTimeout(r, 220));
+        await new Promise((r) => setTimeout(r, 90));
         break;
       }
-      if (firstSeenAt && Date.now() - firstSeenAt >= 1400) break;
+      if (firstSeenAt && Date.now() - firstSeenAt >= 850) break;
     } else {
       if (snap.postCount >= 3 || snap.hasDialog) break;
       if (snap.postCount >= 1) {
         if (!firstSeenAt) firstSeenAt = Date.now();
-        if (Date.now() - firstSeenAt >= 1800) break;
+        if (Date.now() - firstSeenAt >= 900) break;
       }
     }
-    await new Promise((r) => setTimeout(r, 140));
+    await new Promise((r) => setTimeout(r, 85));
   }
 
   if (!isSinglePost) {
@@ -667,7 +667,7 @@ async function waitInitialFeed(tabId, isSinglePost = false) {
       });
     } catch (_e) {}
   }
-  await new Promise((r) => setTimeout(r, isSinglePost ? 160 : 220));
+  await new Promise((r) => setTimeout(r, isSinglePost ? 80 : 100));
 }
 
 function mergeScrapedComments(existingComments, incomingComments) {
@@ -719,16 +719,19 @@ async function runExpandRounds(tabId, maxRounds, allowModalToggle, scrollToButto
       func: (allowToggle, doScrollBtns) =>
         window.__gplusExpandComments
           ? window.__gplusExpandComments(allowToggle, doScrollBtns)
-          : { clicked: 0, sig: '', switchedFilter: false, hasBusy: false },
+          : { clicked: 0, clickedExpand: 0, clickedSeeMore: 0, sig: '', switchedFilter: false, hasBusy: false },
       args: [Boolean(allowModalToggle), Boolean(scrollToButtons)]
     });
     const out = (expRes && expRes[0] && expRes[0].result) || {
       clicked: 0,
+      clickedExpand: 0,
+      clickedSeeMore: 0,
       sig: '',
       switchedFilter: false,
       hasBusy: false
     };
     const clickedCount = typeof out === 'number' ? out : Number(out.clicked) || 0;
+    const clickedExpand = Number(out.clickedExpand) || 0;
     const sig = typeof out === 'object' && out ? String(out.sig || '') : '';
     const switchedFilter = Boolean(typeof out === 'object' && out && out.switchedFilter);
     const hasBusy = Boolean(typeof out === 'object' && out && out.hasBusy);
@@ -737,30 +740,31 @@ async function runExpandRounds(tabId, maxRounds, allowModalToggle, scrollToButto
       if (prevClickedFilter) {
         prevClickedFilter = false;
         asyncWaitRetries = 0;
-        await new Promise((r) => setTimeout(r, 950));
+        await new Promise((r) => setTimeout(r, 650));
         continue;
       }
-      const maxWaits = hasBusy ? 4 : 2;
+      const maxWaits = hasBusy ? 3 : 1;
       if ((lastActionWasExpand || hasBusy) && asyncWaitRetries < maxWaits) {
         asyncWaitRetries++;
-        await new Promise((r) => setTimeout(r, hasBusy ? 750 : 600));
+        await new Promise((r) => setTimeout(r, hasBusy ? 450 : 250));
         continue;
       }
       break;
     }
 
     asyncWaitRetries = 0;
-    lastActionWasExpand = true;
+    lastActionWasExpand = clickedExpand > 0 || switchedFilter;
     prevClickedFilter = switchedFilter;
     totalClickedAny += clickedCount;
     if (sig && sig === lastProgressSig) {
       idleAfterClick++;
-      if (idleAfterClick >= 6) break;
+      if (idleAfterClick >= 5) break;
     } else {
       idleAfterClick = 0;
     }
     lastProgressSig = sig;
-    await new Promise((r) => setTimeout(r, switchedFilter ? 750 : 280));
+    const delayMs = switchedFilter ? 520 : (clickedExpand === 0 ? 40 : 160);
+    await new Promise((r) => setTimeout(r, delayMs));
   }
   return totalClickedAny;
 }
@@ -1036,11 +1040,12 @@ async function fetchPostDeepComments(tabId, post) {
   let deepShares = null;
   let noNewScrollSteps = 0;
   let latestStillHasExpandable = false;
+  let didBottomJiggleRetry = false;
   const contentSig = cleanSnippetForMatch(post.postContent || '');
 
   function cleanSnippetForMatch(s) {
     return String(s || '')
-      .replace(/\s+/g, ' ')
+      .replace(/\\s+/g, ' ')
       .trim()
       .slice(0, 36);
   }
@@ -1054,7 +1059,7 @@ async function fetchPostDeepComments(tabId, post) {
     });
     const hoveredCount = Number(hoverRes && hoverRes[0] && hoverRes[0].result) || 0;
     if (hoveredCount > 0) {
-      await new Promise((r) => setTimeout(r, 90));
+      await new Promise((r) => setTimeout(r, 60));
     }
 
     const prevCmtSize = bestCommentsMap.size;
@@ -1141,6 +1146,7 @@ async function fetchPostDeepComments(tabId, post) {
       noNewScrollSteps++;
     } else {
       noNewScrollSteps = 0;
+      didBottomJiggleRetry = false;
     }
 
     const expectedTotal = bestPost.engagementMetrics ? Number(bestPost.engagementMetrics.comments) || 0 : 0;
@@ -1156,46 +1162,51 @@ async function fetchPostDeepComments(tabId, post) {
       break;
     }
 
+    const tryStalledJiggle = missingComments && noNewScrollSteps >= 1 && !didBottomJiggleRetry;
+    if (tryStalledJiggle) didBottomJiggleRetry = true;
+
     const scrollRes = await chrome.scripting.executeScript({
       target: { tabId },
       func: (stalled) => (window.__gplusScrollStep ? window.__gplusScrollStep(true, stalled) : { moved: false, hasBusy: false }),
-      args: [missingComments && noNewScrollSteps >= 1]
+      args: [tryStalledJiggle]
     });
     const scrollResult = (scrollRes && scrollRes[0] && scrollRes[0].result) || {};
     const moved = Boolean(scrollResult.moved);
     const scrollBusy = Boolean(scrollResult.hasBusy);
     const jiggled = Boolean(scrollResult.jiggled);
 
+    // If we hit bottom with 0 visible expanders & already tried a jiggle check, remaining gap is deleted/hidden by FB -> finish fast without wasting 20s!
     if (
       !moved &&
       !scrollBusy &&
       !latestStillHasExpandable &&
       expandClicked === 0 &&
-      noNewScrollSteps >= (missingComments ? 7 : 3)
+      noNewScrollSteps >= (missingComments ? 2 : 2)
     ) {
       break;
     }
-    if (!scrollBusy && !latestStillHasExpandable && noNewScrollSteps >= (missingComments ? 9 : 4)) {
+    if (!scrollBusy && !latestStillHasExpandable && noNewScrollSteps >= (missingComments ? 3 : 2)) {
       break;
     }
     await new Promise((r) =>
       setTimeout(
         r,
         moved
-          ? (missingComments ? 520 : 280)
-          : (scrollBusy || jiggled || (missingComments && noNewScrollSteps >= 1) ? 780 : 420)
+          ? (missingComments ? 300 : 180)
+          : (scrollBusy ? 450 : (jiggled ? 360 : 210))
       )
     );
   }
 
   const finalExpected = bestPost.engagementMetrics ? Number(bestPost.engagementMetrics.comments) || 0 : 0;
-  const isComplete = !latestStillHasExpandable && (finalExpected === 0 || bestCommentsMap.size >= finalExpected);
+  const isExhausted = !latestStillHasExpandable;
 
   return reconcilePostAndCommentTimestamps({
     ...bestPost,
     groupId: post.groupId,
     groupName: post.groupName,
-    deepSyncedVersion: isComplete ? '2.2.1' : null,
+    deepSyncedVersion: isExhausted ? '2.2.2' : null,
+    deepSyncedCommentCount: isExhausted ? finalExpected : null,
     metricsVerified: true,
     comments: Array.from(bestCommentsMap.values())
   });
@@ -1213,7 +1224,7 @@ async function ensureGroupNewestSort(tabId, isGroupTarget) {
       const clicked = Boolean(sortRes && sortRes[0] && sortRes[0].result);
       if (!clicked) break;
       switched = true;
-      await new Promise((r) => setTimeout(r, 400));
+      await new Promise((r) => setTimeout(r, 380));
     }
   } catch (_e) {}
   return switched;
@@ -1296,6 +1307,7 @@ async function scrapeTabHistory(
   await ensureContentScript(tabId);
   const switchedSort = await ensureGroupNewestSort(tabId, sourceKind !== 'page');
   if (switchedSort) {
+    await new Promise((r) => setTimeout(r, 380));
     await waitInitialFeed(tabId, false);
   }
 
@@ -1403,7 +1415,7 @@ async function scrapeTabHistory(
       });
       const resBody = (bodyExp && bodyExp[0] && bodyExp[0].result) || { clicked: 0, hovered: 0 };
       if ((Number(resBody.clicked) || 0) > 0 || (Number(resBody.hovered) || 0) > 0) {
-        await new Promise((r) => setTimeout(r, 85));
+        await new Promise((r) => setTimeout(r, 45));
       }
     } else {
       const dialogRes = await chrome.scripting.executeScript({
@@ -1561,8 +1573,9 @@ async function scrapeTabHistory(
 
     const reachedHistoryTarget =
       cutoffMs > 0 &&
-      step >= 3 &&
-      tailSlice.length >= 5 &&
+      step >= 4 &&
+      domOrderedNonPinned.length >= 6 &&
+      tailSlice.length >= 6 &&
       tailSlice.every((p) => {
         const t = Date.parse(p.postedAt);
         return !Number.isNaN(t) && t < cutoffMs;
@@ -1577,13 +1590,13 @@ async function scrapeTabHistory(
         if (window.__gplusScrollStep) {
           return window.__gplusScrollStep(true, isStalled);
         }
-        const jump = Math.max(650, Math.min(1080, Math.round((window.innerHeight || 850) * 0.88)));
+        const jump = Math.max(850, Math.min(1250, Math.round((window.innerHeight || 850) * 0.96)));
         const before = window.scrollY || 0;
         window.scrollBy({ top: jump, behavior: 'auto' });
         window.dispatchEvent(new Event('scroll'));
         return { moved: (window.scrollY || 0) > before + 5, mode: 'window' };
       },
-      args: [noDataWithMove > 0 || noDataNoMove > 0]
+      args: [noDataWithMove >= 2 || noDataNoMove >= 1]
     });
     const scrollInfo = (scrollRes && scrollRes[0] && scrollRes[0].result) || { moved: false, hasBusy: false };
     const curHeight = Number(extracted.scrollHeight) || 0;
@@ -1604,14 +1617,14 @@ async function scrapeTabHistory(
 
     const sparseNeedMorePatience =
       collectedMap.size <= 3 && (cutoffMs === 0 || !bottomOldestMs || bottomOldestMs > cutoffMs);
-    const maxNoMoveSteps = sparseNeedMorePatience ? 14 : 10;
-    const maxMoveNoDataSteps = sparseNeedMorePatience ? 18 : 14;
+    const maxNoMoveSteps = sparseNeedMorePatience ? 7 : 5;
+    const maxMoveNoDataSteps = sparseNeedMorePatience ? 10 : 7;
     if (!scrollBusy && (noDataNoMove >= maxNoMoveSteps || noDataWithMove >= maxMoveNoDataSteps)) {
       break;
     }
 
     await new Promise((r) =>
-      setTimeout(r, scrollBusy || scrollJiggled || noDataWithMove > 0 || noDataNoMove > 0 ? 850 : 340)
+      setTimeout(r, scrollBusy || scrollJiggled || noDataWithMove > 0 || noDataNoMove > 0 ? 500 : 200)
     );
   }
 
@@ -1626,11 +1639,25 @@ async function scrapeTabHistory(
       const expected = Number(reconciled.engagementMetrics?.comments) || 0;
       const captured = Array.isArray(reconciled.comments) ? reconciled.comments.length : 0;
       if (expected > 0 && captured >= expected && !reconciled.hasUnexpandedComments) {
-        reconciled.deepSyncedVersion = '2.2.1';
+        reconciled.deepSyncedVersion = '2.2.2';
+        reconciled.deepSyncedCommentCount = expected;
       }
       return reconciled;
     })
     .sort(comparePostsTimelineDesc);
+
+  const isServerPostAlreadyDeepSynced = (srv, srvCommentsCount, srvCaptured, feedHasUnexpanded = false) => {
+    if (!srv || feedHasUnexpanded) return false;
+    const ver = srv.deepSyncedVersion;
+    if (ver === '2.2.2') {
+      if (srvCaptured >= srvCommentsCount) return true;
+      if (typeof srv.deepSyncedCommentCount === 'number' && srvCommentsCount <= srv.deepSyncedCommentCount) {
+        return true;
+      }
+      return false;
+    }
+    return (ver === '2.2.1' || ver === '2.2.0') && srvCaptured >= srvCommentsCount;
+  };
 
   const buildBacklogDeepTargets = () => {
     if (!allowDeepPostNav || !serverPostState || typeof serverPostState !== 'object') return [];
@@ -1645,10 +1672,7 @@ async function scrapeTabHistory(
       const srvCaptured = Number(srv.capturedComments) || 0;
       if (srvCommentsCount <= 0) continue;
 
-      const isTrustedComplete =
-        (srv.deepSyncedVersion === '2.2.1' || srv.deepSyncedVersion === '2.2.0') &&
-        srvCaptured >= srvCommentsCount;
-      if (isTrustedComplete) continue;
+      if (isServerPostAlreadyDeepSynced(srv, srvCommentsCount, srvCaptured, false)) continue;
 
       const ts = Date.parse(srv.postedAt || '');
       const tolMs = 86400000;
@@ -1676,7 +1700,8 @@ async function scrapeTabHistory(
           comments: srvCommentsCount,
           shares: Number(srv.shares) || 0
         },
-        _missingGap: Math.max(1, srvCommentsCount - srvCaptured)
+        _missingGap: Math.max(1, srvCommentsCount - srvCaptured),
+        _isOlderBacklog: !(withinLower && withinUpper)
       };
 
       if (withinLower && withinUpper) {
@@ -1693,7 +1718,7 @@ async function scrapeTabHistory(
     inWindowTargets.sort(sortBacklog);
     olderBacklogTargets.sort(sortBacklog);
 
-    return [...inWindowTargets, ...olderBacklogTargets.slice(0, 40)].map(({ _missingGap, ...rest }) => rest);
+    return [...inWindowTargets, ...olderBacklogTargets.slice(0, 12)].map(({ _missingGap, ...rest }) => rest);
   };
 
   if (allPosts.length === 0) {
@@ -1759,20 +1784,11 @@ async function scrapeTabHistory(
           return false;
         }
 
-        // Skip tab reload ONLY when feed already has 100% of comments with zero unexpanded buttons,
-        // OR when v2.2.1/v2.2.0 already verified all comments on the server and comment count hasn't increased.
         if (expected > 0 && capturedFeed >= expected && !p.hasUnexpandedComments) {
           feedCompleteIds.add(p.postId);
           return false;
         }
-        if (
-          srv &&
-          (srv.deepSyncedVersion === '2.2.1' || srv.deepSyncedVersion === '2.2.0') &&
-          (Number(srv.capturedComments) || 0) >= expected &&
-          expected > 0 &&
-          expected <= (Number(srv.commentsCount) || 0) &&
-          !p.hasUnexpandedComments
-        ) {
+        if (isServerPostAlreadyDeepSynced(srv, expected, Number(srv && srv.capturedComments) || 0, Boolean(p.hasUnexpandedComments))) {
           feedCompleteIds.add(p.postId);
           return false;
         }
@@ -1876,7 +1892,7 @@ async function createScraperTabSession(initialUrl = 'https://www.facebook.com/')
   const extraTabs = [];
   const ownedWindowIds = [];
   const createEnsureTabs = (primaryWindowId, primaryTabId) => async (desiredCount) => {
-    const targetCount = Math.max(1, Math.min(4, Number(desiredCount) || 1));
+    const targetCount = Math.max(1, Math.min(6, Number(desiredCount) || 1));
     const alive = [];
     for (const tid of [primaryTabId, ...extraTabs]) {
       if (await isTabAlive(tid)) alive.push(tid);
@@ -2136,14 +2152,14 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
     }
 
     scraperSession = await createScraperTabSession('https://www.facebook.com/');
-    const workerTabs = await scraperSession.ensureTabs(Math.min(4, dueGroups.length));
+    const workerTabs = await scraperSession.ensureTabs(Math.min(5, dueGroups.length));
 
     let nextGroupIdx = 0;
     let finishedGroups = 0;
     let abortAllLogin = false;
     const workerStatuses = new Map();
     let lastProgressWriteMs = 0;
-    const allDeepTasks = [];
+    const rawDeepTasks = [];
 
     const publishWorkerProgress = async (workerIdx, text, force = false) => {
       if (text) {
@@ -2154,7 +2170,7 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
       const nowTick = Date.now();
       if (!force && nowTick - lastProgressWriteMs < 350) return;
       lastProgressWriteMs = nowTick;
-      const activeList = Array.from(workerStatuses.values()).slice(0, 4);
+      const activeList = Array.from(workerStatuses.values()).slice(0, 5);
       const summary =
         dueGroups.length === 1
           ? activeList[0] || ''
@@ -2169,7 +2185,7 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
       await chrome.storage.local.set({ syncProgress: summary });
     };
 
-    // Phase 1: Parallel fast feed scan across all due groups using up to 4 worker tabs
+    // Phase 1: Parallel fast feed scan across all due groups using up to 5 worker tabs
     const runFeedWorker = async (workerIdx, initialTabId) => {
       let currentTabId = initialTabId;
       while (!abortAllLogin && nextGroupIdx < dueGroups.length) {
@@ -2196,7 +2212,7 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
                 [],
                 (msgText) => publishWorkerProgress(workerIdx, msgText, false),
                 allGroups,
-                true // defer deep pass to Phase 2 global 4-tab worker pool!
+                true // defer deep pass to Phase 2 global 6-tab worker pool!
               ),
               1800000,
               'หมดเวลาในการดึงฟีดกลุ่ม ' + group.name
@@ -2210,7 +2226,7 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
             const gName = (res && res.resolvedGroupName) || group.name;
             const dTargets = Array.isArray(res && res.deepTargets) ? res.deepTargets : [];
             for (const post of dTargets) {
-              allDeepTasks.push({ groupId: gId, groupName: gName, post });
+              rawDeepTasks.push({ groupId: gId, groupName: gName, post });
             }
           } catch (err) {
             const msg = (err && err.message) || 'Scrape failed';
@@ -2238,26 +2254,43 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
       Array.from({ length: feedWorkerCount }, (_, wIdx) => runFeedWorker(wIdx, workerTabs[wIdx]))
     );
 
-    // Phase 2: Global 4-tab parallel pool for deep comment & reply extraction across all groups
+    // Prioritize 100% of IN-WINDOW deep tasks first, plus up to 45 newest/highest-gap out-of-window repairs so huge multi-group syncs finish super fast
+    const inWinDeepTasks = rawDeepTasks.filter((t) => !(t.post && t.post._isOlderBacklog));
+    const olderDeepTasks = rawDeepTasks
+      .filter((t) => Boolean(t.post && t.post._isOlderBacklog))
+      .sort((a, b) => comparePostsTimelineDesc(a.post, b.post))
+      .slice(0, dueGroups.length > 1 ? 45 : 25);
+    const allDeepTasks = [...inWinDeepTasks, ...olderDeepTasks].map((t) => {
+      if (t.post && '_isOlderBacklog' in t.post) {
+        const { _isOlderBacklog, ...cleanPost } = t.post;
+        return { ...t, post: cleanPost };
+      }
+      return t;
+    });
+
+    // Phase 2: Global 6-tab parallel pool + non-blocking pipelined ingest
     if (!abortAllLogin && allDeepTasks.length > 0) {
-      const liveDeepTabs = await scraperSession.ensureTabs(Math.min(4, Math.max(1, allDeepTasks.length)));
+      const liveDeepTabs = await scraperSession.ensureTabs(Math.min(6, Math.max(1, allDeepTasks.length)));
       let nextTaskIdx = 0;
       let completedDeepTasks = 0;
       let lastDeepProgressMs = 0;
       const groupBuffers = new Map();
+      let flushChain = Promise.resolve();
 
-      const flushGroupBuffer = async (groupIdKey, forceAllBuf = false) => {
+      const enqueueGroupFlush = (groupIdKey, forceAllBuf = false) => {
         const entry = groupBuffers.get(groupIdKey);
         if (!entry || entry.posts.length === 0) return;
         const staleMs = entry.lastFlushAt ? Date.now() - entry.lastFlushAt : 0;
-        if (!forceAllBuf && entry.posts.length < 2 && staleMs < 12000) return;
+        if (!forceAllBuf && entry.posts.length < 4 && staleMs < 10000) return;
         const batch = entry.posts.splice(0, entry.posts.length);
         entry.lastFlushAt = Date.now();
-        try {
-          const flush = await ingestPostsInChunks(cfg, entry.groupId, entry.groupName, batch);
-          totalInserted += flush.inserted;
-          totalUpdated += flush.updated;
-        } catch (_e) {}
+        flushChain = flushChain.then(async () => {
+          try {
+            const flush = await ingestPostsInChunks(cfg, entry.groupId, entry.groupName, batch);
+            totalInserted += flush.inserted;
+            totalUpdated += flush.updated;
+          } catch (_e) {}
+        });
       };
 
       const runGlobalDeepWorker = async (workerIdx, initialTabId) => {
@@ -2295,7 +2328,7 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
                   });
                 }
                 groupBuffers.get(bufKey).posts.push(reconciled);
-                await flushGroupBuffer(bufKey, false);
+                enqueueGroupFlush(bufKey, false);
               }
               break;
             } catch (deepErr) {
@@ -2306,18 +2339,18 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
                 if (!wTabId) return;
               }
               if (deepTry === 0) {
-                await new Promise((r) => setTimeout(r, 350));
+                await new Promise((r) => setTimeout(r, 260));
               }
             }
           }
 
           completedDeepTasks++;
           const nowP = Date.now();
-          if (nowP - lastDeepProgressMs >= 300 || completedDeepTasks === allDeepTasks.length) {
+          if (nowP - lastDeepProgressMs >= 250 || completedDeepTasks === allDeepTasks.length) {
             lastDeepProgressMs = nowP;
             await chrome.storage.local.set({
               syncProgress:
-                'เจาะคอมเมนต์ & ตอบกลับ (' +
+                'เจาะคอมเมนต์ & รูป/สติกเกอร์ (' +
                 completedDeepTasks +
                 '/' +
                 allDeepTasks.length +
@@ -2335,8 +2368,9 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
       );
 
       for (const bufKey of Array.from(groupBuffers.keys())) {
-        await flushGroupBuffer(bufKey, true);
+        enqueueGroupFlush(bufKey, true);
       }
+      await flushChain;
     }
 
     await chrome.storage.local.set({
@@ -2599,7 +2633,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         sendResponse({
           ok: true,
-          version: '2.2.1',
+          version: '2.2.2',
           serverUrl: cfg.serverUrl || '',
           hasToken: Boolean(tokenStr),
           tokenTail,
@@ -2639,7 +2673,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.1
+  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.2
 (function () {
   function hashId(str) {
     let h1 = 0xdeadbeef ^ str.length;
@@ -2925,7 +2959,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     let touched = 0;
     const priorityCandidates = Array.from(
       scope.querySelectorAll(
-        'a[href*="reply_comment_id="], a[href*="reply_comment_id%3D"], a[href*="comment_id="], a[href*="comment_id%3D"], a[href*="/posts/"], a[href*="/permalink/"], a[href="#"]'
+        'a[href*="reply_comment_id="], a[href*="reply_comment_id%3D"], a[href*="comment_id="], a[href*="comment_id%3D"], a[href*="/posts/"], a[href*="/permalink/"], a[href="#"], a[role="link"][tabindex="0"], span[role="link"][tabindex="0"]'
       )
     );
     const seenHover = new Set();
@@ -3110,7 +3144,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const aria = (el.getAttribute('aria-label') || '').trim();
     if (
       aria &&
-      /^(?:ความคิดเห็น(?:จาก|ของ|โดย)|ความเห็น(?:จาก|ของ|โดย)|การตอบกลับ(?:จาก|ของ|โดย|ต่อ)|ความเห็นตอบกลับ|ข้อความตอบกลับ(?:จาก|ของ|โดย|ต่อ)|รายการตอบกลับ(?:จาก|ของ|โดย|ต่อ)|ตอบกลับ(?:จาก|ของ|โดย|ต่อ|ความคิดเห็น)|แสดงความคิดเห็น(?:โดย|จาก)|Comment by|Comment from|Reply by|Reply from|Reply to)|(?:ความคิดเห็นจาก|ความคิดเห็นของ|ความคิดเห็นโดย|การตอบกลับจาก|การตอบกลับของ|การตอบกลับโดย|ความเห็นตอบกลับ|ข้อความตอบกลับจาก|ข้อความตอบกลับของ|ข้อความตอบกลับโดย|รายการตอบกลับจาก|รายการตอบกลับของ|รายการตอบกลับโดย|ตอบกลับของ|ตอบกลับจาก|ตอบกลับโดย|ตอบกลับต่อ|ตอบกลับความคิดเห็น|ได้ตอบกลับ|Comment by|Reply by|Reply to)/i.test(
+      /^(?:ความคิดเห็น(?:จาก|ของ|โดย)|ความเห็น(?:จาก|ของ|โดย)|คอมเมนต์(?:จาก|ของ|โดย)|แสดงความคิดเห็น(?:โดย|จาก)|แสดงความเห็น(?:โดย|จาก)|การตอบกลับ(?:จาก|ของ|โดย|ต่อ)|ความเห็นตอบกลับ|ข้อความตอบกลับ(?:จาก|ของ|โดย|ต่อ)|รายการตอบกลับ(?:จาก|ของ|โดย|ต่อ)|ตอบกลับ(?:จาก|ของ|โดย|ต่อ|ความคิดเห็น)|Comment by|Comment from|Reply by|Reply from|Reply to)|(?:ความคิดเห็นจาก|ความคิดเห็นของ|ความคิดเห็นโดย|ความเห็นจาก|ความเห็นของ|ความเห็นโดย|คอมเมนต์ของ|คอมเมนต์จาก|การตอบกลับจาก|การตอบกลับของ|การตอบกลับโดย|ความเห็นตอบกลับ|ข้อความตอบกลับจาก|ข้อความตอบกลับของ|ข้อความตอบกลับโดย|รายการตอบกลับจาก|รายการตอบกลับของ|รายการตอบกลับโดย|ตอบกลับของ|ตอบกลับจาก|ตอบกลับโดย|ตอบกลับต่อ|ตอบกลับความคิดเห็น|ได้ตอบกลับ|Comment by|Reply by|Reply to)/i.test(
         aria
       )
     ) {
@@ -3139,10 +3173,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const hasShareAction = Array.from(el.querySelectorAll('[role="button"], button')).some((b) =>
         /^(?:แชร์|Share)$/i.test(cleanTimeText(b.textContent || ''))
       );
-      if (!inCommentList && (!parentArt || (hasPurePostPermalink && !el.querySelector('a[href*="comment_id="], a[href*="reply_comment_id="]')))) {
-        if (hasPurePostPermalink || hasShareAction || el.hasAttribute('aria-posinset')) {
-          return false;
-        }
+      if (el.hasAttribute('aria-posinset') || hasShareAction) {
+        return false;
       }
 
       const hasCommentHref = Boolean(
@@ -3151,6 +3183,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (hasCommentHref) {
         if (inCommentList || parentArt) return true;
         if (countDistinctCommentLinkIds(el) <= 1) return true;
+      }
+      if (!inCommentList && !parentArt && hasPurePostPermalink) {
+        return false;
       }
       // Nested reply inside a parent comment or comment list even before hover hydrates comment_id href
       if (parentArt || inCommentList || (!hasPurePostPermalink && el.closest && el.closest('[role="list"]'))) {
@@ -3172,23 +3207,79 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   function extractBackgroundImageUrl(el) {
-    const bg = (el.style && el.style.backgroundImage) || window.getComputedStyle(el).backgroundImage || '';
-    const match = bg.match(/url\\(["']?(https?:\\/\\/[^"')]+)["']?\\)/i);
-    return match ? match[1] : null;
+    if (!el) return null;
+    const inlineBg = (el.style && el.style.backgroundImage) || '';
+    const compBg = window.getComputedStyle ? (window.getComputedStyle(el).backgroundImage || '') : '';
+    const candidates = [inlineBg, compBg].filter(Boolean);
+    for (const bg of candidates) {
+      const m = bg.match(/url\\(["']?(https?:\\/\\/[^"')]+)["']?\\)/i);
+      if (m && m[1]) return m[1];
+    }
+    return null;
+  }
+
+  function isStickerAttrString(raw) {
+    const s = String(raw || '').toLowerCase();
+    return s.includes('sticker') || s.includes('สติกเกอร์') || s.includes('สติ๊กเกอร์');
+  }
+
+  function isStickerUrlPattern(url) {
+    const u = String(url || '').toLowerCase();
+    return (
+      u.includes('sticker') ||
+      u.includes('/t39.1997-6/') ||
+      u.includes('/stickers/') ||
+      (u.includes('fbsbx.com') && !u.includes('giphy') && !u.includes('tenor') && !/\\.gif(?:[?#]|$)/i.test(u))
+    );
+  }
+
+  function getStickerContextInfo(el, boundaryRoot) {
+    let cur = el;
+    let isSticker = false;
+    let label = '';
+    for (let depth = 0; cur && depth < 5; depth++) {
+      const aria = (cur.getAttribute && cur.getAttribute('aria-label')) || '';
+      const alt = (cur.getAttribute && cur.getAttribute('alt')) || '';
+      const title = (cur.getAttribute && cur.getAttribute('title')) || '';
+      const testId = (cur.getAttribute && cur.getAttribute('data-testid')) || '';
+      const cls = (cur.getAttribute && cur.getAttribute('class')) || '';
+      if (
+        isStickerAttrString(aria) ||
+        isStickerAttrString(alt) ||
+        isStickerAttrString(title) ||
+        isStickerAttrString(testId) ||
+        isStickerAttrString(cls)
+      ) {
+        isSticker = true;
+        if (!label) label = (aria || alt || title || '').trim();
+      }
+      if (cur === boundaryRoot || cur === document.body) break;
+      cur = cur.parentElement;
+    }
+    const src = (el && el.getAttribute && (el.getAttribute('src') || el.getAttribute('href') || el.getAttribute('xlink:href'))) || '';
+    if (isStickerUrlPattern(src)) {
+      isSticker = true;
+      if (!label && el && el.getAttribute) {
+        label = (el.getAttribute('alt') || el.getAttribute('aria-label') || '').trim();
+      }
+    }
+    return { isSticker, label };
   }
 
   function isStickerElement(el) {
-    const aria = (el.getAttribute('aria-label') || '').toLowerCase();
-    const alt = (el.getAttribute('alt') || '').toLowerCase();
-    const src = (el.getAttribute('src') || '').toLowerCase();
-    const testId = (el.getAttribute('data-testid') || '').toLowerCase();
+    return getStickerContextInfo(el, null).isSticker;
+  }
+
+  function isMediaHostUrl(url) {
+    const u = String(url || '').toLowerCase();
     return (
-      aria.includes('sticker') ||
-      aria.includes('สติกเกอร์') ||
-      alt.includes('sticker') ||
-      alt.includes('สติกเกอร์') ||
-      testId.includes('sticker') ||
-      src.includes('sticker')
+      u.includes('scontent') ||
+      u.includes('fbcdn') ||
+      u.includes('fbsbx') ||
+      u.includes('fbexternal') ||
+      u.includes('akamaihd') ||
+      u.includes('giphy') ||
+      u.includes('tenor')
     );
   }
 
@@ -3233,7 +3324,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const seen = new Set();
     const candidates = Array.from(
       postRoot.querySelectorAll(
-        '[role="article"], [aria-label*="ความคิดเห็น"], [aria-label*="ความเห็น"], [aria-label*="การตอบกลับ"], [aria-label*="ข้อความตอบกลับ"], [aria-label*="รายการตอบกลับ"], [aria-label*="ตอบกลับ"], [aria-label*="Comment by"], [aria-label*="Comment from"], [aria-label*="Reply by"], [aria-label*="Reply to"], [aria-label*="Reply from"]'
+        '[role="article"], [aria-label*="ความคิดเห็น"], [aria-label*="ความเห็น"], [aria-label*="คอมเมนต์"], [aria-label*="การตอบกลับ"], [aria-label*="ข้อความตอบกลับ"], [aria-label*="รายการตอบกลับ"], [aria-label*="ตอบกลับ"], [aria-label*="Comment by"], [aria-label*="Comment from"], [aria-label*="Reply by"], [aria-label*="Reply to"], [aria-label*="Reply from"]'
       )
     );
     for (const el of candidates) {
@@ -3244,7 +3335,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
     }
 
-    // Fallback pass: ensure nested replies ("คอมเม้นในคอมเม้น" level 2 & level 3) rendered in plain wrappers without role="article" are NEVER missed
+    // Fallback pass: ensure nested replies ("คอมเม้นในคอมเม้น" level 2 & level 3) and sticker/photo-only comments rendered in plain wrappers are NEVER missed
     const commentLinks = Array.from(
       postRoot.querySelectorAll(
         'a[href*="reply_comment_id="], a[href*="reply_comment_id%3D"], a[href*="comment_id="], a[href*="comment_id%3D"]'
@@ -3270,7 +3361,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
       }
 
-      // Walk up from cl to find the largest dedicated container wrapping ONLY this single comment/reply (and not its parent/siblings)
       let bestWrapper = null;
       let cur = cl.parentElement;
       for (let depth = 0; cur && cur !== postRoot && cur !== innermostRoot && depth < 8; depth++) {
@@ -3279,8 +3369,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (cur.querySelector('[data-ad-rendering-role="story_message"], [data-ad-preview="message"]')) break;
         const distinctCount = countDistinctCommentLinkIds(cur);
         if (distinctCount > 1) break;
-        const hasAuthorOrBody = Boolean(cur.querySelector('a[href], div[dir="auto"], span[dir="auto"]'));
-        if (distinctCount <= 1 && hasAuthorOrBody) {
+        const hasAuthorOrBodyOrMedia = Boolean(
+          cur.querySelector('a[href], div[dir="auto"], span[dir="auto"], img, video, [style*="background-image"], [aria-label*="สติกเกอร์"], [aria-label*="sticker" i]')
+        );
+        if (distinctCount <= 1 && hasAuthorOrBodyOrMedia) {
           bestWrapper = cur;
         }
         cur = cur.parentElement;
@@ -3291,7 +3383,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
     }
 
-    // Sort roots in strict DOM document order
     roots.sort((a, b) => {
       if (a === b) return 0;
       const pos = a.compareDocumentPosition(b);
@@ -3313,45 +3404,139 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const stickerSet = new Set();
     const stickerLabelSet = new Set();
 
-    const imgs = Array.from(container.querySelectorAll('img[src], video[src], video[poster]'));
-    for (const el of imgs) {
-      if (commentRoots && isNodeInsideComment(el, commentRoots)) continue;
-      const src = el.getAttribute('src') || el.getAttribute('poster') || '';
-      if (!src.startsWith('http')) continue;
-      if (src.includes('emoji.php') || src.includes('/rsrc.php/')) {
-        if (!isStickerElement(el)) continue;
+    const pickFirstHttpAttr = (el, attrs) => {
+      for (const attr of attrs) {
+        const v = attr === 'currentSrc' ? el.currentSrc : (el.getAttribute && el.getAttribute(attr));
+        if (typeof v === 'string' && /^https?:\\/\\//i.test(v.trim())) {
+          return v.trim();
+        }
       }
+      return '';
+    };
+
+    const isInsideReactionSummary = (el) =>
+      Boolean(
+        el.closest &&
+          el.closest(
+            '[aria-label*="ความรู้สึก"], [aria-label*="Who reacted"], [aria-label*="reactions" i], [role="toolbar"]'
+          )
+      );
+
+    const hasMediaAttachmentCue = (el) =>
+      Boolean(
+        el.closest &&
+          el.closest(
+            'a[href*="/photo"], a[href*="fbid="], [data-visualcompletion="media-vc-image"], [aria-label*="รูปภาพ" i], [aria-label*="photo" i], [aria-label*="GIF" i], [aria-label*="วิดีโอ" i], [aria-label*="video" i]'
+          )
+      );
+
+    const isAvatarLikeNode = (el, src, w, h, hasMediaCue) => {
+      if (hasMediaCue) return false;
+      const srcLower = src.toLowerCase();
+      if (/t39\\.1997-6|sticker|gif/i.test(srcLower)) return false;
+      const a = el.closest && el.closest('a[href]');
+      if (a) {
+        const ah = a.getAttribute('href') || '';
+        if (isProfileHref(ah) && !ah.includes('/photo') && !ah.includes('fbid=')) {
+          if (w === 0 || (w <= 72 && h <= 72)) return true;
+        }
+      }
+      if (w > 0 && w <= 42 && h > 0 && h <= 42) return true;
+      return false;
+    };
+
+    const mediaNodes = Array.from(container.querySelectorAll('img, video'));
+    for (const el of mediaNodes) {
+      if (commentRoots && isNodeInsideComment(el, commentRoots)) continue;
+      const isVideo = el.tagName.toLowerCase() === 'video';
+      const src = isVideo
+        ? pickFirstHttpAttr(el, ['poster', 'src', 'currentSrc', 'data-src'])
+        : pickFirstHttpAttr(el, ['src', 'currentSrc', 'data-src']);
+      if (!src) continue;
+      if (isInsideReactionSummary(el)) continue;
+
+      const stickerCtx = getStickerContextInfo(el, container);
+      if (stickerCtx.isSticker || isStickerUrlPattern(src)) {
+        stickerSet.add(src);
+        if (stickerCtx.label) stickerLabelSet.add(stickerCtx.label);
+        continue;
+      }
+
+      if (src.includes('emoji.php')) continue;
 
       const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
       const w = el.naturalWidth || rect.width || 0;
       const h = el.naturalHeight || rect.height || 0;
+      const mediaCue = hasMediaAttachmentCue(el);
 
-      if (isStickerElement(el)) {
-        stickerSet.add(src);
-        const label = (el.getAttribute('alt') || el.getAttribute('aria-label') || '').trim();
-        if (label) stickerLabelSet.add(label);
-        continue;
+      if (src.includes('/rsrc.php/')) {
+        if (!mediaCue && (w === 0 || (w <= 44 && h <= 44))) continue;
       }
+      if (isAvatarLikeNode(el, src, w, h, mediaCue)) continue;
 
-      if (w > 0 && w <= 48 && h > 0 && h <= 48) continue;
-      if (el.closest('a[aria-hidden="true"]') && w > 0 && w <= 64) continue;
-      if (src.includes('scontent') || src.includes('fbcdn') || el.tagName.toLowerCase() === 'video') {
+      if (isVideo || mediaCue || isMediaHostUrl(src)) {
         mediaSet.add(src);
       }
     }
 
+    // Collect CSS background-image stickers & nested sticker wrappers (e.g. aria-label on wrapper + background-image on child div)
     const bgNodes = Array.from(
       container.querySelectorAll(
-        '[aria-label*="sticker" i], [aria-label*="สติกเกอร์"], [role="img"][style*="background-image"]'
+        '[style*="background-image"], [aria-label*="sticker" i], [aria-label*="สติกเกอร์"], [aria-label*="สติ๊กเกอร์"], [data-testid*="sticker" i], [role="img"]'
       )
     );
     for (const node of bgNodes) {
       if (commentRoots && isNodeInsideComment(node, commentRoots)) continue;
-      const bgUrl = extractBackgroundImageUrl(node);
-      if (bgUrl && bgUrl.startsWith('http')) {
-        stickerSet.add(bgUrl);
-        const label = (node.getAttribute('aria-label') || '').trim();
-        if (label) stickerLabelSet.add(label);
+      if (isInsideReactionSummary(node)) continue;
+
+      let stickerCtx = getStickerContextInfo(node, container);
+      const urlsToCheck = [];
+      const ownBg = extractBackgroundImageUrl(node);
+      if (ownBg) urlsToCheck.push({ el: node, url: ownBg });
+
+      if (stickerCtx.isSticker && urlsToCheck.length === 0 && node.querySelectorAll) {
+        for (const kid of node.querySelectorAll('div, span, i')) {
+          const kidBg = extractBackgroundImageUrl(kid);
+          if (kidBg) urlsToCheck.push({ el: kid, url: kidBg });
+        }
+      }
+
+      for (const entry of urlsToCheck) {
+        const bgUrl = entry.url;
+        if (!bgUrl || !bgUrl.startsWith('http')) continue;
+        if (bgUrl.includes('emoji.php')) continue;
+        const rect = entry.el.getBoundingClientRect ? entry.el.getBoundingClientRect() : { width: 0, height: 0 };
+        const w = rect.width || 0;
+        const h = rect.height || 0;
+
+        if (stickerCtx.isSticker || isStickerUrlPattern(bgUrl) || (bgUrl.includes('/rsrc.php/') && w >= 44 && h >= 44)) {
+          stickerSet.add(bgUrl);
+          if (stickerCtx.label) stickerLabelSet.add(stickerCtx.label);
+          continue;
+        }
+
+        if (bgUrl.includes('/rsrc.php/')) continue;
+        const mediaCue = hasMediaAttachmentCue(entry.el);
+        if (!isAvatarLikeNode(entry.el, bgUrl, w, h, mediaCue) && isMediaHostUrl(bgUrl)) {
+          mediaSet.add(bgUrl);
+        }
+      }
+    }
+
+    // Also inspect SVG <image> inside explicit sticker/photo wrappers (never user profile avatars)
+    const svgImages = Array.from(container.querySelectorAll('svg image'));
+    for (const sImg of svgImages) {
+      if (commentRoots && isNodeInsideComment(sImg, commentRoots)) continue;
+      if (isInsideReactionSummary(sImg)) continue;
+      const href = pickFirstHttpAttr(sImg, ['href', 'xlink:href']);
+      if (!href) continue;
+      const stickerCtx = getStickerContextInfo(sImg, container);
+      const mediaCue = hasMediaAttachmentCue(sImg);
+      if (stickerCtx.isSticker || isStickerUrlPattern(href)) {
+        stickerSet.add(href);
+        if (stickerCtx.label) stickerLabelSet.add(stickerCtx.label);
+      } else if (mediaCue && isMediaHostUrl(href)) {
+        mediaSet.add(href);
       }
     }
 
@@ -3590,21 +3775,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const primaryFeeds = Array.from(
       document.querySelectorAll('[role="feed"], [data-pagelet="GroupFeed"], [data-pagelet="ProfileTimeline"]')
     );
+    const cardQ =
+      '[aria-posinset], [data-pagelet^="FeedUnit_"], [data-pagelet^="TimelineFeedUnit_"], [data-ad-rendering-role="story_message"], [role="article"]';
     let bestPrimary = null;
     let bestPrimaryScore = 0;
     for (const sc of primaryFeeds) {
       if (!sc || !sc.querySelectorAll) continue;
-      const score = sc.querySelectorAll(
-        '[aria-posinset], [data-pagelet^="FeedUnit_"], [data-pagelet^="TimelineFeedUnit_"], [data-ad-rendering-role="story_message"], [role="article"]'
-      ).length;
+      const score = sc.querySelectorAll(cardQ).length;
       if (score >= bestPrimaryScore && score > 0) {
         bestPrimaryScore = score;
         bestPrimary = sc;
       }
     }
-    if (bestPrimary) return bestPrimary;
-
     const mainEl = document.querySelector('[role="main"]');
+    if (mainEl && mainEl.querySelectorAll) {
+      const mainScore = mainEl.querySelectorAll(cardQ).length;
+      if (!bestPrimary || mainScore > bestPrimaryScore + 1) {
+        return mainEl;
+      }
+    }
+    if (bestPrimary) return bestPrimary;
     if (mainEl) return mainEl;
     return document.body || document;
   }
@@ -3849,13 +4039,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               sc.scrollTop = Math.max(0, sc.scrollTop - 240);
               sc.dispatchEvent(new Event('scroll'));
               didJiggle = true;
-              await waitMs(180);
+              await waitMs(110);
             }
             sc.scrollTop = atBottom
               ? sc.scrollHeight
-              : sc.scrollTop + Math.max(480, Math.round(sc.clientHeight * 0.85));
+              : sc.scrollTop + Math.max(540, Math.round(sc.clientHeight * 0.92));
             sc.dispatchEvent(new Event('scroll'));
-            if (didJiggle) await waitMs(80);
+            if (didJiggle) await waitMs(50);
             if (sc.scrollTop > before + 5 || didJiggle) {
               return {
                 moved: sc.scrollTop > before + 5,
@@ -3896,13 +4086,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               pane.scrollTop = Math.max(0, pane.scrollTop - 240);
               pane.dispatchEvent(new Event('scroll'));
               didJiggle = true;
-              await waitMs(180);
+              await waitMs(110);
             }
             pane.scrollTop = atBottom
               ? pane.scrollHeight
-              : pane.scrollTop + Math.max(480, Math.round(pane.clientHeight * 0.85));
+              : pane.scrollTop + Math.max(540, Math.round(pane.clientHeight * 0.92));
             pane.dispatchEvent(new Event('scroll'));
-            if (didJiggle) await waitMs(80);
+            if (didJiggle) await waitMs(50);
             if (pane.scrollTop > before + 5 || didJiggle) {
               return {
                 moved: pane.scrollTop > before + 5,
@@ -3923,20 +4113,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       (document.scrollingElement && document.scrollingElement.scrollTop) ||
       document.documentElement.scrollTop ||
       0;
-    const stepPx = Math.max(650, Math.min(1080, Math.round((window.innerHeight || 850) * 0.88)));
+    const stepPx = Math.max(850, Math.min(1250, Math.round((window.innerHeight || 850) * 0.96)));
     let didWinJiggle = false;
     if (isStalled && beforeWin > 20) {
       window.scrollBy(0, -260);
       window.dispatchEvent(new Event('scroll'));
       didWinJiggle = true;
-      await waitMs(180);
+      await waitMs(110);
       const targetY = Math.min(
         document.body ? document.body.scrollHeight : beforeWin + stepPx,
-        beforeWin + stepPx + 220
+        beforeWin + stepPx + 240
       );
       window.scrollTo({ top: targetY, behavior: 'auto' });
       window.dispatchEvent(new Event('scroll'));
-      await waitMs(80);
+      await waitMs(50);
     } else {
       window.scrollBy({ top: stepPx, behavior: 'auto' });
       window.dispatchEvent(new Event('scroll'));
@@ -3969,11 +4159,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           cur.scrollTop = Math.max(0, cur.scrollTop - 240);
           cur.dispatchEvent(new Event('scroll'));
           didContainerJiggle = true;
-          await waitMs(180);
+          await waitMs(110);
         }
         cur.scrollTop += stepPx;
         cur.dispatchEvent(new Event('scroll'));
-        if (didContainerJiggle) await waitMs(80);
+        if (didContainerJiggle) await waitMs(50);
         if (cur.scrollTop > prevTop + 8 || didContainerJiggle) {
           return {
             moved: cur.scrollTop > prevTop + 8,
@@ -4102,7 +4292,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       '|' +
       '(?:ดู|แสดง|โหลด)(?:อีก\\\\s*)?\\\\d+\\\\s*(?:รายการ|ข้อความ|ครั้ง)?\\\\s*' + COMMENT_ONLY_NOUN + '(?:\\\\s*' + COMMENT_EXPANDER_SUFFIX + ')*' +
       '|' +
-      '(?:ดู|แสดง|โหลด)(?:อีก\\\\s*)?(?:ทั้งหมด|ทั้ง)\\\\s*\\\\d+\\\\s*(?:รายการ|ข้อความ)?\\\\s*' + COMMENT_ONLY_NOUN +
+      '(?:ดู|แสดง|โหลด)(?:อีก\\\\s*)?(?:ทั้งหมด|ทั้ง)\\\\s*\\\\d*\\\\s*(?:รายการ|ข้อความ)?\\\\s*' + COMMENT_ONLY_NOUN +
       '|' +
       '(?:ดู|แสดง|โหลด)(?:อีก\\\\s*)?\\\\d*\\\\s*(?:ทั้งหมด\\\\s*\\\\d*\\\\s*|ทั้ง\\\\s*\\\\d*\\\\s*)?' + COMMENT_ONLY_NOUN + '\\\\s*' + COMMENT_EXPANDER_SUFFIX +
       '|' +
@@ -4113,6 +4303,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       '\\\\d+\\\\s*(?:รายการตอบกลับ|การตอบกลับ|ข้อความตอบกลับ|คำตอบ|ตอบกลับ|more\\\\s+comments?|more\\\\s+repl(?:y|ies)|repl(?:y|ies))(?:\\\\s*(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|ทั้งหมด))?' +
       '|' +
       '(?:ตอบกลับ|ได้ตอบกลับ)(?:แล้ว|ความคิดเห็นนี้)?\\\\s*(?:[·•]\\\\s*)?(?:\\\\d+\\\\s*(?:รายการตอบกลับ|การตอบกลับ|ข้อความตอบกลับ|คำตอบ|ข้อความ|รายการ|ตอบกลับ)|(?:ดู|แสดง)\\\\s*(?:รายการตอบกลับ|การตอบกลับ|ข้อความตอบกลับ|คำตอบ|ตอบกลับ))' +
+      '|' +
+      '.+\\\\s+(?:ได้ตอบกลับ|ตอบกลับแล้ว)$' +
       '|' +
       '(?:(?:ความคิดเห็น|ความเห็น)(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|ที่ถูกซ่อน|ที่ซ่อนอยู่|ที่อาจเป็นสแปม)|(?:การตอบกลับ|รายการตอบกลับ|ข้อความตอบกลับ|คำตอบ)(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|ทั้งหมด|ที่ถูกซ่อน|ที่ซ่อนอยู่|ที่อาจเป็นสแปม))' +
       '|' +
@@ -4130,13 +4322,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     /^(?:ซ่อน(?:ความคิดเห็น|การตอบกลับ|รายการตอบกลับ|ข้อความตอบกลับ)?|ตอบกลับ|แสดงความคิดเห็น|เขียนความคิดเห็น|เขียนตอบกลับ|Reply|Comment|Write a comment|Write a reply|Hide\\s+(?:comments?|repl(?:y|ies)))$/i;
 
   const COMMENT_FILTER_BTN_RE =
-    /^(?:(?:เรียง(?:ลำดับ)?ตาม|Sort\\s+by)\\s*[:：]?\\s*)?(?:เกี่ยวข้องมากที่สุด|ความคิดเห็นที่เกี่ยวข้องมากที่สุด|ความเห็นที่เกี่ยวข้องมากที่สุด|ความคิดเห็นที่มีความเกี่ยวข้องมากที่สุด|ความคิดเห็นที่เกี่ยวข้องที่สุด|ความคิดเห็นที่เกี่ยวข้อง|ความคิดเห็นยอดนิยม|ความเห็นยอดนิยม|ความคิดเห็นที่มีส่วนร่วมมากที่สุด|ยอดนิยม|Most relevant|Top comments|Relevant)(?:\\s*[▾▼])?(?:\\s*(?:แสดง|ระบบ|ค่าเริ่มต้น).*)?$/i;
+    /^(?:(?:เรียง(?:ลำดับ)?ตาม|Sort\\s+by)\\s*[:：]?\\s*)?(?:เกี่ยวข้องมากที่สุด|เกี่ยวข้องที่สุด|ความคิดเห็นที่เกี่ยวข้องมากที่สุด|ความเห็นที่เกี่ยวข้องมากที่สุด|ความคิดเห็นที่มีความเกี่ยวข้องมากที่สุด|ความคิดเห็นที่เกี่ยวข้องที่สุด|ความเห็นที่เกี่ยวข้องที่สุด|ความคิดเห็นที่เกี่ยวข้อง|ความคิดเห็นยอดนิยม|ความเห็นยอดนิยม|ความคิดเห็นเด่น|ความเห็นเด่น|ความคิดเห็นที่มีส่วนร่วมมากที่สุด|ยอดนิยม|Most relevant|Top comments|Relevant)(?:\\s*[▾▼])?(?:\\s*(?:แสดง|ระบบ|ค่าเริ่มต้น).*)?$/i;
 
   const ACTIVE_FILTER_LABEL_RE =
     /^(?:(?:แสดง|เลือก)\\s*)?(?:ความคิดเห็นทั้งหมด|ความเห็นทั้งหมด|All comments|ใหม่ล่าสุด|Newest|Most recent)(?:\\s*[▾▼]|\\s*(?:แสดง|ค่าเริ่มต้น|รวมทั้ง|Including).*)?$/i;
 
   const SEE_MORE_BTN_RE =
-    /^(?:[….\\u00A0\\u200B-\\u200F\\s]*)(?:ดูเพิ่มเติม|ดูข้อความเพิ่มเติม|ดูข้อความทั้งหมด|อ่านเพิ่มเติม|แสดงเพิ่มเติม|See more|Read more|View more|Show more)(?:[….\\u00A0\\u200B-\\u200F\\s]*)$/i;
+    /^(?:[….\\u00A0\\u200B-\\u200F\\s]*)(?:ดูเพิ่มเติม|ดูข้อความเพิ่มเติม|ดูข้อความทั้งหมด|อ่านเพิ่มเติม|อ่านต่อ|แสดงเพิ่มเติม|See more|Read more|View more|Show more)(?:[….\\u00A0\\u200B-\\u200F\\s]*)$/i;
 
   function buildExpandProgressSignature(scope) {
     const cmtCount = scope.querySelectorAll(
@@ -4178,6 +4370,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   function expandComments(allowModalToggle = false, scrollToButtons = false) {
     let clicked = 0;
+    let clickedExpand = 0;
+    let clickedSeeMore = 0;
     let switchedFilter = false;
     const skipScroll = !scrollToButtons;
 
@@ -4237,17 +4431,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (fb.dataset) fb.dataset.gplusFilterClicks = '2';
       }
     };
+    const isMenuItemAlreadyChecked = (mi) =>
+      mi.getAttribute('aria-checked') === 'true' || mi.getAttribute('aria-selected') === 'true';
+
     for (const mi of menuItems) {
       if (mi.dataset && mi.dataset.gplusExpanded === '1') continue;
+      if (isMenuItemAlreadyChecked(mi)) continue;
       const txt = readSpacedDomText(mi);
       if (/^(?:(?:แสดง|เลือก)\\s*)?(?:ความคิดเห็นทั้งหมด|ความเห็นทั้งหมด|ดูความคิดเห็นทั้งหมด|ทั้งหมด|All comments)/i.test(txt)) {
         if (mi.dataset) mi.dataset.gplusExpanded = '1';
         markOpenFilterButtonsDone();
         dispatchReactClick(mi, skipScroll);
         clicked++;
+        clickedExpand++;
         switchedFilter = true;
         return {
           clicked,
+          clickedExpand,
+          clickedSeeMore,
           switchedFilter,
           sig: buildExpandProgressSignature(expandScope),
           hasBusy: hasActiveCommentLoader(expandScope)
@@ -4256,15 +4457,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     for (const mi of menuItems) {
       if (mi.dataset && mi.dataset.gplusExpanded === '1') continue;
+      if (isMenuItemAlreadyChecked(mi)) {
+        if (mi.dataset) mi.dataset.gplusExpanded = '1';
+        continue;
+      }
       const txt = readSpacedDomText(mi);
       if (/^(?:(?:แสดง|เลือก)\\s*)?(?:ใหม่ล่าสุด|ล่าสุด|Newest|Most recent)/i.test(txt)) {
         if (mi.dataset) mi.dataset.gplusExpanded = '1';
         markOpenFilterButtonsDone();
         dispatchReactClick(mi, skipScroll);
         clicked++;
+        clickedExpand++;
         switchedFilter = true;
         return {
           clicked,
+          clickedExpand,
+          clickedSeeMore,
           switchedFilter,
           sig: buildExpandProgressSignature(expandScope),
           hasBusy: hasActiveCommentLoader(expandScope)
@@ -4289,9 +4497,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (btn.dataset) btn.dataset.gplusFilterClicks = String(tries + 1);
       safeTriggerInlineExpand(btn, skipScroll);
       clicked++;
+      clickedExpand++;
       switchedFilter = true;
       return {
         clicked,
+        clickedExpand,
+        clickedSeeMore,
         switchedFilter,
         sig: buildExpandProgressSignature(expandScope),
         hasBusy: hasActiveCommentLoader(expandScope)
@@ -4337,9 +4548,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return !wrapsHigherSpecChild;
     });
 
-    let seeMoreClicks = 0;
     for (const item of buttons) {
-      if (clicked >= 70) break;
+      if (clicked >= 80) break;
       const btn = item.el;
       if (btn.tagName === 'A') {
         const hrefVal = btn.getAttribute('href') || '';
@@ -4361,12 +4571,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const isPostOrCommentBtn = Boolean(
           btn.closest('[role="article"], [aria-posinset], [data-pagelet^="FeedUnit_"], [data-pagelet^="TimelineFeedUnit_"], [role="dialog"], [role="main"], [role="complementary"]')
         );
-        if (!isPostOrCommentBtn || expandClicks >= 3 || seeMoreClicks >= 40) continue;
+        if (!isPostOrCommentBtn || expandClicks >= 3 || clickedSeeMore >= 50) continue;
         if (btn.dataset) {
           btn.dataset.gplusExpandClicks = String(expandClicks + 1);
         }
         safeTriggerInlineExpand(btn, skipScroll);
-        seeMoreClicks++;
+        clickedSeeMore++;
         clicked++;
         continue;
       }
@@ -4377,6 +4587,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           btn.dataset.gplusExpandClicks = String(expandClicks + 1);
         }
         safeTriggerInlineExpand(btn, skipScroll);
+        clickedExpand++;
         clicked++;
       }
     }
@@ -4401,6 +4612,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           ) {
             if (btn.dataset) btn.dataset.gplusToggleComments = '1';
             safeTriggerInlineExpand(btn, false);
+            clickedExpand++;
             clicked++;
             break;
           }
@@ -4410,6 +4622,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     return {
       clicked,
+      clickedExpand,
+      clickedSeeMore,
       switchedFilter,
       sig: buildExpandProgressSignature(expandScope),
       hasBusy: hasActiveCommentLoader(expandScope)
@@ -4950,18 +5164,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     const isUnexpandedFilterLabel = (t) =>
-      COMMENT_FILTER_BTN_RE.test(t) && !/^(?:ความคิดเห็นทั้งหมด|All comments)$/i.test(t);
-    const hasUnexpandedPostBtns = Array.from(
+      COMMENT_FILTER_BTN_RE.test(t) && !/^(?:ความคิดเห็นทั้งหมด|ความเห็นทั้งหมด|All comments)$/i.test(t);
+    const controlNodesForExpand = Array.from(
       postRoot.querySelectorAll('[role="button"], [role="link"], button, a[href], [tabindex="0"]')
-    ).some((el) => {
+    );
+    const hasExplicitPostExp = controlNodesForExpand.some((el) => {
       if (!isElementVisible(el)) return false;
       const txt = readSpacedDomText(el);
       const aria = cleanTimeText(el.getAttribute('aria-label') || '');
-      if (ACTIVE_FILTER_LABEL_RE.test(txt) || (!txt && aria && ACTIVE_FILTER_LABEL_RE.test(aria))) return false;
       const isExp = EXPAND_CONTROL_RE.test(txt) || (aria && EXPAND_CONTROL_RE.test(aria));
-      if (!isExp && !isUnexpandedFilterLabel(txt) && (HIDE_CONTROL_RE.test(txt) || HIDE_CONTROL_RE.test(aria))) return false;
-      return isExp || isUnexpandedFilterLabel(txt);
+      if (!isExp && (HIDE_CONTROL_RE.test(txt) || HIDE_CONTROL_RE.test(aria))) return false;
+      return isExp;
     });
+    const hasRelevantFilterLabel =
+      (commentCount > 0 || (commentRoots && commentRoots.length > 0)) &&
+      controlNodesForExpand.some((el) => isElementVisible(el) && isUnexpandedFilterLabel(readSpacedDomText(el)));
     const hasTruncatedCommentSeeMore = (commentRoots || []).some((cr) =>
       Array.from(cr.querySelectorAll('[role="button"], [role="link"], button, a[href], [tabindex="0"]')).some((el) => {
         if (!isElementVisible(el)) return false;
@@ -4970,7 +5187,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return SEE_MORE_BTN_RE.test(txt) || (!txt && aria && SEE_MORE_BTN_RE.test(aria));
       })
     );
-    const hasUnexpandedComments = hasUnexpandedPostBtns || hasTruncatedCommentSeeMore;
+    const hasUnexpandedComments = hasExplicitPostExp || hasRelevantFilterLabel || hasTruncatedCommentSeeMore;
 
     return {
       likes: likeCount,
@@ -5234,8 +5451,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       seen.add(postId);
 
       const fullText = postRoot.innerText || '';
-      const headSnippet = fullText.slice(0, 140);
-      const isPinned = domIdx <= 1 && /ปักหมุด|โพสต์แนะนำ|Pinned|Featured/i.test(headSnippet);
+      const headSnippet = fullText.slice(0, 180);
+      const isPinned = domIdx <= 10 && /ปักหมุด|โพสต์แนะนำ|Pinned|Featured/i.test(headSnippet);
 
       const metrics = extractEngagementCounts(postRoot, commentRoots);
       const ts = extractPostTimestamp(postRoot, commentRoots);
@@ -5244,7 +5461,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const shareCount = metrics.shares;
 
       const commentSig = comments
-        .map((c) => c.commentId + ':' + (c.content || '').length + ':' + (c.timestampPrecision || 0))
+        .map(
+          (c) =>
+            c.commentId +
+            ':' +
+            (c.content || '').length +
+            ':' +
+            (c.mediaUrls ? c.mediaUrls.length : 0) +
+            ':' +
+            (c.stickerUrls ? c.stickerUrls.length : 0) +
+            ':' +
+            (c.timestampPrecision || 0)
+        )
         .join(',');
       const snapshot = [
         postUrl,
@@ -5263,6 +5491,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (window.__gplusSnapshots[postId] === snapshot) continue;
       window.__gplusSnapshots[postId] = snapshot;
 
+      const isPostCmtComplete = !metrics.hasUnexpandedComments && comments.length >= commentCount;
       posts.push({
         postId,
         groupId,
@@ -5280,7 +5509,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         timestampPrecision: ts.precision,
         hasUnexpandedComments: metrics.hasUnexpandedComments || commentCount > comments.length,
         metricsVerified: true,
-        deepSyncedVersion: !metrics.hasUnexpandedComments && comments.length >= commentCount ? '2.2.1' : null,
+        deepSyncedVersion: isPostCmtComplete ? '2.2.2' : null,
+        deepSyncedCommentCount: isPostCmtComplete ? commentCount : null,
         feedOrder: domIdx,
         isPinned,
         engagementMetrics: {
@@ -5324,7 +5554,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     };
   }
 
-  window.__gplusVersion = '2.2.1';
+  window.__gplusVersion = '2.2.2';
   window.__gplusHoverHydrate = hoverHydrateMetadata;
   window.__gplusEnsureNewestFeedSort = ensureNewestFeedSort;
   window.__gplusExpandComments = expandComments;
@@ -5370,8 +5600,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>G-PLUS Collector v2.2.1</h1>
-  <p>ดึงโพสต์ คอมเมนต์ และคำตอบย่อยครบทุกกลุ่มและเพจด้วยความเร็วสูง (4 แท็บพร้อมกัน + ซ่อมโพสต์ค้างอัตโนมัติ)</p>
+  <h1>G-PLUS Collector v2.2.2</h1>
+  <p>ดึงโพสต์ คอมเมนต์ รูปภาพ สติกเกอร์ และคำตอบย่อยครบทุกกลุ่มและเพจด้วยความเร็วสูง (5-6 แท็บพร้อมกัน)</p>
 
   <label>G-PLUS Server URL</label>
   <input id="serverUrl" type="url" />
@@ -5410,7 +5640,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     <button id="syncAllBtn" class="secondary">ซิงค์ทุกกลุ่มที่เปิดใช้งาน</button>
   </div>
 
-  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.1</div>
+  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.2</div>
   <div id="meta" class="meta"></div>
   <script src="popup.js"></script>
 </body>
@@ -5428,7 +5658,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   function renderMeta(cfg) {
     const parts = [];
-    parts.push('v2.2.1 · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน' : 'ปิด'));
+    parts.push('v2.2.2 · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน' : 'ปิด'));
     if (cfg.lastSyncAt) {
       parts.push('ล่าสุด: ' + new Date(cfg.lastSyncAt).toLocaleString('th-TH'));
     }
@@ -5514,7 +5744,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (chrome.runtime.lastError) {
         statusEl.textContent = 'เกิดข้อผิดพลาด: ' + chrome.runtime.lastError.message;
       } else if (resp && resp.started) {
-        statusEl.textContent = 'กำลังเลื่อนฟีดและเจาะคอมเมนต์ทุกโพสต์โดยไม่ข้าม (ติดตามผลบนเว็บ G-PLUS ได้ทันที)';
+        statusEl.textContent = 'กำลังเลื่อนฟีดและเจาะคอมเมนต์ รูปภาพ และสติกเกอร์ทุกโพสต์โดยไม่ข้าม';
       }
     });
   });
@@ -5533,7 +5763,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.1)
+  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.2)
 (function () {
   let pendingConfigResolvers = [];
 
@@ -5605,7 +5835,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (!chrome.runtime.lastError && diag && diag.ok) {
             emitBridgePayload({
               connected: true,
-              version: diag.version || '2.2.1',
+              version: diag.version || '2.2.2',
               serverUrl: diag.serverUrl || null,
               hasToken: Boolean(diag.hasToken),
               tokenTail: diag.tokenTail || null,
@@ -5637,7 +5867,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             .then((state) => {
               emitBridgePayload({
                 connected: true,
-                version: '2.2.1',
+                version: '2.2.2',
                 serverUrl: state.serverUrl || null,
                 syncState: state.syncState || 'idle',
                 syncProgress: state.syncProgress || '',
@@ -5806,19 +6036,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'manifest.json',
       language: 'json',
-      description: 'Manifest V3 permission and content-script configuration (v2.2.1)',
+      description: 'Manifest V3 permission and content-script configuration (v2.2.2)',
       content: manifestJson,
     },
     {
       filename: 'background.js',
       language: 'javascript',
-      description: 'High-Speed Auto-Sync v2.2.1 with backlog self-healing, non-stalling async scroll, GraphQL wait handling & full deep verification',
+      description: 'High-Speed Auto-Sync v2.2.2 with 5-6 parallel workers, pipelined ingest, deleted-comment fast convergence & backlog repair',
       content: backgroundJs,
     },
     {
       filename: 'content.js',
       language: 'javascript',
-      description: 'v2.2.1 Facebook DOM extractor with accurate reaction vs comment separation, multi-level replies, comment See more & Page/Theater support',
+      description: 'v2.2.2 Facebook DOM extractor with complete comment image/GIF/sticker capture, multi-level replies & Page/Group support',
       content: contentJs,
     },
     {
