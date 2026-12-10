@@ -186,9 +186,16 @@ export function ExtensionView({
       {/* Hero Setup Card for Free Chrome Extension */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
         <div className="space-y-2 max-w-2xl">
-          <h2 className="text-base font-bold text-slate-900">
-            G-PLUS Chrome Extension (ฟรี · รองรับทั้งกลุ่มปิดและกลุ่มสาธารณะ)
-          </h2>
+          <div className="flex items-center gap-3">
+            <img
+              src="/assets/aistudio/Glossy_G-Plus_Logo_with_Red_Orbit_3e64a903.png"
+              alt="G-PLUS"
+              className="h-9 w-auto object-contain shrink-0"
+            />
+            <h2 className="text-base font-bold text-slate-900">
+              G-PLUS Chrome Extension (ฟรี · รองรับทั้งกลุ่มปิดและกลุ่มสาธารณะ)
+            </h2>
+          </div>
           <p className="text-xs text-slate-600 leading-relaxed">
             ดึงโพสต์จากหน้าฟีดกลุ่ม Facebook ที่คุณเป็นสมาชิก (Private Group) และกลุ่มสาธารณะ (Public Group)
             โดยตรงผ่าน Chrome Browser ของผู้ใช้โดยไม่ต้องเสียค่าเช่า Scraping API รายเดือน พร้อมระบบ Retry และอัปเดตยอด Engagement ภายใน 24 ชั่วโมงแรก

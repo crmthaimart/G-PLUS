@@ -282,7 +282,7 @@ export function NewCommentsView({
               }
               disabled={isSyncTriggering}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="ดึงโพสต์และคอมเมนต์ครบทุกอันตามช่วงเวลา/กลุ่มที่กรองไว้ (เปิด 4 แท็บ · ปิดแท็บเดิมอัตโนมัติ)"
+              title="ดึงโพสต์และคอมเมนต์ครบทุกอันตามช่วงเวลา/กลุ่มที่กรองไว้ (เปิด 3 จอเบื้องหลังทำงานพร้อมกัน · ปิดจอเดิมอัตโนมัติ)"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncRunning ? 'animate-spin' : ''}`} />
               <span>

@@ -37,6 +37,8 @@ import { UsersPermissionsView } from './components/UsersPermissionsView';
 import { useExtensionSync } from './hooks/useExtensionSync';
 import type { MenuKey, RolePermissionMap, SyncRangeFilter, UserAccount, UserRole } from './types';
 
+const GPLUS_LOGO_SRC = '/assets/aistudio/Glossy_G-Plus_Logo_with_Red_Orbit_3e64a903.png';
+
 interface NavItem {
   key: MenuKey;
   label: string;
@@ -185,8 +187,13 @@ export default function App() {
 
   if (booting) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-600">
-        กำลังเตรียมระบบ G-PLUS...
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-3 text-sm text-slate-600">
+        <img
+          src={GPLUS_LOGO_SRC}
+          alt="G-PLUS"
+          className="h-16 w-auto object-contain animate-pulse"
+        />
+        <span>กำลังเตรียมระบบ G-PLUS...</span>
       </div>
     );
   }
@@ -216,10 +223,16 @@ export default function App() {
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:flex-col w-64 bg-white border-r border-slate-200 shrink-0">
-        <div className="h-16 px-6 flex items-center border-b border-slate-200">
-          <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-            G-PLUS
-          </span>
+        <div className="h-16 px-5 flex items-center gap-3 border-b border-slate-200">
+          <img
+            src={GPLUS_LOGO_SRC}
+            alt="G-PLUS"
+            className="h-11 w-auto object-contain shrink-0"
+          />
+          <div className="min-w-0 leading-tight border-l border-slate-200 pl-3">
+            <div className="text-xs font-semibold text-slate-800 truncate">Social Monitor</div>
+            <div className="text-[11px] text-slate-400 truncate">Group & Page AI</div>
+          </div>
         </div>
 
         <nav className="flex-1 p-4 space-y-1">
@@ -279,7 +292,14 @@ export default function App() {
           />
           <aside className="relative w-64 max-w-[80vw] bg-white h-full border-r border-slate-200 flex flex-col z-10">
             <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200">
-              <span className="font-display text-lg font-bold text-slate-900">G-PLUS</span>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <img
+                  src={GPLUS_LOGO_SRC}
+                  alt="G-PLUS"
+                  className="h-9 w-auto object-contain shrink-0"
+                />
+                <span className="text-xs font-medium text-slate-500 truncate">Social Monitor</span>
+              </div>
               <button
                 onClick={() => setMobileNavOpen(false)}
                 className="p-1.5 text-slate-500 hover:text-slate-900"
@@ -344,6 +364,11 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
+              <img
+                src={GPLUS_LOGO_SRC}
+                alt="G-PLUS"
+                className="h-7 w-auto object-contain shrink-0 lg:hidden"
+              />
               <span className="text-slate-400 hidden sm:inline">G-PLUS</span>
               <span className="text-slate-300 hidden sm:inline">/</span>
               <h1 className="font-semibold text-slate-900 truncate">
@@ -588,7 +613,7 @@ export default function App() {
                 }
                 disabled={triggering}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                title="สั่ง Chrome Extension ดึงโพสต์ คอมเมนต์ และตอบกลับครบตามช่วงที่กรอง (เปิด 4 แท็บ · ปิดแท็บเดิมอัตโนมัติ)"
+                title="สั่ง Chrome Extension ดึงโพสต์ คอมเมนต์ และตอบกลับครบตามช่วงที่กรอง (เปิด 3 จอเบื้องหลังทำงานพร้อมกัน · ปิดจอเดิมอัตโนมัติ)"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncRunning ? 'animate-spin' : ''}`} />
                 <span>

@@ -51,13 +51,20 @@ export function AuthGate({
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center items-center px-4 py-12">
       <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-8">
         <div className="mb-6">
-          <div className="flex items-center gap-2.5 text-slate-900 mb-2">
-            {needsSetup ? (
-              <ShieldCheck className="w-6 h-6 text-blue-700" />
-            ) : (
-              <Lock className="w-6 h-6 text-slate-800" />
-            )}
-            <h1 className="text-2xl font-bold tracking-tight">G-PLUS</h1>
+          <div className="flex items-center justify-between gap-3 mb-3">
+            <img
+              src="/assets/aistudio/Glossy_G-Plus_Logo_with_Red_Orbit_3e64a903.png"
+              alt="G-PLUS"
+              className="h-14 w-auto object-contain shrink-0"
+            />
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 text-slate-700 text-xs font-medium">
+              {needsSetup ? (
+                <ShieldCheck className="w-3.5 h-3.5 text-blue-700" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-slate-600" />
+              )}
+              <span>{needsSetup ? 'ตั้งค่า Admin' : 'เข้าสู่ระบบ'}</span>
+            </span>
           </div>
           <p className="text-sm text-slate-600 leading-relaxed">
             {needsSetup
