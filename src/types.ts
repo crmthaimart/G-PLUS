@@ -201,6 +201,7 @@ export interface PipelineSettings {
   engagementUpdateWindowHours: number;
   maxRetries: number;
   historyDays?: number;
+  scraperWindowCount?: number;
   extensionToken: string;
   syncAllRequestedAt?: string | null;
   activeSyncWindow?: ActiveSyncWindow | null;

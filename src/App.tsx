@@ -70,11 +70,14 @@ export default function App() {
   const [todayCommentCount, setTodayCommentCount] = useState(0);
   const [activeViewFilter, setActiveViewFilter] = useState<SyncRangeFilter | undefined>(undefined);
   const [extPopoverOpen, setExtPopoverOpen] = useState(false);
+  const [savingWindowCount, setSavingWindowCount] = useState(false);
   const extPopoverRef = useRef<HTMLDivElement | null>(null);
   const canSyncBridgeConfig = Boolean(user && permissions && permissions.extension !== 'hidden');
   const {
     bridge,
     connectionDiagnostics,
+    configuredWindowCount,
+    updateScraperWindowCount,
     triggering,
     actionNotice,
     syncCompletedTick,
@@ -553,6 +556,36 @@ export default function App() {
                               : 'รอทดสอบ'}
                       </span>
                     </div>
+                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
+                      <span className="text-slate-500">จำนวนจอดึงข้อมูล</span>
+                      {permissions.extension === 'edit' ? (
+                        <select
+                          aria-label="จำนวนจอดึงข้อมูลพร้อมกัน"
+                          disabled={savingWindowCount}
+                          value={configuredWindowCount}
+                          onChange={async (e) => {
+                            const nextVal = Number(e.target.value) || 3;
+                            setSavingWindowCount(true);
+                            try {
+                              await updateScraperWindowCount(nextVal);
+                            } finally {
+                              setSavingWindowCount(false);
+                            }
+                          }}
+                          className="px-2 py-0.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-800 font-mono tabular-nums cursor-pointer disabled:opacity-60"
+                        >
+                          {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                            <option key={n} value={n}>
+                              {n} จอ{n === 3 ? ' (แนะนำ)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="font-medium text-slate-700 font-mono tabular-nums">
+                          {configuredWindowCount} จอ
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <div
@@ -613,7 +646,7 @@ export default function App() {
                 }
                 disabled={triggering}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                title="สั่ง Chrome Extension ดึงโพสต์ คอมเมนต์ และตอบกลับครบตามช่วงที่กรอง (เปิด 3 จอเบื้องหลังทำงานพร้อมกัน · ปิดจอเดิมอัตโนมัติ)"
+                title={`สั่ง Chrome Extension ดึงโพสต์ คอมเมนต์ และตอบกลับครบตามช่วงที่กรอง (เปิด ${configuredWindowCount} จอเบื้องหลังทำงานพร้อมกัน · ปิดจอเดิมอัตโนมัติ)`}
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncRunning ? 'animate-spin' : ''}`} />
                 <span>
@@ -681,6 +714,7 @@ export default function App() {
                   onFilterChange={setActiveViewFilter}
                   isSyncRunning={isSyncRunning}
                   isSyncTriggering={triggering}
+                  scraperWindowCount={configuredWindowCount}
                 />
               )}
               {activeMenu === 'new_comments' && (
@@ -691,6 +725,7 @@ export default function App() {
                   onFilterChange={setActiveViewFilter}
                   isSyncRunning={isSyncRunning}
                   isSyncTriggering={triggering}
+                  scraperWindowCount={configuredWindowCount}
                   onTodayCountChange={setTodayCommentCount}
                 />
               )}
@@ -713,6 +748,7 @@ export default function App() {
                   syncCompletedTick={syncCompletedTick}
                   bridge={bridge}
                   onTriggerAllSync={canTriggerAnySync ? triggerAllSync : undefined}
+                  onSettingsUpdated={() => void recheckConnection()}
                   isSyncRunning={isSyncRunning}
                   isSyncTriggering={triggering}
                 />

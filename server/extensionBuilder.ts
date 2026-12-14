@@ -7,8 +7,16 @@ export interface ExtensionFileEntry {
   content: string;
 }
 
-export function getExtensionFiles(serverOrigin: string, extensionToken: string): ExtensionFileEntry[] {
+export function getExtensionFiles(
+  serverOrigin: string,
+  extensionToken: string,
+  defaultScraperWindowCount = 3
+): ExtensionFileEntry[] {
   const cleanOrigin = serverOrigin.replace(/\/+$/, '');
+  const defaultWindowCount = Math.max(
+    1,
+    Math.min(8, Math.round(Number(defaultScraperWindowCount) || 3))
+  );
 
   const hostPermissions = Array.from(
     new Set([
@@ -40,9 +48,9 @@ export function getExtensionFiles(serverOrigin: string, extensionToken: string):
     {
       manifest_version: 3,
       name: 'G-PLUS Facebook Group Collector',
-      version: '2.2.3',
+      version: '2.2.4',
       description:
-        'ดึงโพสต์ คอมเมนต์ รูปภาพจริง สติกเกอร์จริง และคำตอบย่อยครบทุกกลุ่มและเพจ (เปิด 3 จอเบื้องหลังทำงานพร้อมกัน · ปิดจอเดิมอัตโนมัติ)',
+        'ดึงโพสต์ คอมเมนต์ รูปภาพจริง สติกเกอร์จริง และคำตอบย่อยครบทุกกลุ่มและเพจ (ตั้งค่าจำนวนจอเบื้องหลังได้ 1-8 จอ · ปิดจอเดิมอัตโนมัติ)',
       permissions: ['storage', 'alarms', 'tabs', 'scripting', 'windows'],
       host_permissions: hostPermissions,
       background: {
@@ -50,7 +58,7 @@ export function getExtensionFiles(serverOrigin: string, extensionToken: string):
       },
       action: {
         default_popup: 'popup.html',
-        default_title: 'G-PLUS Collector v2.2.3',
+        default_title: 'G-PLUS Collector v2.2.4',
       },
       content_scripts: [
         {
@@ -74,12 +82,13 @@ export function getExtensionFiles(serverOrigin: string, extensionToken: string):
     2
   );
 
-  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.3)
+  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.4)
 const DEFAULT_CONFIG = {
   serverUrl: ${JSON.stringify(cleanOrigin)},
   extensionToken: ${JSON.stringify(extensionToken)},
   frequencyMinutes: 15,
   historyDays: 15,
+  scraperWindowCount: ${defaultWindowCount},
   autoEnabled: true
 };
 
@@ -147,7 +156,7 @@ function isLegacyOrphanedScraperPopup(win, protectedTabIds = null) {
   const h = Number(win.height) || 0;
   const left = Number(win.left);
   const top = Number(win.top);
-  const nearScraperOrigin = left >= 20 && left <= 220 && top >= 20 && top <= 220;
+  const nearScraperOrigin = left >= 20 && left <= 420 && top >= 20 && top <= 420;
   const nearScraperSize = Math.abs(w - 1024) <= 32 && Math.abs(h - 760) <= 48;
   if (win.type === 'popup') {
     return (
@@ -234,12 +243,21 @@ chrome.storage.local
   })
   .catch(() => {});
 
+function normalizeScraperWindowCount(val, fallback = DEFAULT_CONFIG.scraperWindowCount || 3) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 1) {
+    return Math.max(1, Math.min(8, Math.round(Number(fallback) || 3)));
+  }
+  return Math.max(1, Math.min(8, Math.round(n)));
+}
+
 async function getConfig() {
   const stored = await chrome.storage.local.get([
     'serverUrl',
     'extensionToken',
     'frequencyMinutes',
     'historyDays',
+    'scraperWindowCount',
     'autoEnabled'
   ]);
   return {
@@ -247,6 +265,7 @@ async function getConfig() {
     extensionToken: stored.extensionToken || DEFAULT_CONFIG.extensionToken,
     frequencyMinutes: Number(stored.frequencyMinutes) || DEFAULT_CONFIG.frequencyMinutes,
     historyDays: Math.max(1, Math.min(3650, Number(stored.historyDays) || DEFAULT_CONFIG.historyDays)),
+    scraperWindowCount: normalizeScraperWindowCount(stored.scraperWindowCount, DEFAULT_CONFIG.scraperWindowCount),
     autoEnabled: stored.autoEnabled !== undefined ? Boolean(stored.autoEnabled) : DEFAULT_CONFIG.autoEnabled
   };
 }
@@ -620,7 +639,7 @@ async function fetchViaOpenTabFrame(cfg, apiPath, options) {
 
   if (sawTokenMismatch) {
     const tokenErr = new Error(
-      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.3 ใหม่'
+      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.4 ใหม่'
     );
     tokenErr.isHttpClientError = true;
     throw tokenErr;
@@ -710,7 +729,7 @@ async function isTabAlive(tabId) {
 async function ensureContentScript(tabId) {
   const check = await chrome.scripting.executeScript({
     target: { tabId },
-    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.3'
+    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.4'
   });
   const ready = check && check[0] && check[0].result;
   if (!ready) {
@@ -1880,7 +1899,7 @@ async function scrapeTabHistory(
   const isServerPostAlreadyDeepSynced = (srv, srvCommentsCount, srvCaptured, feedHasUnexpanded = false) => {
     if (!srv || feedHasUnexpanded) return false;
     const ver = srv.deepSyncedVersion;
-    if (ver === '2.2.3') {
+    if (ver === '2.2.3' || ver === '2.2.4') {
       if (srvCaptured >= srvCommentsCount) return true;
       if (typeof srv.deepSyncedCommentCount === 'number' && srvCommentsCount <= srv.deepSyncedCommentCount) {
         return true;
@@ -2123,12 +2142,12 @@ async function scrapeTabHistory(
   return { inserted: insertedTotal, updated: updatedTotal, totalFound: allPosts.length };
 }
 
-async function createScraperTabSession(initialUrl = 'https://www.facebook.com/', shouldAbort = null) {
-  // Always close any leftover/orphaned scraper windows and tabs BEFORE opening a fresh 3-window session
+async function createScraperTabSession(initialUrl = 'https://www.facebook.com/', shouldAbort = null, maxWindows = 3) {
+  // Always close any leftover/orphaned scraper windows and tabs BEFORE opening a fresh background window session
   await cleanupAllOwnedScraperSessions();
   throwIfAborted(shouldAbort);
 
-  const MAX_SCRAPER_WINDOWS = 3;
+  const MAX_SCRAPER_WINDOWS = normalizeScraperWindowCount(maxWindows, DEFAULT_CONFIG.scraperWindowCount || 3);
   const slots = []; // { windowId: number | null, tabId: number }
   const ownedWindowIds = [];
   const allTabIds = [];
@@ -2142,7 +2161,9 @@ async function createScraperTabSession(initialUrl = 'https://www.facebook.com/',
 
   const spawnBackgroundWindowSlot = async (slotIdx, url) => {
     throwIfAborted(shouldAbort);
-    const offset = Math.max(0, slotIdx) * 36;
+    const safeIdx = Math.max(0, slotIdx);
+    const cascadeX = (safeIdx % 5) * 36 + Math.floor(safeIdx / 5) * 44;
+    const cascadeY = (safeIdx % 5) * 36;
     if (chrome.windows && chrome.windows.create) {
       try {
         const win = await chrome.windows.create({
@@ -2150,8 +2171,8 @@ async function createScraperTabSession(initialUrl = 'https://www.facebook.com/',
           focused: false,
           width: 1024,
           height: 760,
-          left: 40 + offset,
-          top: 40 + offset,
+          left: 40 + cascadeX,
+          top: 40 + cascadeY,
           type: 'popup'
         });
         const tab = win && win.tabs && win.tabs[0];
@@ -2339,12 +2360,13 @@ function withTimeout(promise, ms, timeoutMessage) {
   });
 }
 
-async function runDeepCommentPool(cfg, deepTasks, scraperSession, shouldAbort = null) {
+async function runDeepCommentPool(cfg, deepTasks, scraperSession, shouldAbort = null, maxWindows = null) {
   if (!Array.isArray(deepTasks) || deepTasks.length === 0) {
     return { inserted: 0, updated: 0 };
   }
-  const deepWorkerCount = Math.max(1, Math.min(3, deepTasks.length));
-  const liveDeepTabs = await scraperSession.ensureTabs(3);
+  const targetLimit = normalizeScraperWindowCount(maxWindows, cfg.scraperWindowCount || 3);
+  const deepWorkerCount = Math.max(1, Math.min(targetLimit, deepTasks.length));
+  const liveDeepTabs = await scraperSession.ensureTabs(deepWorkerCount);
   let nextTaskIdx = 0;
   let completedDeepTasks = 0;
   let lastDeepProgressMs = 0;
@@ -2456,7 +2478,7 @@ async function runDeepCommentPool(cfg, deepTasks, scraperSession, shouldAbort = 
   return { inserted, updated };
 }
 
-async function executeScheduledSyncRun(myRunId, forceAll = false, targetGroupId = null, overrideWindow = null) {
+async function executeScheduledSyncRun(myRunId, forceAll = false, targetGroupId = null, overrideWindow = null, overrideWindowCount = null) {
   const shouldAbort = () => isRunAborted(myRunId);
   const cfg = await getConfig();
   let totalInserted = 0;
@@ -2485,9 +2507,15 @@ async function executeScheduledSyncRun(myRunId, forceAll = false, targetGroupId 
       1,
       Math.min(3650, Number(data.settings && data.settings.historyDays) || cfg.historyDays || 15)
     );
+    const scraperWindowCount = normalizeScraperWindowCount(
+      overrideWindowCount || (data.settings && data.settings.scraperWindowCount),
+      cfg.scraperWindowCount || 3
+    );
+    cfg.scraperWindowCount = scraperWindowCount;
     await chrome.storage.local.set({
       frequencyMinutes: cfg.frequencyMinutes,
-      historyDays
+      historyDays,
+      scraperWindowCount
     });
 
     const nowMs = Date.now();
@@ -2556,9 +2584,9 @@ async function executeScheduledSyncRun(myRunId, forceAll = false, targetGroupId 
       return { ok: true, syncedCount: 0, inserted: 0, updated: 0 };
     }
 
-    scraperSession = await createScraperTabSession('https://www.facebook.com/', shouldAbort);
-    const workerTabs = await scraperSession.ensureTabs(3);
-    const feedWorkerCount = Math.max(1, Math.min(3, dueGroups.length));
+    const feedWorkerCount = Math.max(1, Math.min(scraperWindowCount, dueGroups.length));
+    scraperSession = await createScraperTabSession('https://www.facebook.com/', shouldAbort, scraperWindowCount);
+    const workerTabs = await scraperSession.ensureTabs(feedWorkerCount);
 
     let nextGroupIdx = 0;
     let finishedGroups = 0;
@@ -2688,9 +2716,9 @@ async function executeScheduledSyncRun(myRunId, forceAll = false, targetGroupId 
       return t;
     });
 
-    // Phase 2: Run up to 3 separate background windows concurrently for deep comment & media extraction
+    // Phase 2: Run up to configured number of separate background windows concurrently for deep comment & media extraction
     if (!abortAllLogin && !shouldAbort() && allDeepTasks.length > 0) {
-      const deepRes = await runDeepCommentPool(cfg, allDeepTasks, scraperSession, shouldAbort);
+      const deepRes = await runDeepCommentPool(cfg, allDeepTasks, scraperSession, shouldAbort, scraperWindowCount);
       totalInserted += deepRes.inserted;
       totalUpdated += deepRes.updated;
     }
@@ -2745,7 +2773,7 @@ async function executeScheduledSyncRun(myRunId, forceAll = false, targetGroupId 
   }
 }
 
-async function runScheduledSync(forceAll = false, targetGroupId = null, overrideWindow = null, replaceExisting = false) {
+async function runScheduledSync(forceAll = false, targetGroupId = null, overrideWindow = null, replaceExisting = false, overrideWindowCount = null) {
   if (!replaceExisting && isSyncRunning) {
     if (syncStartedAtMs && Date.now() - syncStartedAtMs <= SYNC_STALE_MS) {
       return { skipped: true };
@@ -2769,7 +2797,7 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
         return { ok: false, aborted: true };
       }
     }
-    return await executeScheduledSyncRun(myRunId, forceAll, targetGroupId, overrideWindow);
+    return await executeScheduledSyncRun(myRunId, forceAll, targetGroupId, overrideWindow, overrideWindowCount);
   })();
 
   activeSyncPromise = runPromise.catch(() => ({ ok: false }));
@@ -2786,10 +2814,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       msg.extensionToken && typeof msg.extensionToken === 'string'
         ? msg.extensionToken.trim()
         : '';
+    const liveWindowCount =
+      msg.scraperWindowCount !== undefined && msg.scraperWindowCount !== null
+        ? normalizeScraperWindowCount(msg.scraperWindowCount, DEFAULT_CONFIG.scraperWindowCount || 3)
+        : null;
     const tabId = sender && sender.tab && sender.tab.id ? sender.tab.id : null;
     const frameId = sender && typeof sender.frameId === 'number' ? sender.frameId : null;
     chrome.storage.local
-      .get(['serverUrl', 'extensionToken'])
+      .get(['serverUrl', 'extensionToken', 'scraperWindowCount'])
       .then((stored) => {
         const updates = { lastBridgeAt: Date.now() };
         if (tabId) updates.bridgeTabId = tabId;
@@ -2800,6 +2832,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (liveToken && stored.extensionToken !== liveToken) {
           updates.extensionToken = liveToken;
         }
+        if (liveWindowCount !== null && stored.scraperWindowCount !== liveWindowCount) {
+          updates.scraperWindowCount = liveWindowCount;
+        }
         return chrome.storage.local.set(updates);
       })
       .then(() => sendResponse({ ok: true, serverUrl: liveOrigin }))
@@ -2807,9 +2842,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg.type === 'UPDATE_CONFIG') {
-    chrome.storage.local.set(msg.config).then(() => {
-      setupAlarm(Boolean(msg.config.autoEnabled));
-      if (msg.config.autoEnabled) {
+    const nextCfg = { ...(msg.config || {}) };
+    if (nextCfg.scraperWindowCount !== undefined) {
+      nextCfg.scraperWindowCount = normalizeScraperWindowCount(nextCfg.scraperWindowCount, DEFAULT_CONFIG.scraperWindowCount || 3);
+    }
+    chrome.storage.local.set(nextCfg).then(() => {
+      setupAlarm(Boolean(nextCfg.autoEnabled));
+      if (nextCfg.autoEnabled) {
         setTimeout(() => {
           runScheduledSync(false).catch(() => {});
         }, 2500);
@@ -2821,13 +2860,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'START_SYNC_NOW') {
     const overrideWin = msg.syncWindow || (msg.syncRange && msg.syncRange !== 'server' ? { range: msg.syncRange } : null);
     const targetGrp = msg.targetGroupId ? String(msg.targetGroupId) : null;
-    runScheduledSync(true, targetGrp, overrideWin, true).catch(() => {});
+    const winCount = msg.scraperWindowCount ? normalizeScraperWindowCount(msg.scraperWindowCount) : null;
+    runScheduledSync(true, targetGrp, overrideWin, true, winCount).catch(() => {});
     sendResponse({ ok: true, started: true });
     return false;
   }
   if (msg.type === 'START_SYNC_GROUP' && msg.groupId) {
     const overrideWin = msg.syncWindow || null;
-    runScheduledSync(true, String(msg.groupId), overrideWin, true).catch(() => {});
+    const winCount = msg.scraperWindowCount ? normalizeScraperWindowCount(msg.scraperWindowCount) : null;
+    runScheduledSync(true, String(msg.groupId), overrideWin, true, winCount).catch(() => {});
     sendResponse({ ok: true, started: true });
     return false;
   }
@@ -2847,6 +2888,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       const cfg = await getConfig();
       let days = Math.max(1, Math.min(3650, Number(cfg.historyDays) || 15));
+      let scraperWindowCount = normalizeScraperWindowCount(
+        msg.scraperWindowCount,
+        cfg.scraperWindowCount || 3
+      );
       let serverWin = null;
       let knownGroups = [];
       try {
@@ -2860,11 +2905,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               days = Math.max(1, Math.min(3650, Number(settingsRes.settings.historyDays) || days));
               await chrome.storage.local.set({ historyDays: days });
             }
+            if (!msg.scraperWindowCount && settingsRes.settings.scraperWindowCount) {
+              scraperWindowCount = normalizeScraperWindowCount(
+                settingsRes.settings.scraperWindowCount,
+                scraperWindowCount
+              );
+              await chrome.storage.local.set({ scraperWindowCount });
+            }
             if (settingsRes.settings.activeSyncWindow) {
               serverWin = settingsRes.settings.activeSyncWindow;
             }
           }
         } catch (_e) {}
+        cfg.scraperWindowCount = scraperWindowCount;
         throwIfAborted(shouldAbort);
 
         const explicitWin =
@@ -2903,14 +2956,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           let updatedCount = Number(res && res.updated) || 0;
           const dTargets = Array.isArray(res && res.deepTargets) ? res.deepTargets : [];
           if (!shouldAbort() && dTargets.length > 0) {
-            deepScraperSession = await createScraperTabSession('https://www.facebook.com/', shouldAbort);
-            await deepScraperSession.ensureTabs(3);
+            deepScraperSession = await createScraperTabSession('https://www.facebook.com/', shouldAbort, scraperWindowCount);
+            const neededDeepTabs = Math.max(1, Math.min(scraperWindowCount, dTargets.length));
+            await deepScraperSession.ensureTabs(neededDeepTabs);
             const deepTasks = dTargets.map((post) => ({
               groupId: (res && res.resolvedGroupId) || '',
               groupName: (res && res.resolvedGroupName) || '',
               post
             }));
-            const deepRes = await runDeepCommentPool(cfg, deepTasks, deepScraperSession, shouldAbort);
+            const deepRes = await runDeepCommentPool(cfg, deepTasks, deepScraperSession, shouldAbort, scraperWindowCount);
             insertedCount += deepRes.inserted;
             updatedCount += deepRes.updated;
           }
@@ -2967,6 +3021,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         serverUrl: DEFAULT_CONFIG.serverUrl,
         extensionToken: DEFAULT_CONFIG.extensionToken,
         frequencyMinutes: DEFAULT_CONFIG.frequencyMinutes,
+        scraperWindowCount: DEFAULT_CONFIG.scraperWindowCount,
         autoEnabled: true,
         lastError: ''
       })
@@ -2987,7 +3042,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           'lastSyncSummary',
           'lastError',
           'autoEnabled',
-          'frequencyMinutes'
+          'frequencyMinutes',
+          'scraperWindowCount'
         ]);
         const tokenStr = String(cfg.extensionToken || '').trim();
         let tokenFingerprint = '';
@@ -3024,7 +3080,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         sendResponse({
           ok: true,
-          version: '2.2.3',
+          version: '2.2.4',
           serverUrl: cfg.serverUrl || '',
           hasToken: Boolean(tokenStr),
           tokenTail,
@@ -3037,7 +3093,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           lastSyncSummary: stored.lastSyncSummary || null,
           lastError: stored.lastError || null,
           autoEnabled: stored.autoEnabled !== false,
-          frequencyMinutes: Number(stored.frequencyMinutes) || 15
+          frequencyMinutes: Number(stored.frequencyMinutes) || 15,
+          scraperWindowCount: normalizeScraperWindowCount(stored.scraperWindowCount, cfg.scraperWindowCount || 3)
         });
       } catch (err) {
         sendResponse({
@@ -3064,7 +3121,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.3
+  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.4
 (function () {
   function hashId(str) {
     let h1 = 0xdeadbeef ^ str.length;
@@ -6126,7 +6183,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     };
   }
 
-  window.__gplusVersion = '2.2.3';
+  window.__gplusVersion = '2.2.4';
   window.__gplusHoverHydrate = hoverHydrateMetadata;
   window.__gplusEnsureNewestFeedSort = ensureNewestFeedSort;
   window.__gplusExpandComments = expandComments;
@@ -6175,8 +6232,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>G-PLUS Collector v2.2.3</h1>
-  <p>ดึงโพสต์ คอมเมนต์ รูปภาพ สติกเกอร์ และคำตอบย่อยครบทุกกลุ่มและเพจ (เปิด 3 จอเบื้องหลังทำงานพร้อมกัน · ปิดจอเดิมอัตโนมัติ)</p>
+  <h1>G-PLUS Collector v2.2.4</h1>
+  <p>ดึงโพสต์ คอมเมนต์ รูปภาพ สติกเกอร์ และคำตอบย่อยครบทุกกลุ่มและเพจ (ตั้งค่าจำนวนจอเบื้องหลังได้ 1-8 จอ · ปิดจอเดิมอัตโนมัติ)</p>
 
   <label>G-PLUS Server URL</label>
   <input id="serverUrl" type="url" />
@@ -6202,6 +6259,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     <option value="60">ทุก 60 นาที</option>
   </select>
 
+  <label>จำนวนจอดึงข้อมูลพร้อมกัน (จอ)</label>
+  <select id="scraperWindowCount">
+    <option value="1">1 จอ (ประหยัดทรัพยากรเครื่อง)</option>
+    <option value="2">2 จอ (ทำงานคู่ขนานเบาๆ)</option>
+    <option value="3">3 จอ (ค่าเริ่มต้น · แนะนำ)</option>
+    <option value="4">4 จอ</option>
+    <option value="5">5 จอ</option>
+    <option value="6">6 จอ</option>
+    <option value="7">7 จอ</option>
+    <option value="8">8 จอ (สูงสุด · ใช้สเปกสูง)</option>
+  </select>
+
   <label class="toggle">
     <input id="autoEnabled" type="checkbox" checked />
     <span>เปิดใช้งานระบบดึงข้อมูลอัตโนมัติ (Auto-Sync)</span>
@@ -6215,7 +6284,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     <button id="syncAllBtn" class="secondary">ซิงค์ทุกกลุ่มที่เปิดใช้งาน</button>
   </div>
 
-  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.3</div>
+  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.4</div>
   <div id="meta" class="meta"></div>
   <script src="popup.js"></script>
 </body>
@@ -6227,13 +6296,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const tokenInput = document.getElementById('extensionToken');
   const rangeSelect = document.getElementById('syncRange');
   const freqSelect = document.getElementById('frequencyMinutes');
+  const windowCountSelect = document.getElementById('scraperWindowCount');
   const autoCheckbox = document.getElementById('autoEnabled');
   const statusEl = document.getElementById('status');
   const metaEl = document.getElementById('meta');
 
   function renderMeta(cfg) {
     const parts = [];
-    parts.push('v2.2.3 · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน' : 'ปิด'));
+    const wCount = Math.max(1, Math.min(8, Math.round(Number(cfg.scraperWindowCount) || ${defaultWindowCount})));
+    parts.push('v2.2.4 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน' : 'ปิด'));
     if (cfg.lastSyncAt) {
       parts.push('ล่าสุด: ' + new Date(cfg.lastSyncAt).toLocaleString('th-TH'));
     }
@@ -6251,6 +6322,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     'extensionToken',
     'syncRange',
     'frequencyMinutes',
+    'scraperWindowCount',
     'autoEnabled',
     'syncState',
     'syncProgress',
@@ -6262,6 +6334,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   tokenInput.value = cfg.extensionToken || ${JSON.stringify(extensionToken)};
   rangeSelect.value = cfg.syncRange || 'server';
   freqSelect.value = String(cfg.frequencyMinutes || 15);
+  windowCountSelect.value = String(Math.max(1, Math.min(8, Math.round(Number(cfg.scraperWindowCount) || ${defaultWindowCount}))));
   autoCheckbox.checked = cfg.autoEnabled !== false;
 
   if (cfg.syncState === 'running' && cfg.syncProgress) {
@@ -6275,6 +6348,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
+    if (changes.scraperWindowCount && changes.scraperWindowCount.newValue) {
+      windowCountSelect.value = String(Math.max(1, Math.min(8, Math.round(Number(changes.scraperWindowCount.newValue) || ${defaultWindowCount}))));
+    }
     if (changes.syncProgress && changes.syncProgress.newValue) {
       statusEl.textContent = changes.syncProgress.newValue;
     } else if (changes.lastError && changes.lastError.newValue) {
@@ -6283,11 +6359,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       statusEl.textContent = changes.lastSyncSummary.newValue;
     }
     chrome.storage.local
-      .get(['autoEnabled', 'lastSyncAt', 'lastSyncSummary', 'lastError'])
+      .get(['autoEnabled', 'scraperWindowCount', 'lastSyncAt', 'lastSyncSummary', 'lastError'])
       .then(renderMeta);
   });
 
   document.getElementById('saveBtn').addEventListener('click', () => {
+    const selectedWindows = Math.max(1, Math.min(8, Math.round(Number(windowCountSelect.value) || ${defaultWindowCount})));
     chrome.runtime.sendMessage(
       {
         type: 'UPDATE_CONFIG',
@@ -6296,49 +6373,52 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           extensionToken: tokenInput.value.trim() || ${JSON.stringify(extensionToken)},
           syncRange: rangeSelect.value || 'server',
           frequencyMinutes: Number(freqSelect.value) || 15,
+          scraperWindowCount: selectedWindows,
           autoEnabled: autoCheckbox.checked
         }
       },
       () => {
         statusEl.textContent = autoCheckbox.checked
-          ? 'บันทึกและเปิดใช้งาน Auto-Sync แล้ว (จะเริ่มซิงค์กลุ่มที่ค้างทันที)'
-          : 'บันทึกการตั้งค่าแล้ว (Auto-Sync ปิดอยู่)';
+          ? 'บันทึกและเปิดใช้งาน Auto-Sync (' + selectedWindows + ' จอ) แล้ว'
+          : 'บันทึกการตั้งค่า (' + selectedWindows + ' จอ · Auto-Sync ปิดอยู่) แล้ว';
       }
     );
   });
 
   document.getElementById('scrapeTabBtn').addEventListener('click', async () => {
     const selectedRange = rangeSelect.value || 'server';
-    statusEl.textContent = 'กำลังเริ่มดึงข้อมูลและเจาะคอมเมนต์ทุกโพสต์จากหน้านี้...';
+    const selectedWindows = Math.max(1, Math.min(8, Math.round(Number(windowCountSelect.value) || ${defaultWindowCount})));
+    statusEl.textContent = 'กำลังเริ่มดึงข้อมูลและเจาะคอมเมนต์ทุกโพสต์ (' + selectedWindows + ' จอ)...';
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab || !tab.id || !tab.url || !tab.url.includes('facebook.com/')) {
       statusEl.textContent = 'กรุณาเปิดหน้ากลุ่มหรือเพจ Facebook ก่อนกดดึงข้อมูล';
       return;
     }
-    chrome.runtime.sendMessage({ type: 'START_SYNC_TAB', tabId: tab.id, syncRange: selectedRange }, (resp) => {
+    chrome.runtime.sendMessage({ type: 'START_SYNC_TAB', tabId: tab.id, syncRange: selectedRange, scraperWindowCount: selectedWindows }, (resp) => {
       if (chrome.runtime.lastError) {
         statusEl.textContent = 'เกิดข้อผิดพลาด: ' + chrome.runtime.lastError.message;
       } else if (resp && resp.started) {
-        statusEl.textContent = 'กำลังเลื่อนฟีดและเจาะคอมเมนต์ รูปภาพ และสติกเกอร์ทุกโพสต์โดยไม่ข้าม';
+        statusEl.textContent = 'กำลังเลื่อนฟีดและเจาะคอมเมนต์ (' + selectedWindows + ' จอ) โดยไม่ข้ามโพสต์';
       }
     });
   });
 
   document.getElementById('syncAllBtn').addEventListener('click', () => {
     const selectedRange = rangeSelect.value || 'server';
-    statusEl.textContent = 'กำลังเริ่มซิงค์ทุกกลุ่มครบตามช่วงที่เลือกในพื้นหลัง...';
-    chrome.runtime.sendMessage({ type: 'START_SYNC_NOW', syncRange: selectedRange }, (resp) => {
+    const selectedWindows = Math.max(1, Math.min(8, Math.round(Number(windowCountSelect.value) || ${defaultWindowCount})));
+    statusEl.textContent = 'กำลังเริ่มซิงค์ทุกกลุ่ม (' + selectedWindows + ' จอทำงานพร้อมกัน)...';
+    chrome.runtime.sendMessage({ type: 'START_SYNC_NOW', syncRange: selectedRange, scraperWindowCount: selectedWindows }, (resp) => {
       if (chrome.runtime.lastError) {
         statusEl.textContent = 'ไม่สามารถสั่งเริ่มซิงค์ได้: ' + chrome.runtime.lastError.message;
       } else if (resp && resp.started) {
-        statusEl.textContent = 'เริ่มซิงค์ทุกกลุ่มแล้ว (ทำงานต่อเนื่องแม้ปิดหน้าต่างนี้)';
+        statusEl.textContent = 'เริ่มซิงค์ทุกกลุ่ม (' + selectedWindows + ' จอ) แล้ว (ทำงานต่อเนื่องแม้ปิดหน้าต่างนี้)';
       }
     });
   });
 });
 `;
 
-  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.3)
+  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.4)
 (function () {
   let pendingConfigResolvers = [];
 
@@ -6346,7 +6426,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return (document.title || '').includes('G-PLUS');
   }
 
-  function syncOriginWithBackground(extensionToken, onSynced) {
+  function syncOriginWithBackground(extensionToken, scraperWindowCount, onSynced) {
     if (!isGplusFrame()) {
       if (typeof onSynced === 'function') onSynced();
       return;
@@ -6357,6 +6437,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         serverUrl: window.location.origin
       };
       if (extensionToken) payload.extensionToken = extensionToken;
+      if (typeof scraperWindowCount === 'number' && Number.isFinite(scraperWindowCount)) {
+        payload.scraperWindowCount = scraperWindowCount;
+      }
       chrome.runtime.sendMessage(payload, () => {
         void chrome.runtime.lastError;
         if (typeof onSynced === 'function') onSynced();
@@ -6410,7 +6493,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (!chrome.runtime.lastError && diag && diag.ok) {
             emitBridgePayload({
               connected: true,
-              version: diag.version || '2.2.3',
+              version: diag.version || '2.2.4',
               serverUrl: diag.serverUrl || null,
               hasToken: Boolean(diag.hasToken),
               tokenTail: diag.tokenTail || null,
@@ -6424,7 +6507,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               lastSyncSummary: diag.lastSyncSummary || null,
               lastError: diag.lastError || null,
               autoEnabled: diag.autoEnabled !== false,
-              frequencyMinutes: Number(diag.frequencyMinutes) || 15
+              frequencyMinutes: Number(diag.frequencyMinutes) || 15,
+              scraperWindowCount: Number(diag.scraperWindowCount) || ${defaultWindowCount}
             });
             return;
           }
@@ -6437,12 +6521,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               'lastError',
               'autoEnabled',
               'frequencyMinutes',
+              'scraperWindowCount',
               'serverUrl'
             ])
             .then((state) => {
               emitBridgePayload({
                 connected: true,
-                version: '2.2.3',
+                version: '2.2.4',
                 serverUrl: state.serverUrl || null,
                 syncState: state.syncState || 'idle',
                 syncProgress: state.syncProgress || '',
@@ -6450,7 +6535,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 lastSyncSummary: state.lastSyncSummary || null,
                 lastError: state.lastError || null,
                 autoEnabled: state.autoEnabled !== false,
-                frequencyMinutes: Number(state.frequencyMinutes) || 15
+                frequencyMinutes: Number(state.frequencyMinutes) || 15,
+                scraperWindowCount: Number(state.scraperWindowCount) || ${defaultWindowCount}
               });
             })
             .catch(() => {});
@@ -6525,20 +6611,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const msg = event.data;
     if (msg.type === 'SYNC_BRIDGE_CONFIG') {
       const tok = typeof msg.extensionToken === 'string' ? msg.extensionToken.trim() : '';
-      if (tok) {
-        syncOriginWithBackground(tok, () => {
+      const winCount =
+        typeof msg.scraperWindowCount === 'number' && Number.isFinite(msg.scraperWindowCount)
+          ? msg.scraperWindowCount
+          : undefined;
+      if (tok || winCount !== undefined) {
+        syncOriginWithBackground(tok || undefined, winCount, () => {
           postBridgeState(true);
         });
-        const resolvers = pendingConfigResolvers.splice(0, pendingConfigResolvers.length);
-        for (const resolveFn of resolvers) {
-          resolveFn(tok);
+        if (tok) {
+          const resolvers = pendingConfigResolvers.splice(0, pendingConfigResolvers.length);
+          for (const resolveFn of resolvers) {
+            resolveFn(tok);
+          }
         }
       }
       return;
     }
     if (msg.type === 'PING_EXTENSION') {
       const verify = Boolean(msg.verifyServer);
-      syncOriginWithBackground(undefined, () => {
+      syncOriginWithBackground(undefined, undefined, () => {
         postBridgeState(verify);
       });
       return;
@@ -6549,7 +6641,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           {
             type: 'START_SYNC_NOW',
             syncWindow: msg.syncWindow || null,
-            targetGroupId: msg.targetGroupId || null
+            targetGroupId: msg.targetGroupId || null,
+            scraperWindowCount: msg.scraperWindowCount || null
           },
           (resp) => {
             window.postMessage(
@@ -6574,7 +6667,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           {
             type: 'START_SYNC_GROUP',
             groupId: String(msg.groupId),
-            syncWindow: msg.syncWindow || null
+            syncWindow: msg.syncWindow || null,
+            scraperWindowCount: msg.scraperWindowCount || null
           },
           (resp) => {
             window.postMessage(
@@ -6611,37 +6705,37 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'manifest.json',
       language: 'json',
-      description: 'Manifest V3 permission and content-script configuration (v2.2.3)',
+      description: 'Manifest V3 permission and content-script configuration (v2.2.4)',
       content: manifestJson,
     },
     {
       filename: 'background.js',
       language: 'javascript',
-      description: 'Auto-Sync v2.2.3 with 3 separate background popup windows running concurrently, automatic cleanup of prior windows on every command, and complete deep comment extraction',
+      description: 'Auto-Sync v2.2.4 with user-configurable concurrent background popup windows (1-8), automatic cleanup of prior windows on every command, and complete deep comment extraction',
       content: backgroundJs,
     },
     {
       filename: 'content.js',
       language: 'javascript',
-      description: 'v2.2.3 Facebook DOM extractor with zero-junk avatar/sprite filtering, clean sticker sprite cropping, complete comment capture & Page/Group support',
+      description: 'v2.2.4 Facebook DOM extractor with zero-junk avatar/sprite filtering, clean sticker sprite cropping, complete comment capture & Page/Group support',
       content: contentJs,
     },
     {
       filename: 'popup.html',
       language: 'html',
-      description: 'Extension popup UI with Filter Range selector, Auto-Sync toggle, live progress & manual sync trigger',
+      description: 'Extension popup UI with Filter Range & Window Count (1-8) selectors, Auto-Sync toggle, live progress & manual sync trigger',
       content: popupHtml,
     },
     {
       filename: 'popup.js',
       language: 'javascript',
-      description: 'Popup controller with Filter Range selection, dynamic injection, auto-scroll retry & live progress listener',
+      description: 'Popup controller with Filter Range & Window Count selection, dynamic injection, auto-scroll retry & live progress listener',
       content: popupJs,
     },
     {
       filename: 'bridge.js',
       language: 'javascript',
-      description: 'Web-to-Extension command bridge forwarding active filters and automatic token synchronization',
+      description: 'Web-to-Extension command bridge forwarding active filters, window count & automatic token synchronization',
       content: bridgeJs,
     },
   ];
@@ -6649,10 +6743,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 export async function buildExtensionZipBuffer(
   serverOrigin: string,
-  extensionToken: string
+  extensionToken: string,
+  defaultScraperWindowCount = 3
 ): Promise<Buffer> {
   const zip = new JSZip();
-  const files = getExtensionFiles(serverOrigin, extensionToken);
+  const files = getExtensionFiles(serverOrigin, extensionToken, defaultScraperWindowCount);
   for (const file of files) {
     zip.file(file.filename, file.content);
   }

@@ -23,6 +23,7 @@ interface NewCommentsViewProps {
   onFilterChange?: (filter: SyncRangeFilter) => void;
   isSyncRunning?: boolean;
   isSyncTriggering?: boolean;
+  scraperWindowCount?: number;
   onTodayCountChange?: (todayCount: number) => void;
 }
 
@@ -102,6 +103,7 @@ export function NewCommentsView({
   onFilterChange,
   isSyncRunning = false,
   isSyncTriggering = false,
+  scraperWindowCount = 3,
   onTodayCountChange,
 }: NewCommentsViewProps) {
   const [items, setItems] = useState<NewCommentItem[]>([]);
@@ -282,7 +284,7 @@ export function NewCommentsView({
               }
               disabled={isSyncTriggering}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="ดึงโพสต์และคอมเมนต์ครบทุกอันตามช่วงเวลา/กลุ่มที่กรองไว้ (เปิด 3 จอเบื้องหลังทำงานพร้อมกัน · ปิดจอเดิมอัตโนมัติ)"
+              title={`ดึงโพสต์และคอมเมนต์ครบทุกอันตามช่วงเวลา/กลุ่มที่กรองไว้ (เปิด ${scraperWindowCount} จอเบื้องหลังทำงานพร้อมกัน · ปิดจอเดิมอัตโนมัติ)`}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncRunning ? 'animate-spin' : ''}`} />
               <span>

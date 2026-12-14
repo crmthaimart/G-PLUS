@@ -1932,7 +1932,12 @@ app.post('/api/groups/trigger-all', requireAnyEdit(['groups', 'dashboard', 'exte
   db.settings.syncAllRequestedAt = now;
   db.settings.activeSyncWindow = syncWindow;
   await saveDbAsync(db);
-  res.json({ queuedCount, requestedAt: now, syncWindow });
+  res.json({
+    queuedCount,
+    requestedAt: now,
+    syncWindow,
+    scraperWindowCount: db.settings.scraperWindowCount ?? 3,
+  });
 }));
 
 app.post('/api/groups/:id/trigger', requirePermission('groups', 'edit'), asyncHandler(async (req, res) => {
@@ -1956,7 +1961,12 @@ app.post('/api/groups/:id/trigger', requirePermission('groups', 'edit'), asyncHa
   group.lastError = null;
   db.settings.activeSyncWindow = syncWindow;
   await saveDbAsync(db);
-  res.json({ group, queued: true, syncWindow });
+  res.json({
+    group,
+    queued: true,
+    syncWindow,
+    scraperWindowCount: db.settings.scraperWindowCount ?? 3,
+  });
 }));
 
 // ---------- Keywords (2.3) ----------
@@ -2187,11 +2197,12 @@ app.post('/api/alerts/channels/:id/test', requirePermission('alerts', 'edit'), a
 app.get('/api/extension/config', requirePermission('extension', 'view'), (req, res) => {
   const db = loadDb();
   const origin = getServerOrigin(req);
+  const windowCount = Math.max(1, Math.min(8, Math.round(Number(db.settings.scraperWindowCount) || 3)));
   res.json({
     serverOrigin: origin,
-    settings: db.settings,
+    settings: { ...db.settings, scraperWindowCount: windowCount },
     runs: db.ingestionRuns,
-    files: getExtensionFiles(origin, db.settings.extensionToken),
+    files: getExtensionFiles(origin, db.settings.extensionToken, windowCount),
   });
 });
 
@@ -2210,6 +2221,9 @@ app.put('/api/extension/settings', requirePermission('extension', 'edit'), async
   if (typeof req.body?.historyDays === 'number') {
     db.settings.historyDays = Math.max(1, Math.min(3650, Math.round(req.body.historyDays)));
   }
+  if (typeof req.body?.scraperWindowCount === 'number' && Number.isFinite(req.body.scraperWindowCount)) {
+    db.settings.scraperWindowCount = Math.max(1, Math.min(8, Math.round(req.body.scraperWindowCount)));
+  }
   await saveDbAsync(db);
   res.json({ settings: db.settings });
 }));
@@ -2224,7 +2238,8 @@ app.post('/api/extension/rotate-token', requirePermission('extension', 'edit'), 
 app.get('/api/extension/download', requirePermission('extension', 'view'), asyncHandler(async (req, res) => {
   const db = loadDb();
   const origin = getServerOrigin(req);
-  const zipBuffer = await buildExtensionZipBuffer(origin, db.settings.extensionToken);
+  const windowCount = Math.max(1, Math.min(8, Math.round(Number(db.settings.scraperWindowCount) || 3)));
+  const zipBuffer = await buildExtensionZipBuffer(origin, db.settings.extensionToken, windowCount);
   res.setHeader('Content-Type', 'application/zip');
   res.setHeader('Content-Disposition', 'attachment; filename="g-plus-chrome-extension.zip"');
   res.send(zipBuffer);
@@ -2293,11 +2308,12 @@ app.get('/api/extension/status', requireAuth, (req, res) => {
   const tokenTail = token ? token.slice(-4) : '';
   const latestRun = db.ingestionRuns[0] ?? null;
   res.json({
-    expectedVersion: '2.2.3',
+    expectedVersion: '2.2.4',
     minCompatibleVersion: '2.1.0',
     serverOrigin: origin,
     tokenFingerprint,
     tokenTail,
+    scraperWindowCount: db.settings.scraperWindowCount ?? 3,
     latestRunAt: latestRun?.createdAt ?? null,
     latestRunStatus: latestRun?.status ?? null,
     latestRunError: latestRun?.errorMessage ?? null,
@@ -2309,7 +2325,7 @@ app.options('/api/extension/verify', extensionCors);
 app.get('/api/extension/verify', extensionCors, requireExtensionToken, (_req, res) => {
   res.json({
     ok: true,
-    version: '2.2.3',
+    version: '2.2.4',
     serverTime: new Date().toISOString(),
   });
 });
@@ -2324,6 +2340,7 @@ app.get('/api/extension/groups', extensionCors, requireExtensionToken, (_req, re
       engagementUpdateWindowHours: db.settings.engagementUpdateWindowHours,
       maxRetries: db.settings.maxRetries,
       historyDays: db.settings.historyDays ?? 15,
+      scraperWindowCount: db.settings.scraperWindowCount ?? 3,
       syncAllRequestedAt: db.settings.syncAllRequestedAt ?? null,
       activeSyncWindow: db.settings.activeSyncWindow ?? null,
     },

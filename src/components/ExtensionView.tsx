@@ -24,6 +24,7 @@ interface ExtensionViewProps {
   syncCompletedTick?: number;
   bridge?: ExtensionBridgeStatus;
   onTriggerAllSync?: (filter?: SyncRangeFilter) => void;
+  onSettingsUpdated?: () => void;
   isSyncRunning?: boolean;
   isSyncTriggering?: boolean;
 }
@@ -33,6 +34,7 @@ export function ExtensionView({
   syncCompletedTick = 0,
   bridge,
   onTriggerAllSync,
+  onSettingsUpdated,
   isSyncRunning = false,
   isSyncTriggering = false,
 }: ExtensionViewProps) {
@@ -103,14 +105,26 @@ export function ExtensionView({
     if (!settings) return;
     setFeedback(null);
     try {
+      const windowCount = Math.max(
+        1,
+        Math.min(8, Math.round(Number(settings.scraperWindowCount) || 3))
+      );
       const res = await updateExtensionSettings({
         globalFrequencyMinutes: settings.globalFrequencyMinutes,
         historyDays: settings.historyDays ?? 15,
         engagementUpdateWindowHours: settings.engagementUpdateWindowHours,
         maxRetries: settings.maxRetries,
+        scraperWindowCount: windowCount,
       });
       setSettings(res.settings);
-      setFeedback({ type: 'info', message: 'บันทึกการตั้งค่า Data Pipeline เรียบร้อยแล้ว' });
+      await load();
+      onSettingsUpdated?.();
+      setFeedback({
+        type: 'info',
+        message: `บันทึกการตั้งค่า Data Pipeline เรียบร้อยแล้ว (เปิดทำงานเบื้องหลัง ${
+          res.settings.scraperWindowCount ?? windowCount
+        } จอพร้อมกัน)`,
+      });
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -242,7 +256,7 @@ export function ExtensionView({
           className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
         >
           <h3 className="text-sm font-semibold text-slate-900">ตั้งค่ารอบเวลาและความเสถียร Pipeline</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 รอบเวลาดึงข้อมูลอัตโนมัติ
@@ -287,6 +301,31 @@ export function ExtensionView({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
+                จำนวนจอดึงข้อมูลพร้อมกัน (จอ)
+              </label>
+              <select
+                disabled={!canEdit || !settings}
+                value={settings?.scraperWindowCount ?? 3}
+                onChange={(e) =>
+                  setSettings((s) =>
+                    s ? { ...s, scraperWindowCount: Number(e.target.value) } : s
+                  )
+                }
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-mono tabular-nums"
+              >
+                <option value={1}>1 จอ (ประหยัดทรัพยากร)</option>
+                <option value={2}>2 จอ (เบา · เสถียร)</option>
+                <option value={3}>3 จอ (ค่าเริ่มต้น · แนะนำ)</option>
+                <option value={4}>4 จอ</option>
+                <option value={5}>5 จอ</option>
+                <option value={6}>6 จอ</option>
+                <option value={7}>7 จอ</option>
+                <option value={8}>8 จอ (สูงสุด)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
                 อัปเดต Engagement (ชม.)
               </label>
               <input
@@ -320,6 +359,10 @@ export function ExtensionView({
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono tabular-nums"
               />
             </div>
+          </div>
+
+          <div className="text-[11px] text-slate-500">
+            * ระบบจะเปิดหน้าต่างเบื้องหลังแยกตามจำนวนจอที่กำหนดทำงานพร้อมกัน (ปิดจอเดิมอัตโนมัติเมื่อเริ่มรอบใหม่) — หากเครื่องช้าให้ลดเหลือ 1–2 จอ
           </div>
 
           <div className="pt-2 border-t border-slate-100 space-y-2">

@@ -246,8 +246,8 @@ export function deleteGroup(id: string): Promise<{ ok: boolean }> {
 export function triggerGroupSync(
   id: string,
   filter?: SyncRangeFilter
-): Promise<{ group: FbGroup; queued?: boolean; syncWindow?: ActiveSyncWindow }> {
-  return apiRequest<{ group: FbGroup; queued?: boolean; syncWindow?: ActiveSyncWindow }>(
+): Promise<{ group: FbGroup; queued?: boolean; syncWindow?: ActiveSyncWindow; scraperWindowCount?: number }> {
+  return apiRequest<{ group: FbGroup; queued?: boolean; syncWindow?: ActiveSyncWindow; scraperWindowCount?: number }>(
     `/api/groups/${id}/trigger`,
     {
       method: 'POST',
@@ -258,8 +258,8 @@ export function triggerGroupSync(
 
 export function triggerAllGroupsSync(
   filter?: SyncRangeFilter
-): Promise<{ queuedCount: number; requestedAt: string; syncWindow?: ActiveSyncWindow }> {
-  return apiRequest<{ queuedCount: number; requestedAt: string; syncWindow?: ActiveSyncWindow }>(
+): Promise<{ queuedCount: number; requestedAt: string; syncWindow?: ActiveSyncWindow; scraperWindowCount?: number }> {
+  return apiRequest<{ queuedCount: number; requestedAt: string; syncWindow?: ActiveSyncWindow; scraperWindowCount?: number }>(
     '/api/groups/trigger-all',
     {
       method: 'POST',
@@ -370,6 +370,7 @@ export interface ExtensionStatusResponse {
   serverOrigin: string;
   tokenFingerprint: string;
   tokenTail: string;
+  scraperWindowCount?: number;
   latestRunAt: string | null;
   latestRunStatus: 'success' | 'failed' | null;
   latestRunError: string | null;

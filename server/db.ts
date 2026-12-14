@@ -999,6 +999,7 @@ function createInitialDatabase(): GPlusDatabase {
       engagementUpdateWindowHours: 24,
       maxRetries: 3,
       historyDays: 15,
+      scraperWindowCount: 3,
       extensionToken:
         envExtensionToken && envExtensionToken.length >= 16
           ? envExtensionToken
@@ -1011,6 +1012,10 @@ function createInitialDatabase(): GPlusDatabase {
 function hydrateParsedDb(parsed: Partial<GPlusDatabase>): GPlusDatabase {
   const initial = createInitialDatabase();
   const envExtensionToken = process.env.GPLUS_EXTENSION_TOKEN?.trim();
+  const rawWindowCount = Number(parsed.settings?.scraperWindowCount);
+  const scraperWindowCount = Number.isFinite(rawWindowCount) && rawWindowCount >= 1
+    ? Math.max(1, Math.min(8, Math.round(rawWindowCount)))
+    : 3;
   return {
     ...initial,
     ...parsed,
@@ -1018,6 +1023,7 @@ function hydrateParsedDb(parsed: Partial<GPlusDatabase>): GPlusDatabase {
     settings: {
       ...initial.settings,
       ...(parsed.settings ?? {}),
+      scraperWindowCount,
       ...(envExtensionToken && envExtensionToken.length >= 16
         ? { extensionToken: envExtensionToken }
         : {}),

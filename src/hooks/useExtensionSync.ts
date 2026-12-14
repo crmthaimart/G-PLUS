@@ -5,6 +5,7 @@ import {
   fetchExtensionStatus,
   triggerAllGroupsSync,
   triggerGroupSync,
+  updateExtensionSettings,
 } from '../api';
 import type { ActiveSyncWindow, SyncRangeFilter } from '../types';
 
@@ -24,6 +25,7 @@ export interface ExtensionBridgeStatus {
   lastError: string | null;
   autoEnabled: boolean;
   frequencyMinutes: number;
+  scraperWindowCount?: number;
 }
 
 export interface ExtensionConnectionDiagnostics {
@@ -56,6 +58,7 @@ const INITIAL_BRIDGE: ExtensionBridgeStatus = {
   lastError: null,
   autoEnabled: true,
   frequencyMinutes: 15,
+  scraperWindowCount: 3,
 };
 
 function compareSemver(a: string, b: string): number {
@@ -108,6 +111,10 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
     try {
       const cfg = await fetchExtensionConfig();
       const token = cfg?.settings?.extensionToken;
+      const scraperWindowCount = Math.max(
+        1,
+        Math.min(8, Math.round(Number(cfg?.settings?.scraperWindowCount) || 3))
+      );
       if (token) {
         window.postMessage(
           {
@@ -115,6 +122,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
             type: 'SYNC_BRIDGE_CONFIG',
             serverUrl: window.location.origin,
             extensionToken: token,
+            scraperWindowCount,
           },
           window.location.origin
         );
@@ -214,7 +222,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
   }, [refreshServerStatus, canSyncConfig, pushConfigToBridge, pingBridge]);
 
   const connectionDiagnostics = useMemo<ExtensionConnectionDiagnostics>(() => {
-    const expectedVersion = serverStatus?.expectedVersion || '2.2.3';
+    const expectedVersion = serverStatus?.expectedVersion || '2.2.4';
     const minCompatVersion = serverStatus?.minCompatibleVersion || '2.1.0';
     const currentOrigin =
       typeof window !== 'undefined' ? window.location.origin.replace(/\/+$/, '') : '';
@@ -307,11 +315,55 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
     };
   }, [bridge, serverStatus, checking]);
 
+  const configuredWindowCount = Math.max(
+    1,
+    Math.min(
+      8,
+      Math.round(Number(serverStatus?.scraperWindowCount ?? bridge.scraperWindowCount) || 3)
+    )
+  );
+
+  const updateScraperWindowCount = useCallback(
+    async (nextCount: number) => {
+      const clamped = Math.max(1, Math.min(8, Math.round(Number(nextCount) || 3)));
+      const res = await updateExtensionSettings({ scraperWindowCount: clamped });
+      const saved = Math.max(
+        1,
+        Math.min(8, Math.round(Number(res.settings?.scraperWindowCount) || clamped))
+      );
+      setServerStatus((prev) => (prev ? { ...prev, scraperWindowCount: saved } : prev));
+      setBridge((prev) => ({ ...prev, scraperWindowCount: saved }));
+      window.postMessage(
+        {
+          source: 'GPLUS_WEB_APP',
+          type: 'SYNC_BRIDGE_CONFIG',
+          serverUrl: window.location.origin,
+          extensionToken: res.settings?.extensionToken || '',
+          scraperWindowCount: saved,
+        },
+        window.location.origin
+      );
+      await refreshServerStatus();
+      return saved;
+    },
+    [refreshServerStatus]
+  );
+
   const sendBridgeCommand = useCallback(
     (
       payload:
-        | { type: 'CMD_SYNC_ALL'; syncWindow?: ActiveSyncWindow; targetGroupId?: string }
-        | { type: 'CMD_SYNC_GROUP'; groupId: string; syncWindow?: ActiveSyncWindow }
+        | {
+            type: 'CMD_SYNC_ALL';
+            syncWindow?: ActiveSyncWindow;
+            targetGroupId?: string;
+            scraperWindowCount?: number;
+          }
+        | {
+            type: 'CMD_SYNC_GROUP';
+            groupId: string;
+            syncWindow?: ActiveSyncWindow;
+            scraperWindowCount?: number;
+          }
     ) => {
       return new Promise<{ delivered: boolean; ok: boolean; error: string | null }>((resolve) => {
         const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -355,16 +407,21 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
 
       await pushConfigToBridge(true);
       const targetGroupId = filter?.groupId ? String(filter.groupId).trim() : undefined;
+      const usedWindowCount = Math.max(
+        1,
+        Math.min(8, Math.round(Number(serverRes.scraperWindowCount) || configuredWindowCount))
+      );
       const cmdRes = await sendBridgeCommand({
         type: 'CMD_SYNC_ALL',
         syncWindow: serverRes.syncWindow,
         targetGroupId,
+        scraperWindowCount: usedWindowCount,
       });
       const rangeLabel = serverRes.syncWindow?.label ? ` (${serverRes.syncWindow.label})` : '';
       if (cmdRes.delivered && cmdRes.ok) {
         setActionNotice({
           type: 'info',
-          message: `สั่ง Chrome Extension ดึงข้อมูล (3 จอเบื้องหลังทำงานพร้อมกัน · ปิดจอเดิมอัตโนมัติ)${rangeLabel} (${serverRes.queuedCount} เป้าหมาย) แล้ว ระบบจะเจาะคอมเมนต์และตอบกลับที่ยังไม่ครบให้โดยอัตโนมัติ...`,
+          message: `สั่ง Chrome Extension ดึงข้อมูล (${usedWindowCount} จอเบื้องหลังทำงานพร้อมกัน · ปิดจอเดิมอัตโนมัติ)${rangeLabel} (${serverRes.queuedCount} เป้าหมาย) แล้ว ระบบจะเจาะคอมเมนต์และตอบกลับที่ยังไม่ครบให้โดยอัตโนมัติ...`,
         });
       } else if (cmdRes.delivered && !cmdRes.ok) {
         setActionNotice({
@@ -374,7 +431,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
       } else {
         setActionNotice({
           type: 'warning',
-          message: `ส่งคิวดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการไว้แล้ว แต่ยังไม่พบ Extension Bridge บนหน้าเว็บนี้ — กรุณาดาวน์โหลด Chrome Extension v${serverStatus?.expectedVersion || '2.2.3'} แล้วกด Reload ใน chrome://extensions`,
+          message: `ส่งคิวดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการไว้แล้ว แต่ยังไม่พบ Extension Bridge บนหน้าเว็บนี้ — กรุณาดาวน์โหลด Chrome Extension v${serverStatus?.expectedVersion || '2.2.4'} แล้วกด Reload ใน chrome://extensions`,
         });
       }
       setSyncCompletedTick((t) => t + 1);
@@ -386,7 +443,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
     } finally {
       setTriggering(false);
     }
-  }, [sendBridgeCommand, pushConfigToBridge]);
+  }, [sendBridgeCommand, pushConfigToBridge, configuredWindowCount, serverStatus?.expectedVersion]);
 
   const triggerSingleGroupSync = useCallback(
     async (dbId: string, fbGroupId: string, groupName: string, filter?: SyncRangeFilter) => {
@@ -395,21 +452,26 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
       try {
         await pushConfigToBridge(true);
         const serverRes = await triggerGroupSync(dbId, filter);
+        const usedWindowCount = Math.max(
+          1,
+          Math.min(8, Math.round(Number(serverRes.scraperWindowCount) || configuredWindowCount))
+        );
         const cmdRes = await sendBridgeCommand({
           type: 'CMD_SYNC_GROUP',
           groupId: fbGroupId,
           syncWindow: serverRes.syncWindow,
+          scraperWindowCount: usedWindowCount,
         });
         const rangeLabel = serverRes.syncWindow?.label ? ` (${serverRes.syncWindow.label})` : '';
         if (cmdRes.delivered && cmdRes.ok) {
           setActionNotice({
             type: 'info',
-            message: `สั่ง Chrome Extension ดึงข้อมูล "${groupName}"${rangeLabel} ทันทีแล้ว...`,
+            message: `สั่ง Chrome Extension ดึงข้อมูล "${groupName}" (${usedWindowCount} จอ)${rangeLabel} ทันทีแล้ว...`,
           });
         } else {
           setActionNotice({
             type: 'warning',
-            message: `ส่งคิวดึงข้อมูล "${groupName}"${rangeLabel} ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v${serverStatus?.expectedVersion || '2.2.3'} แล้ว Reload ใน chrome://extensions)`,
+            message: `ส่งคิวดึงข้อมูล "${groupName}"${rangeLabel} ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v${serverStatus?.expectedVersion || '2.2.4'} แล้ว Reload ใน chrome://extensions)`,
           });
         }
         setSyncCompletedTick((t) => t + 1);
@@ -422,7 +484,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         setTriggering(false);
       }
     },
-    [sendBridgeCommand, pushConfigToBridge]
+    [sendBridgeCommand, pushConfigToBridge, configuredWindowCount, serverStatus?.expectedVersion]
   );
 
   const dismissNotice = useCallback(() => setActionNotice(null), []);
@@ -430,6 +492,8 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
   return {
     bridge,
     connectionDiagnostics,
+    configuredWindowCount,
+    updateScraperWindowCount,
     triggering,
     actionNotice,
     syncCompletedTick,
