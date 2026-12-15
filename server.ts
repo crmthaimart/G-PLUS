@@ -442,7 +442,7 @@ function sanitizeComments(rawComments: unknown, groupId: string): PostComment[] 
   }
 
   result.sort(compareCommentsTimelineDesc);
-  return result.slice(0, 1000);
+  return result.slice(0, 2000);
 }
 
 let bgAiRunning = false;
@@ -2308,7 +2308,7 @@ app.get('/api/extension/status', requireAuth, (req, res) => {
   const tokenTail = token ? token.slice(-4) : '';
   const latestRun = db.ingestionRuns[0] ?? null;
   res.json({
-    expectedVersion: '2.2.4',
+    expectedVersion: '2.2.5',
     minCompatibleVersion: '2.1.0',
     serverOrigin: origin,
     tokenFingerprint,
@@ -2325,7 +2325,7 @@ app.options('/api/extension/verify', extensionCors);
 app.get('/api/extension/verify', extensionCors, requireExtensionToken, (_req, res) => {
   res.json({
     ok: true,
-    version: '2.2.4',
+    version: '2.2.5',
     serverTime: new Date().toISOString(),
   });
 });

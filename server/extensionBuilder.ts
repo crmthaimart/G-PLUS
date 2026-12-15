@@ -48,7 +48,7 @@ export function getExtensionFiles(
     {
       manifest_version: 3,
       name: 'G-PLUS Facebook Group Collector',
-      version: '2.2.4',
+      version: '2.2.5',
       description:
         'ดึงโพสต์ คอมเมนต์ รูปภาพจริง สติกเกอร์จริง และคำตอบย่อยครบทุกกลุ่มและเพจ (ตั้งค่าจำนวนจอเบื้องหลังได้ 1-8 จอ · ปิดจอเดิมอัตโนมัติ)',
       permissions: ['storage', 'alarms', 'tabs', 'scripting', 'windows'],
@@ -58,7 +58,7 @@ export function getExtensionFiles(
       },
       action: {
         default_popup: 'popup.html',
-        default_title: 'G-PLUS Collector v2.2.4',
+        default_title: 'G-PLUS Collector v2.2.5',
       },
       content_scripts: [
         {
@@ -82,7 +82,7 @@ export function getExtensionFiles(
     2
   );
 
-  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.4)
+  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.5)
 const DEFAULT_CONFIG = {
   serverUrl: ${JSON.stringify(cleanOrigin)},
   extensionToken: ${JSON.stringify(extensionToken)},
@@ -639,7 +639,7 @@ async function fetchViaOpenTabFrame(cfg, apiPath, options) {
 
   if (sawTokenMismatch) {
     const tokenErr = new Error(
-      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.4 ใหม่'
+      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.5 ใหม่'
     );
     tokenErr.isHttpClientError = true;
     throw tokenErr;
@@ -729,7 +729,7 @@ async function isTabAlive(tabId) {
 async function ensureContentScript(tabId) {
   const check = await chrome.scripting.executeScript({
     target: { tabId },
-    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.4'
+    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.5'
   });
   const ready = check && check[0] && check[0].result;
   if (!ready) {
@@ -741,7 +741,7 @@ async function ensureContentScript(tabId) {
 }
 
 async function waitInitialFeed(tabId, isSinglePost = false, shouldAbort = null) {
-  const deadline = Date.now() + (isSinglePost ? 10000 : 12000);
+  const deadline = Date.now() + (isSinglePost ? 14000 : 18000);
   let nudged = false;
   let firstSeenAt = 0;
 
@@ -752,17 +752,17 @@ async function waitInitialFeed(tabId, isSinglePost = false, shouldAbort = null) 
       const res = await chrome.scripting.executeScript({
         target: { tabId },
         func: (singlePostMode, doNudge) => {
-          // Count actual post cards (NOT raw post links inside 1 card) so a single post with 3 links doesn't exit waitInitialFeed prematurely!
+          // Count actual post cards (NOT raw post links inside 1 card) including Buy/Sell, shared, photo & Page timeline cards
           const cardSelector = singlePostMode
             ? '[aria-posinset], [data-pagelet^="FeedUnit_"], [data-pagelet^="TimelineFeedUnit_"], [data-pagelet*="FeedUnit"], [role="main"] [role="article"], [data-ad-rendering-role="story_message"]'
-            : '[aria-posinset], [data-pagelet^="FeedUnit_"], [data-pagelet^="TimelineFeedUnit_"], [data-pagelet*="FeedUnit"], [role="feed"] > div, [role="main"] [role="article"]';
+            : '[aria-posinset], [data-pagelet^="FeedUnit_"], [data-pagelet^="TimelineFeedUnit_"], [data-pagelet*="FeedUnit"], [role="feed"] > div, [data-pagelet="GroupFeed"] > div, [data-pagelet="ProfileTimeline"] > div, [role="main"] [role="article"]';
           const rawCards = Array.from(document.querySelectorAll(cardSelector));
           const distinctCards = rawCards.filter((el) => {
             const aria = (el.getAttribute && el.getAttribute('aria-label')) || '';
             if (/ความคิดเห็น|ความเห็น|Comment|ตอบกลับ|Reply/i.test(aria) && el.getAttribute('role') === 'article') return false;
             return Boolean(
               el.querySelector(
-                '[data-ad-rendering-role="story_message"], [data-ad-preview="message"], a[href*="/posts/"], a[href*="/permalink/"], a[href*="story_fbid="], a[href*="multi_permalinks="], a[href*="/photo"], a[href*="/videos/"], a[href*="/reel/"]'
+                '[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"], a[href*="/posts/"], a[href*="/permalink/"], a[href*="story_fbid="], a[href*="multi_permalinks="], a[href*="/photo"], a[href*="/videos/"], a[href*="/reel/"], a[href*="/commerce/listing/"], a[href*="/marketplace/item/"], a[href*="/share/"]'
               ) || el.getAttribute('data-ad-rendering-role') === 'story_message'
             );
           });
@@ -780,16 +780,16 @@ async function waitInitialFeed(tabId, isSinglePost = false, shouldAbort = null) 
           const hasLogin = Boolean(document.querySelector('form[action*="login"], input[name="pass"], #login_form'));
           if (doNudge) {
             try {
-              window.scrollBy(0, 320);
+              window.scrollBy(0, 360);
               window.dispatchEvent(new Event('scroll'));
             } catch (_e) {}
           }
           return { postCount, hasDialog, hasCommentsMounted, hasLogin };
         },
-        args: [Boolean(isSinglePost), !nudged && Date.now() > deadline - (isSinglePost ? 7000 : 8500)]
+        args: [Boolean(isSinglePost), !nudged && Date.now() > deadline - (isSinglePost ? 10500 : 13500)]
       });
       snap = res && res[0] && res[0].result;
-      if (!nudged && Date.now() > deadline - (isSinglePost ? 7000 : 8500)) {
+      if (!nudged && Date.now() > deadline - (isSinglePost ? 10500 : 13500)) {
         nudged = true;
       }
     } catch (_e) {
@@ -802,18 +802,18 @@ async function waitInitialFeed(tabId, isSinglePost = false, shouldAbort = null) 
         firstSeenAt = Date.now();
       }
       if (snap.hasCommentsMounted && (snap.postCount >= 1 || snap.hasDialog)) {
-        await new Promise((r) => setTimeout(r, 90));
+        await new Promise((r) => setTimeout(r, 150));
         break;
       }
-      if (firstSeenAt && Date.now() - firstSeenAt >= 850) break;
+      if (firstSeenAt && Date.now() - firstSeenAt >= 1600) break;
     } else {
       if (snap.postCount >= 3 || snap.hasDialog) break;
       if (snap.postCount >= 1) {
         if (!firstSeenAt) firstSeenAt = Date.now();
-        if (Date.now() - firstSeenAt >= 900) break;
+        if (Date.now() - firstSeenAt >= 1400) break;
       }
     }
-    await new Promise((r) => setTimeout(r, 220));
+    await new Promise((r) => setTimeout(r, 240));
   }
 
   if (!isSinglePost) {
@@ -826,7 +826,7 @@ async function waitInitialFeed(tabId, isSinglePost = false, shouldAbort = null) 
       });
     } catch (_e) {}
   }
-  await new Promise((r) => setTimeout(r, isSinglePost ? 80 : 100));
+  await new Promise((r) => setTimeout(r, isSinglePost ? 140 : 180));
 }
 
 function mergeScrapedComments(existingComments, incomingComments) {
@@ -875,7 +875,7 @@ async function runExpandRounds(tabId, maxRounds, allowModalToggle, scrollToButto
 
   for (let expRound = 0; expRound < maxRounds; expRound++) {
     throwIfAborted(shouldAbort);
-    const skipFilterTriggers = waitingForMenuSince > 0 && menuWaitPolls < 5;
+    const skipFilterTriggers = waitingForMenuSince > 0 && menuWaitPolls < 6;
     const expRes = await chrome.scripting.executeScript({
       target: { tabId },
       func: (allowToggle, doScrollBtns, skipTrig) =>
@@ -904,7 +904,7 @@ async function runExpandRounds(tabId, maxRounds, allowModalToggle, scrollToButto
       waitingForMenuSince = Date.now();
       menuWaitPolls = 0;
       totalClickedAny += clickedCount;
-      await new Promise((r) => setTimeout(r, 260));
+      await new Promise((r) => setTimeout(r, 380));
       continue;
     }
 
@@ -914,22 +914,23 @@ async function runExpandRounds(tabId, maxRounds, allowModalToggle, scrollToButto
       lastActionWasExpand = true;
       asyncWaitRetries = 0;
       totalClickedAny += clickedCount;
-      await new Promise((r) => setTimeout(r, 700));
+      await new Promise((r) => setTimeout(r, 1200));
       continue;
     }
 
     if (clickedCount === 0) {
-      if (waitingForMenuSince > 0 && menuWaitPolls < 5) {
+      if (waitingForMenuSince > 0 && menuWaitPolls < 6) {
         menuWaitPolls++;
-        await new Promise((r) => setTimeout(r, 240));
+        await new Promise((r) => setTimeout(r, 320));
         continue;
       }
       waitingForMenuSince = 0;
       menuWaitPolls = 0;
-      const maxWaits = hasBusy ? 4 : 1;
+      // Throttled background windows often take 600-1500ms for GraphQL comment/reply batches to mount without a progressbar
+      const maxWaits = hasBusy ? 6 : 3;
       if ((lastActionWasExpand || hasBusy) && asyncWaitRetries < maxWaits) {
         asyncWaitRetries++;
-        await new Promise((r) => setTimeout(r, hasBusy ? 480 : 280));
+        await new Promise((r) => setTimeout(r, hasBusy ? 550 : 450));
         continue;
       }
       break;
@@ -942,12 +943,12 @@ async function runExpandRounds(tabId, maxRounds, allowModalToggle, scrollToButto
     totalClickedAny += clickedCount;
     if (sig && sig === lastProgressSig) {
       idleAfterClick++;
-      if (idleAfterClick >= 5) break;
+      if (idleAfterClick >= 6) break;
     } else {
       idleAfterClick = 0;
     }
     lastProgressSig = sig;
-    const delayMs = clickedExpand === 0 ? 110 : 250;
+    const delayMs = clickedExpand === 0 ? 150 : 360;
     await new Promise((r) => setTimeout(r, delayMs));
   }
   return totalClickedAny;
@@ -1004,12 +1005,16 @@ function extractPostIdFromUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
   const grpPost = rawUrl.match(/\\/groups\\/[^/]+\\/(?:posts|permalink)\\/([^/?&#]+)/i);
   if (grpPost && grpPost[1]) return grpPost[1];
-  const pagePost = rawUrl.match(/\\/(?:posts|videos|reel)\\/([^/?&#]+)/i);
+  const commercePost = rawUrl.match(/\\/(?:commerce\\/listing|marketplace\\/item)\\/([^/?&#]+)/i);
+  if (commercePost && commercePost[1]) return commercePost[1];
+  const pagePost = rawUrl.match(/\\/(?:posts|videos|reel|watch)\\/([^/?&#]+)/i);
   if (pagePost && pagePost[1]) return pagePost[1];
   const sharePost = rawUrl.match(/\\/share\\/(?:p|r|v)\\/([^/?&#]+)/i);
   if (sharePost && sharePost[1]) return sharePost[1];
   const qMatch = rawUrl.match(/[?&](?:story_fbid|multi_permalinks|fbid|v)=([^&#]+)/i);
   if (qMatch && qMatch[1]) return qMatch[1];
+  const setMatch = rawUrl.match(/[?&]set=(?:pcb|gm|a)\\.([^&#]+)/i);
+  if (setMatch && setMatch[1]) return setMatch[1];
   return '';
 }
 
@@ -1047,6 +1052,8 @@ function urlMatchesNavigationTarget(curUrl, prevUrl, targetUrl, expectedIds, for
     const curPid = extractPostIdFromUrl(curUrl);
     const prevPid = extractPostIdFromUrl(prevUrl);
     if (targetPid && (curPid === targetPid || curUrl.includes(targetPid))) return true;
+    const expList = Array.isArray(expectedIds) ? expectedIds.filter(Boolean) : [];
+    if (expList.some((eid) => curUrl.includes(String(eid)))) return true;
     return Boolean(sawLoading && curUrl !== prevUrl && isDeepFetchablePostUrl(curUrl) && curPid && curPid !== prevPid);
   }
 
@@ -1171,8 +1178,13 @@ async function navigateTabAndWait(tabId, targetUrl, timeoutMs = 22000, navOpts =
 
 function isDeepFetchablePostUrl(url) {
   if (!url || typeof url !== 'string') return false;
-  return /^https:\\/\\/(?:www\\.|web\\.|m\\.)?facebook\\.com\\/.*(?:\\/posts\\/|\\/permalink\\/|permalink\\.php|story\\.php|story_fbid=|multi_permalinks=|\\/videos\\/|\\/reel\\/|\\/watch\\/|\\/share\\/(?:p|r|v)\\/|\\/photo(?:\\.php)?|fbid=)/i.test(
-    url
+  return (
+    /^https:\\/\\/(?:www\\.|web\\.|m\\.)?facebook\\.com\\/(?:.*\\/)?(?:posts\\/|permalink\\/|permalink\\.php|story\\.php|videos\\/|reel\\/|watch\\/|share\\/(?:p|r|v)\\/|photo(?:\\.php)?(?:[/?#]|$)|commerce\\/listing\\/|marketplace\\/item\\/)/i.test(
+      url
+    ) ||
+    /^https:\\/\\/(?:www\\.|web\\.|m\\.)?facebook\\.com\\/.*[?&](?:story_fbid|multi_permalinks|fbid|v)=|^https:\\/\\/(?:www\\.|web\\.|m\\.)?facebook\\.com\\/.*[?&]set=(?:pcb|gm|a)\\./i.test(
+      url
+    )
   );
 }
 
@@ -1242,7 +1254,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
   let deepShares = null;
   let noNewScrollSteps = 0;
   let latestStillHasExpandable = false;
-  let didBottomJiggleRetry = false;
+  let jiggleRetryCount = 0;
   const contentSig = cleanSnippetForMatch(post.postContent || '');
 
   function cleanSnippetForMatch(s) {
@@ -1254,9 +1266,9 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
 
   const targetPidForPage = extractPostIdFromUrl(post.postUrl) || post.postId || '';
 
-  for (let scrollStep = 0; scrollStep < 45; scrollStep++) {
+  for (let scrollStep = 0; scrollStep < 60; scrollStep++) {
     throwIfAborted(shouldAbort);
-    const expandClicked = await runExpandRounds(tabId, 45, true, true, shouldAbort);
+    const expandClicked = await runExpandRounds(tabId, 60, true, true, shouldAbort);
 
     const hoverRes = await chrome.scripting.executeScript({
       target: { tabId },
@@ -1264,7 +1276,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
     });
     const hoveredCount = Number(hoverRes && hoverRes[0] && hoverRes[0].result) || 0;
     if (hoveredCount > 0) {
-      await new Promise((r) => setTimeout(r, 70));
+      await new Promise((r) => setTimeout(r, 120));
     }
 
     const prevCmtSize = bestCommentsMap.size;
@@ -1352,29 +1364,32 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
       noNewScrollSteps++;
     } else {
       noNewScrollSteps = 0;
-      didBottomJiggleRetry = false;
+      jiggleRetryCount = 0;
     }
 
     const expectedTotal = bestPost.engagementMetrics ? Number(bestPost.engagementMetrics.comments) || 0 : 0;
     latestStillHasExpandable = Boolean(found && found.hasUnexpandedComments);
     const missingComments = expectedTotal > 0 && bestCommentsMap.size < expectedTotal;
 
+    // Only early-break when expectedTotal is strictly known (>0) AND captured >= expected AND no expandable buttons remain
     if (
       !latestStillHasExpandable &&
       expandClicked === 0 &&
-      ((expectedTotal > 0 && bestCommentsMap.size >= expectedTotal) ||
-        (expectedTotal === 0 && bestCommentsMap.size > 0 && scrollStep >= 1))
+      expectedTotal > 0 &&
+      bestCommentsMap.size >= expectedTotal
     ) {
       break;
     }
 
-    const tryStalledJiggle = missingComments && noNewScrollSteps >= 2 && !didBottomJiggleRetry;
-    if (tryStalledJiggle) didBottomJiggleRetry = true;
+    const shouldTryJiggle =
+      (missingComments && noNewScrollSteps >= 2 && jiggleRetryCount < 2) ||
+      (!missingComments && expectedTotal === 0 && noNewScrollSteps >= 2 && jiggleRetryCount < 1);
+    if (shouldTryJiggle) jiggleRetryCount++;
 
     const scrollRes = await chrome.scripting.executeScript({
       target: { tabId },
       func: (stalled) => (window.__gplusScrollStep ? window.__gplusScrollStep(true, stalled) : { moved: false, hasBusy: false }),
-      args: [tryStalledJiggle]
+      args: [shouldTryJiggle]
     });
     const scrollResult = (scrollRes && scrollRes[0] && scrollRes[0].result) || {};
     const moved = Boolean(scrollResult.moved);
@@ -1388,7 +1403,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
       !scrollBusy &&
       !latestStillHasExpandable &&
       expandClicked === 0 &&
-      (!missingComments ? noNewScrollSteps >= 2 : didBottomJiggleRetry && noNewScrollSteps >= 5)
+      (!missingComments ? noNewScrollSteps >= 3 : jiggleRetryCount >= 2 && noNewScrollSteps >= 5)
     ) {
       break;
     }
@@ -1397,7 +1412,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
       !scrollBusy &&
       !latestStillHasExpandable &&
       expandClicked === 0 &&
-      (!missingComments ? noNewScrollSteps >= 2 : didBottomJiggleRetry && noNewScrollSteps >= 6)
+      (!missingComments ? noNewScrollSteps >= 4 : jiggleRetryCount >= 2 && noNewScrollSteps >= 7)
     ) {
       break;
     }
@@ -1405,12 +1420,12 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
       setTimeout(
         r,
         jiggled
-          ? 620
+          ? 750
           : scrollBusy
-            ? 700
+            ? 850
             : moved
-              ? (missingComments ? 520 : 200)
-              : (missingComments ? 460 : 210)
+              ? (missingComments ? 600 : 320)
+              : (missingComments ? 540 : 320)
       )
     );
   }
@@ -1418,14 +1433,16 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
   const finalExpected = bestPost.engagementMetrics ? Number(bestPost.engagementMetrics.comments) || 0 : 0;
   const isExhausted =
     !latestStillHasExpandable &&
-    (bestCommentsMap.size >= finalExpected || (didBottomJiggleRetry && noNewScrollSteps >= 4));
+    ((finalExpected > 0 && bestCommentsMap.size >= finalExpected) ||
+      (finalExpected === 0 && bestCommentsMap.size > 0 && noNewScrollSteps >= 3) ||
+      (bestCommentsMap.size > 0 && jiggleRetryCount >= 2 && noNewScrollSteps >= 4));
 
   return reconcilePostAndCommentTimestamps({
     ...bestPost,
     groupId: post.groupId,
     groupName: post.groupName,
     replaceAssets: true,
-    deepSyncedVersion: isExhausted ? '2.2.3' : null,
+    deepSyncedVersion: isExhausted ? '2.2.5' : null,
     deepSyncedCommentCount: isExhausted ? finalExpected : null,
     metricsVerified: true,
     comments: Array.from(bestCommentsMap.values())
@@ -1436,7 +1453,7 @@ async function ensureGroupNewestSort(tabId, isGroupTarget) {
   if (!isGroupTarget) return false;
   let switched = false;
   try {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       const sortRes = await chrome.scripting.executeScript({
         target: { tabId },
         func: () => (window.__gplusEnsureNewestFeedSort ? window.__gplusEnsureNewestFeedSort() : false)
@@ -1444,7 +1461,7 @@ async function ensureGroupNewestSort(tabId, isGroupTarget) {
       const clicked = Boolean(sortRes && sortRes[0] && sortRes[0].result);
       if (!clicked) break;
       switched = true;
-      await new Promise((r) => setTimeout(r, 380));
+      await new Promise((r) => setTimeout(r, attempt === 0 ? 550 : 900));
     }
   } catch (_e) {}
   return switched;
@@ -1530,7 +1547,7 @@ async function scrapeTabHistory(
   await ensureContentScript(tabId);
   const switchedSort = await ensureGroupNewestSort(tabId, sourceKind !== 'page');
   if (switchedSort) {
-    await new Promise((r) => setTimeout(r, 380));
+    await new Promise((r) => setTimeout(r, 1200));
     await waitInitialFeed(tabId, false, shouldAbort);
   }
 
@@ -1625,6 +1642,7 @@ async function scrapeTabHistory(
   let lastScrollHeight = 0;
   let noDataWithMove = 0;
   let noDataNoMove = 0;
+  let triedEmptyRecovery = false;
 
   for (let step = 0; step < maxScrollSteps; step++) {
     throwIfAborted(shouldAbort);
@@ -1639,7 +1657,7 @@ async function scrapeTabHistory(
       });
       const resBody = (bodyExp && bodyExp[0] && bodyExp[0].result) || { clicked: 0, hovered: 0 };
       if ((Number(resBody.clicked) || 0) > 0 || (Number(resBody.hovered) || 0) > 0) {
-        await new Promise((r) => setTimeout(r, 45));
+        await new Promise((r) => setTimeout(r, 120));
       }
     } else {
       const dialogRes = await chrome.scripting.executeScript({
@@ -1653,7 +1671,7 @@ async function scrapeTabHistory(
         func: () => (window.__gplusHoverHydrate ? window.__gplusHoverHydrate() : 0)
       });
       if (Number(hov && hov[0] && hov[0].result) > 0) {
-        await new Promise((r) => setTimeout(r, 70));
+        await new Promise((r) => setTimeout(r, 120));
       }
     }
 
@@ -1804,8 +1822,9 @@ async function scrapeTabHistory(
       .filter((p) => p.hasParsedTimestamp && !p.isPinned)
       .sort((a, b) => (a.arrivalOrder || 0) - (b.arrivalOrder || 0));
 
+    const tailWindowSize = sourceKind === 'page' || !switchedSort ? 10 : 8;
     let bottomOldestMs = null;
-    const tailSlice = domOrderedNonPinned.slice(-6);
+    const tailSlice = domOrderedNonPinned.slice(-tailWindowSize);
     if (tailSlice.length > 0) {
       const times = tailSlice.map((p) => Date.parse(p.postedAt)).filter((t) => !Number.isNaN(t));
       if (times.length > 0) {
@@ -1821,14 +1840,17 @@ async function scrapeTabHistory(
       await reportProgress(progressPrefix + ' · พบ ' + collectedMap.size + ' โพสต์' + dateNote);
     }
 
+    const discoveredNewPosts = collectedMap.size > prevSize;
+    const cutoffGraceMs = cutoffMs > 0 ? Math.max(0, cutoffMs - 12 * 3600 * 1000) : 0;
     const reachedHistoryTarget =
-      cutoffMs > 0 &&
-      step >= 4 &&
-      domOrderedNonPinned.length >= 6 &&
-      tailSlice.length >= 6 &&
+      cutoffGraceMs > 0 &&
+      !discoveredNewPosts &&
+      step >= 6 &&
+      domOrderedNonPinned.length >= tailWindowSize &&
+      tailSlice.length >= tailWindowSize &&
       tailSlice.every((p) => {
         const t = Date.parse(p.postedAt);
-        return !Number.isNaN(t) && t < cutoffMs;
+        return !Number.isNaN(t) && t < cutoffGraceMs;
       });
     if (reachedHistoryTarget) {
       break;
@@ -1844,15 +1866,15 @@ async function scrapeTabHistory(
         const before = window.scrollY || 0;
         window.scrollBy({ top: jump, behavior: 'auto' });
         window.dispatchEvent(new Event('scroll'));
-        return { moved: (window.scrollY || 0) > before + 5, mode: 'window' };
+        return { moved: (window.scrollY || 0) > before + 5, mode: 'window', scrollHeight: document.body ? document.body.scrollHeight : 0 };
       },
       args: [noDataWithMove >= 2 || noDataNoMove >= 1]
     });
     const scrollInfo = (scrollRes && scrollRes[0] && scrollRes[0].result) || { moved: false, hasBusy: false };
-    const curHeight = Number(extracted.scrollHeight) || 0;
+    const curHeight = Math.max(Number(extracted.scrollHeight) || 0, Number(scrollInfo.scrollHeight) || 0);
     const scrollBusy = Boolean(scrollInfo.hasBusy);
     const scrollJiggled = Boolean(scrollInfo.jiggled);
-    const madeDataProgress = collectedMap.size > prevSize || updatedExistingCount > 0 || curHeight > lastScrollHeight + 20;
+    const madeDataProgress = discoveredNewPosts || updatedExistingCount > 0 || curHeight > lastScrollHeight + 20;
     lastScrollHeight = Math.max(lastScrollHeight, curHeight);
 
     if (madeDataProgress) {
@@ -1865,16 +1887,36 @@ async function scrapeTabHistory(
       noDataNoMove++;
     }
 
+    // Zero-post recovery: if a slow background tab yielded 0 posts after initial attempts, reset/wait before giving up
+    if (collectedMap.size === 0 && !triedEmptyRecovery && (noDataNoMove >= 4 || noDataWithMove >= 5)) {
+      triedEmptyRecovery = true;
+      noDataNoMove = 0;
+      noDataWithMove = 0;
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => {
+          try {
+            window.__gplusSnapshots = {};
+            window.scrollTo(0, 0);
+          } catch (_e) {}
+        }
+      }).catch(() => {});
+      await new Promise((r) => setTimeout(r, 1200));
+      await waitInitialFeed(tabId, false, shouldAbort);
+      continue;
+    }
+
+    const zeroPostMode = collectedMap.size === 0;
     const sparseNeedMorePatience =
       collectedMap.size <= 3 && (cutoffMs === 0 || !bottomOldestMs || bottomOldestMs > cutoffMs);
-    const maxNoMoveSteps = sparseNeedMorePatience ? 7 : 5;
-    const maxMoveNoDataSteps = sparseNeedMorePatience ? 10 : 7;
+    const maxNoMoveSteps = zeroPostMode ? 10 : sparseNeedMorePatience ? 8 : 6;
+    const maxMoveNoDataSteps = zeroPostMode ? 12 : sparseNeedMorePatience ? 10 : 8;
     if (!scrollBusy && (noDataNoMove >= maxNoMoveSteps || noDataWithMove >= maxMoveNoDataSteps)) {
       break;
     }
 
     await new Promise((r) =>
-      setTimeout(r, scrollBusy || scrollJiggled || noDataWithMove > 0 || noDataNoMove > 0 ? 520 : 260)
+      setTimeout(r, scrollBusy || scrollJiggled || noDataWithMove > 0 || noDataNoMove > 0 ? 580 : 320)
     );
   }
 
@@ -1889,7 +1931,7 @@ async function scrapeTabHistory(
       const expected = Number(reconciled.engagementMetrics?.comments) || 0;
       const captured = Array.isArray(reconciled.comments) ? reconciled.comments.length : 0;
       if (expected > 0 && captured >= expected && !reconciled.hasUnexpandedComments) {
-        reconciled.deepSyncedVersion = '2.2.3';
+        reconciled.deepSyncedVersion = '2.2.5';
         reconciled.deepSyncedCommentCount = expected;
       }
       return reconciled;
@@ -1899,14 +1941,18 @@ async function scrapeTabHistory(
   const isServerPostAlreadyDeepSynced = (srv, srvCommentsCount, srvCaptured, feedHasUnexpanded = false) => {
     if (!srv || feedHasUnexpanded) return false;
     const ver = srv.deepSyncedVersion;
-    if (ver === '2.2.3' || ver === '2.2.4') {
+    if (ver === '2.2.5') {
       if (srvCaptured >= srvCommentsCount) return true;
-      if (typeof srv.deepSyncedCommentCount === 'number' && srvCommentsCount <= srv.deepSyncedCommentCount) {
+      if (
+        srvCaptured > 0 &&
+        typeof srv.deepSyncedCommentCount === 'number' &&
+        srvCommentsCount <= srv.deepSyncedCommentCount
+      ) {
         return true;
       }
       return false;
     }
-    return (ver === '2.2.2' || ver === '2.2.1' || ver === '2.2.0') && srvCaptured >= srvCommentsCount;
+    return (ver === '2.2.4' || ver === '2.2.3' || ver === '2.2.2' || ver === '2.2.1' || ver === '2.2.0') && srvCaptured >= srvCommentsCount;
   };
 
   const buildBacklogDeepTargets = () => {
@@ -3080,7 +3126,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         sendResponse({
           ok: true,
-          version: '2.2.4',
+          version: '2.2.5',
           serverUrl: cfg.serverUrl || '',
           hasToken: Boolean(tokenStr),
           tokenTail,
@@ -3121,7 +3167,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.4
+  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.5
 (function () {
   function hashId(str) {
     let h1 = 0xdeadbeef ^ str.length;
@@ -3405,33 +3451,56 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       document.body;
     if (!scope || !scope.querySelectorAll) return 0;
     let touched = 0;
-    const priorityCandidates = Array.from(
+    const rawCandidates = Array.from(
       scope.querySelectorAll(
-        'a[href*="reply_comment_id="], a[href*="reply_comment_id%3D"], a[href*="comment_id="], a[href*="comment_id%3D"], a[href*="/posts/"], a[href*="/permalink/"], a[href="#"], a[role="link"][tabindex="0"], span[role="link"][tabindex="0"]'
+        'a[href="#"], a[href*="reply_comment_id="], a[href*="reply_comment_id%3D"], a[href*="comment_id="], a[href*="comment_id%3D"], a[href*="/posts/"], a[href*="/permalink/"], a[href*="/commerce/listing/"], a[href*="/marketplace/item/"], a[role="link"][tabindex="0"], span[role="link"][tabindex="0"]'
       )
     );
+    // Prioritize unhydrated '#' links and comment links first before spending quota on already-resolved links
+    const priorityCandidates = rawCandidates.sort((a, b) => {
+      const ha = (a.getAttribute('href') || '').trim();
+      const hb = (b.getAttribute('href') || '').trim();
+      const pa = ha === '#' ? 0 : (ha.includes('comment_id') || ha.includes('reply_comment_id')) ? 1 : 2;
+      const pb = hb === '#' ? 0 : (hb.includes('comment_id') || hb.includes('reply_comment_id')) ? 1 : 2;
+      return pa - pb;
+    });
     const seenHover = new Set();
     const isDeepSingle = isSinglePostPageUrl() || getOpenPostDialogs().length > 0;
-    const maxTouch = isDeepSingle ? 120 : 60;
+    const maxTouch = isDeepSingle ? 140 : 80;
     for (const a of priorityCandidates) {
       if (seenHover.has(a)) continue;
       seenHover.add(a);
       if (touched >= maxTouch) break;
       if (a.dataset && a.dataset.gplusHovered === '1') continue;
-      if (
+      const href = (a.getAttribute('href') || '').trim();
+      const hasRealPermalink =
+        href !== '' &&
+        href !== '#' &&
+        (href.includes('/posts/') ||
+          href.includes('/permalink/') ||
+          href.includes('story_fbid=') ||
+          href.includes('comment_id=') ||
+          href.includes('reply_comment_id=') ||
+          href.includes('comment_id%3D') ||
+          href.includes('reply_comment_id%3D') ||
+          href.includes('/commerce/listing/') ||
+          href.includes('/marketplace/item/'));
+      const hasTooltipMeta = Boolean(
         a.getAttribute('title') ||
         a.getAttribute('data-tooltip-content') ||
         a.getAttribute('aria-describedby')
-      ) {
+      );
+      if (hasTooltipMeta && hasRealPermalink) {
         if (a.dataset) a.dataset.gplusHovered = '1';
         continue;
       }
-      const href = a.getAttribute('href') || '';
       const txt = cleanTimeText(a.textContent || '');
       const looksLikeTimeLink =
         href === '#' ||
         href.includes('/posts/') ||
         href.includes('/permalink/') ||
+        href.includes('/commerce/listing/') ||
+        href.includes('/marketplace/item/') ||
         href.includes('comment_id=') ||
         href.includes('reply_comment_id=') ||
         href.includes('comment_id%3D') ||
@@ -3443,6 +3512,38 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       touched++;
     }
     return touched;
+  }
+
+  function findSharedPostSubtrees(postRoot, commentRoots) {
+    const subtrees = [];
+    if (!postRoot || !postRoot.querySelectorAll) return subtrees;
+    const articles = Array.from(postRoot.querySelectorAll('[role="article"]')).filter(
+      (art) => art !== postRoot && !isNodeInsideComment(art, commentRoots) && !isCommentElement(art)
+    );
+    if (postRoot.getAttribute && postRoot.getAttribute('role') === 'article') {
+      for (const art of articles) subtrees.push(art);
+    } else if (articles.length >= 2) {
+      for (let i = 1; i < articles.length; i++) subtrees.push(articles[i]);
+    } else if (articles.length === 1) {
+      const art = articles[0];
+      const outerMarkers = Array.from(
+        postRoot.querySelectorAll(
+          '[data-ad-rendering-role="profile_name"], [data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"], h2 a[href], h3 a[href]'
+        )
+      ).filter((n) => !art.contains(n) && !isNodeInsideComment(n, commentRoots));
+      if (outerMarkers.length > 0) {
+        subtrees.push(art);
+      }
+    }
+    return subtrees;
+  }
+
+  function isNodeInsideSharedPost(node, sharedSubtrees) {
+    if (!node || !sharedSubtrees || sharedSubtrees.length === 0) return false;
+    for (const sp of sharedSubtrees) {
+      if (sp === node || sp.contains(node)) return true;
+    }
+    return false;
   }
 
   function pickBestTimestampFromNodes(nodes) {
@@ -3460,9 +3561,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   function extractPostTimestamp(postRoot, commentRoots) {
-    const utimeEl = Array.from(postRoot.querySelectorAll('[data-utime]')).find(
-      (el) => !isNodeInsideComment(el, commentRoots)
-    );
+    const sharedSubtrees = findSharedPostSubtrees(postRoot, commentRoots);
+    const isOuterNode = (el) => !isNodeInsideComment(el, commentRoots) && !isNodeInsideSharedPost(el, sharedSubtrees);
+
+    const utimeEl = Array.from(postRoot.querySelectorAll('[data-utime]')).find(isOuterNode);
     if (utimeEl) {
       const sec = parseInt(utimeEl.getAttribute('data-utime') || '', 10);
       if (!Number.isNaN(sec) && sec > 1000000000) {
@@ -3470,9 +3572,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
     }
 
-    const timeEl = Array.from(postRoot.querySelectorAll('time[datetime]')).find(
-      (el) => !isNodeInsideComment(el, commentRoots)
-    );
+    const timeEl = Array.from(postRoot.querySelectorAll('time[datetime]')).find(isOuterNode);
     if (timeEl) {
       const dt = Date.parse(timeEl.getAttribute('datetime') || '');
       if (!Number.isNaN(dt)) {
@@ -3482,15 +3582,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     const permalinkCandidates = Array.from(
       postRoot.querySelectorAll(
-        'a[href*="/posts/"], a[href*="/permalink/"], a[href*="permalink.php"], a[href*="story_fbid="], a[href*="multi_permalinks="], a[href*="/videos/"], a[href*="/reel/"], a[href*="/share/"]'
+        'a[href*="/posts/"], a[href*="/permalink/"], a[href*="permalink.php"], a[href*="story_fbid="], a[href*="multi_permalinks="], a[href*="/videos/"], a[href*="/reel/"], a[href*="/share/"], a[href*="/commerce/listing/"], a[href*="/marketplace/item/"]'
       )
-    ).filter((el) => !isNodeInsideComment(el, commentRoots));
+    ).filter(isOuterNode);
 
     const headerFallbackCandidates = Array.from(
       postRoot.querySelectorAll('abbr, a[role="link"], span[id], a[href*="/photo"], span[aria-label], div[aria-label]')
     ).filter(
       (el) =>
-        !isNodeInsideComment(el, commentRoots) &&
+        isOuterNode(el) &&
         !el.closest('[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"]')
     );
 
@@ -3872,19 +3972,31 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const enclosingRoots = roots.filter((r) => r.contains(cl));
       const innermostRoot = enclosingRoots.length > 0 ? enclosingRoots[enclosingRoots.length - 1] : null;
       if (innermostRoot) {
-        const distinctInInnermost = countDistinctCommentLinkIds(innermostRoot);
-        if (distinctInInnermost <= 1) {
-          const innermostIds = extractRawCommentIdsFromLinks(innermostRoot);
-          if (innermostIds.primaryId === targetKey) continue;
+        const innermostAria = (innermostRoot.getAttribute && innermostRoot.getAttribute('aria-label')) || '';
+        const isTopLevelAria =
+          /^(?:ความคิดเห็น(?:จาก|ของ|โดย)|ความเห็น(?:จาก|ของ|โดย)|คอมเมนต์(?:จาก|ของ|โดย)|Comment by|Comment from)/i.test(innermostAria) &&
+          !/ตอบกลับ|Reply/i.test(innermostAria);
+        const clClosestList = cl.closest ? cl.closest('ul, [role="list"]') : null;
+        const innerClosestList = innermostRoot.closest ? innermostRoot.closest('ul, [role="list"]') : null;
+        const clInsideNestedList = Boolean(
+          clClosestList && innermostRoot.contains(clClosestList) && clClosestList !== innerClosestList
+        );
+        const parentSwallowingReply = targetKey.startsWith('r_') && (isTopLevelAria || clInsideNestedList);
+        if (!parentSwallowingReply) {
+          const distinctInInnermost = countDistinctCommentLinkIds(innermostRoot);
+          if (distinctInInnermost <= 1) {
+            const innermostIds = extractRawCommentIdsFromLinks(innermostRoot);
+            if (innermostIds.primaryId === targetKey) continue;
+          }
         }
       }
 
       let bestWrapper = null;
       let cur = cl.parentElement;
-      for (let depth = 0; cur && cur !== postRoot && cur !== innermostRoot && depth < 8; depth++) {
+      for (let depth = 0; cur && cur !== postRoot && cur !== innermostRoot && depth < 10; depth++) {
         if (cur.contains(postRoot) || roots.some((r) => cur.contains(r) && cur !== r)) break;
         if (seen.has(cur)) break;
-        if (cur.querySelector('[data-ad-rendering-role="story_message"], [data-ad-preview="message"]')) break;
+        if (cur.querySelector('[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"]')) break;
         const distinctCount = countDistinctCommentLinkIds(cur);
         if (distinctCount > 1) break;
         const hasAuthorOrBodyOrMedia = Boolean(
@@ -4318,7 +4430,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       document.querySelectorAll('[role="feed"], [data-pagelet="GroupFeed"], [data-pagelet="ProfileTimeline"]')
     );
     const cardQ =
-      '[aria-posinset], [data-pagelet^="FeedUnit_"], [data-pagelet^="TimelineFeedUnit_"], [data-ad-rendering-role="story_message"], [role="article"]';
+      '[aria-posinset], [data-pagelet^="FeedUnit_"], [data-pagelet^="TimelineFeedUnit_"], [data-ad-rendering-role="story_message"], [data-ad-comet-preview="message"], [role="article"], a[href*="/commerce/listing/"], a[href*="/marketplace/item/"]';
     let bestPrimary = null;
     let bestPrimaryScore = 0;
     for (const sc of primaryFeeds) {
@@ -4347,14 +4459,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (rect.height < 320 || rect.width < 420) return false;
       return Boolean(
         dlg.querySelector(
-          '[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"], a[href*="/posts/"], a[href*="/permalink/"], a[href*="story_fbid="], a[href*="comment_id="], [aria-label*="ความคิดเห็น"], [aria-label*="Comment by"]'
+          '[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"], a[href*="/posts/"], a[href*="/permalink/"], a[href*="story_fbid="], a[href*="comment_id="], a[href*="/commerce/listing/"], a[href*="/marketplace/item/"], [aria-label*="ความคิดเห็น"], [aria-label*="Comment by"]'
         )
       );
     });
   }
 
   function isSinglePostPageUrl() {
-    return /(?:\\/posts\\/|\\/permalink\\/|permalink\\.php|story\\.php|story_fbid=|multi_permalinks=|\\/photo(?:\\.php)?|fbid=|\\/videos\\/|\\/reel\\/|\\/watch\\/|\\/share\\/(?:p|r|v)\\/)/i.test(
+    return /(?:\\/posts\\/|\\/permalink\\/|permalink\\.php|story\\.php|story_fbid=|multi_permalinks=|\\/photo(?:\\.php)?|fbid=|\\/videos\\/|\\/reel\\/|\\/watch\\/|\\/share\\/(?:p|r|v)\\/|\\/commerce\\/listing\\/|\\/marketplace\\/item\\/)/i.test(
       window.location.href
     );
   }
@@ -4366,7 +4478,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const compHasContent = Boolean(
       compEl &&
         compEl.querySelector(
-          '[data-ad-rendering-role="story_message"], [data-ad-preview="message"], a[href*="comment_id="], a[href*="reply_comment_id="], [aria-label*="ความคิดเห็นจาก"], [aria-label*="ความคิดเห็นของ"], [aria-label*="Comment by"]'
+          '[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"], a[href*="comment_id="], a[href*="reply_comment_id="], [aria-label*="ความคิดเห็นจาก"], [aria-label*="ความคิดเห็นของ"], [aria-label*="Comment by"]'
         )
     );
     if (isMediaTheaterUrl && compHasContent) return compEl;
@@ -4390,7 +4502,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const txt = (el.innerText || '').slice(0, 120);
       if (
         /^(คุณคิดอะไรอยู่|Write something|สร้างโพสต์|Create post)/i.test(txt.trim()) &&
-        !el.querySelector('a[href*="/posts/"], a[href*="/permalink/"], a[href*="story_fbid="], a[href*="multi_permalinks="]')
+        !el.querySelector(
+          '[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"], a[href*="/posts/"], a[href*="/permalink/"], a[href*="story_fbid="], a[href*="multi_permalinks="], a[href*="/commerce/listing/"], a[href*="/marketplace/item/"]'
+        )
       ) {
         return;
       }
@@ -4431,7 +4545,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const dlgHasCommentsOutsidePrimary =
         dlgArticles.length >= 1 &&
         Array.from(
-          topDlg.querySelectorAll('[data-ad-rendering-role="story_message"], [data-ad-preview="message"], a[href*="comment_id="], a[href*="reply_comment_id="], [aria-label*="ความคิดเห็นจาก"], [aria-label*="Comment by"]')
+          topDlg.querySelectorAll('[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"], a[href*="comment_id="], a[href*="reply_comment_id="], [aria-label*="ความคิดเห็นจาก"], [aria-label*="Comment by"]')
         ).some((node) => !dlgArticles[0].contains(node));
 
       if (dlgArticles.length > 0 && !dlgHasCommentsOutsidePrimary) {
@@ -4464,13 +4578,46 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       addCandidate(art, true);
     }
 
-    // Strategy 4: Direct children of [role="feed"] or [data-pagelet="ProfileTimeline"] (drill down if single feed wrapper wraps multiple posts)
+    // Strategy 4: Direct children of [role="feed"], [data-pagelet="GroupFeed"], or [data-pagelet="ProfileTimeline"]
+    // Drills down up to depth 4 so wrapper chunks holding Buy/Sell, photo-only, or shared posts are never dropped or merged
     if (!singlePostPage) {
-      const feedEls = Array.from(document.querySelectorAll('[role="feed"], [data-pagelet="ProfileTimeline"]'));
+      const feedEls = Array.from(
+        new Set([
+          ...Array.from(document.querySelectorAll('[role="feed"], [data-pagelet="GroupFeed"], [data-pagelet="ProfileTimeline"]')),
+          ...(scope.matches && scope.matches('[role="feed"], [data-pagelet="GroupFeed"], [data-pagelet="ProfileTimeline"]') ? [scope] : [])
+        ])
+      );
+      const countDistinctTopArticles = (rootEl) => {
+        const arts = Array.from(rootEl.querySelectorAll('[role="article"]')).filter((a) => !isCommentElement(a));
+        return arts.filter((a) => {
+          const p = a.parentElement ? a.parentElement.closest('[role="article"]') : null;
+          return !p || !rootEl.contains(p) || isCommentElement(p);
+        }).length;
+      };
       const inspectFeedChild = (node, depth = 0) => {
-        if (!node || depth > 2) return;
-        const msgCount = node.querySelectorAll('[data-ad-rendering-role="story_message"], [data-ad-preview="message"]').length;
-        if (msgCount >= 2 && node.children && node.children.length >= 2) {
+        if (!node || depth > 4) return;
+        const msgCount = node.querySelectorAll(
+          '[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"]'
+        ).length;
+        const profileHeaderCount = node.querySelectorAll('[data-ad-rendering-role="profile_name"]').length;
+        const commerceCount = node.querySelectorAll('a[href*="/commerce/listing/"], a[href*="/marketplace/item/"]').length;
+        const topArtCount = countDistinctTopArticles(node);
+        const childPostWrapperCount =
+          node.children && node.children.length >= 2
+            ? Array.from(node.children).filter((ch) =>
+                Boolean(
+                  ch.querySelector &&
+                    ch.querySelector(
+                      '[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"], [data-ad-rendering-role="profile_name"], a[href*="/posts/"], a[href*="/permalink/"], a[href*="story_fbid="], a[href*="multi_permalinks="], a[href*="/commerce/listing/"], a[href*="/marketplace/item/"], a[href*="/photo"], [role="article"]'
+                    )
+                )
+              ).length
+            : 0;
+        const isMultiPostWrapper =
+          node.children &&
+          node.children.length >= 2 &&
+          (childPostWrapperCount >= 2 || msgCount >= 2 || topArtCount >= 2 || profileHeaderCount >= 2 || commerceCount >= 2);
+        if (isMultiPostWrapper) {
           for (const sub of Array.from(node.children)) {
             inspectFeedChild(sub, depth + 1);
           }
@@ -4478,7 +4625,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         if (
           node.querySelector(
-            '[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"], a[href*="/posts/"], a[href*="/permalink/"], a[href*="story_fbid="], a[href*="multi_permalinks="], a[href*="/photo"], a[href*="/videos/"], a[href*="/reel/"], [aria-label*="ความคิดเห็น"], [aria-label*="ถูกใจ"]'
+            '[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"], [data-ad-rendering-role="profile_name"], a[href*="/posts/"], a[href*="/permalink/"], a[href*="story_fbid="], a[href*="multi_permalinks="], a[href*="/commerce/listing/"], a[href*="/marketplace/item/"], a[href*="/share/"], a[href*="/photo"], a[href*="/videos/"], a[href*="/reel/"], [aria-label*="ความคิดเห็น"], [aria-label*="ถูกใจ"]'
           )
         ) {
           addCandidate(node, true);
@@ -4584,14 +4731,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           cur = cur.parentElement;
         }
       }
-      if (root.children) {
-        for (const c1 of Array.from(root.children)) {
-          if (c1.tagName === 'DIV') pushEl(c1);
-          if (c1.children) {
-            for (const c2 of Array.from(c1.children)) {
-              if (c2.tagName === 'DIV') pushEl(c2);
-            }
-          }
+      if (root.querySelectorAll) {
+        const divs = root.querySelectorAll('div');
+        const scanCap = Math.min(divs.length, 250);
+        for (let di = 0; di < scanCap; di++) {
+          const d = divs[di];
+          if (d && d.scrollHeight > d.clientHeight + 24) pushEl(d);
         }
       }
     }
@@ -4608,9 +4753,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const dlg = openDialogs[openDialogs.length - 1];
         const scrollables = collectScrollAncestorCandidates([dlg], dlg)
           .filter((el) => {
-            if (el.scrollHeight <= el.clientHeight + 36) return false;
+            if (el.scrollHeight <= el.clientHeight + 24) return false;
             const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
-            return Boolean(style && /(auto|scroll)/.test(style.overflowY || ''));
+            return Boolean(style && /(auto|scroll|overlay)/.test(style.overflowY || ''));
           })
           .sort((a, b) => (b.scrollHeight - b.clientHeight) - (a.scrollHeight - a.clientHeight));
 
@@ -4655,7 +4800,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             const st = window.getComputedStyle ? window.getComputedStyle(el) : null;
             return Boolean(
               st &&
-                /(auto|scroll)/.test(st.overflowY || '') &&
+                /(auto|scroll|overlay)/.test(st.overflowY || '') &&
                 el.querySelector(
                   'a[href*="comment_id="], a[href*="reply_comment_id="], [aria-label^="ความคิดเห็นจาก"], [aria-label^="ความคิดเห็นของ"], [aria-label^="การตอบกลับ"], [aria-label^="Comment by"], [aria-label^="Reply by"], [data-ad-rendering-role="story_message"]'
                 )
@@ -4734,11 +4879,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     // Fallback: scroll inner Comet feed pane
-    const feedNode = document.querySelector('[role="feed"], [data-pagelet="ProfileTimeline"], [role="main"]');
+    const feedNode = document.querySelector('[role="feed"], [data-pagelet="GroupFeed"], [data-pagelet="ProfileTimeline"], [role="main"]');
     let cur = feedNode;
     while (cur && cur !== document.body && cur !== document.documentElement) {
       const st = window.getComputedStyle ? window.getComputedStyle(cur) : null;
-      if (st && /(auto|scroll)/.test(st.overflowY || '') && cur.scrollHeight > cur.clientHeight + 80) {
+      if (st && /(auto|scroll|overlay)/.test(st.overflowY || '') && cur.scrollHeight > cur.clientHeight + 80) {
         const prevTop = cur.scrollTop;
         let didContainerJiggle = false;
         if (isStalled && cur.scrollTop > 20) {
@@ -4835,32 +4980,64 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   function ensureNewestFeedSort() {
-    // 1. If a feed-sort menu is open, choose "โพสต์ใหม่" / "New posts" / "Recent posts"
+    // 1. If a feed-sort menu or small popover is open, choose "โพสต์ใหม่" / "New posts" / "Recent posts"
+    const smallPopoverDlgs = Array.from(document.querySelectorAll('[role="dialog"]')).filter((dlg) => {
+      if (!dlg.getBoundingClientRect) return false;
+      const r = dlg.getBoundingClientRect();
+      return r.height > 20 && r.height < 640 && r.width < 600;
+    });
+    const popoverItems = [];
+    for (const dlg of smallPopoverDlgs) {
+      popoverItems.push(
+        ...Array.from(
+          dlg.querySelectorAll('[role="button"], [role="radio"], [role="menuitem"], [role="menuitemradio"], [role="option"], [tabindex="0"]')
+        )
+      );
+    }
     const menuItems = Array.from(
-      document.querySelectorAll('[role="menu"] [role="menuitem"], [role="menu"] [role="menuitemradio"], [role="menuitemradio"], [role="option"]')
+      new Set([
+        ...Array.from(
+          document.querySelectorAll('[role="menu"] [role="menuitem"], [role="menu"] [role="menuitemradio"], [role="menu"] [role="button"], [role="menuitemradio"], [role="option"]')
+        ),
+        ...popoverItems
+      ])
     );
     for (const mi of menuItems) {
-      const txt = cleanTimeText(mi.innerText || mi.textContent || '');
-      if (!/^(?:โพสต์ใหม่|ล่าสุด|New posts|Recent posts|Chronological)/i.test(txt)) continue;
+      const txt = readSpacedDomText(mi);
+      if (!/^(?:โพสต์ใหม่|ล่าสุด|New posts|Recent posts|Chronological)(?:\\s|$)/i.test(txt)) continue;
       if (mi.dataset && mi.dataset.gplusFeedSorted === '1') return false;
       if (!isElementVisible(mi)) continue;
+      const alreadyChecked =
+        mi.getAttribute('aria-checked') === 'true' || mi.getAttribute('aria-selected') === 'true';
       if (mi.dataset) mi.dataset.gplusFeedSorted = '1';
-      dispatchReactClick(mi);
+      if (alreadyChecked) {
+        try {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        } catch (_e) {}
+        return false;
+      }
+      dispatchReactClick(mi, true);
       return true;
     }
 
     // 2. Otherwise look for Group feed sort button showing "เกี่ยวข้องมากที่สุด" / "กิจกรรมล่าสุด" / "Most relevant" / "Recent activity"
     const main = document.querySelector('[role="main"]') || document.body;
     if (!main) return false;
-    const candidates = Array.from(main.querySelectorAll('[role="button"], [aria-haspopup="menu"]'));
+    const candidates = Array.from(main.querySelectorAll('[role="button"], [aria-haspopup="menu"], button, [tabindex="0"]'));
     for (const btn of candidates) {
       if (btn.closest('[role="article"], [aria-posinset], [data-pagelet^="FeedUnit_"], [role="dialog"]')) continue;
       if (btn.dataset && btn.dataset.gplusFeedSortBtn === '1') continue;
-      const txt = cleanTimeText(btn.innerText || btn.textContent || btn.getAttribute('aria-label') || '');
-      if (!/^(?:เกี่ยวข้องมากที่สุด|กิจกรรมล่าสุด|โพสต์ยอดนิยม|Most relevant|Recent activity|New activity|Top posts)(?:\\s*[▾▼])?$/i.test(txt)) continue;
+      const txt = readSpacedDomText(btn) || cleanTimeText(btn.getAttribute('aria-label') || '');
+      if (
+        !/^(?:ที่เกี่ยวข้องมากที่สุด|เกี่ยวข้องมากที่สุด|ความเคลื่อนไหวล่าสุด|กิจกรรมล่าสุด|โพสต์ยอดนิยม|Most relevant(?:\\s+comments)?|Recent activity|New activity|Top posts|Relevant)(?:\\s*[▾▼])?(?:\\s*(?:ค่าเริ่มต้น|แสดง.*))?$/i.test(
+          txt
+        )
+      ) {
+        continue;
+      }
       if (!isElementVisible(btn)) continue;
       if (btn.dataset) btn.dataset.gplusFeedSortBtn = '1';
-      dispatchReactClick(btn);
+      dispatchReactClick(btn, true);
       return true;
     }
     return false;
@@ -4871,7 +5048,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const COMMENT_ONLY_NOUN =
     '(?:ความคิดเห็น|ความเห็น|comments?)';
   const COMMENT_EXPANDER_SUFFIX =
-    '(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|ทั้งหมด|ทั้ง\\\\s*\\\\d+|ที่ซ่อนอยู่|ที่ถูกซ่อน|ที่เหลือ|ที่อาจเป็นสแปม|อีก\\\\s*\\\\d*(?:\\\\s*(?:รายการ|ข้อความ|ครั้ง))?|\\\\(\\\\d+\\\\))';
+    '(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|ทั้งหมด|ทั้ง\\\\s*\\\\d+|ที่ซ่อนอยู่|ที่ถูกซ่อน|ที่เหลือ|ที่อาจเป็นสแปม|ของ\\\\s+.+|จาก\\\\s+.+|อีก\\\\s*\\\\d*(?:\\\\s*(?:รายการ|ข้อความ|ครั้ง))?|\\\\(\\\\d+\\\\))';
 
   const EXPAND_CONTROL_RE = new RegExp(
     '(?:' +
@@ -4897,7 +5074,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       '|' +
       '(?:(?:ความคิดเห็น|ความเห็น)(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|ที่ถูกซ่อน|ที่ซ่อนอยู่|ที่อาจเป็นสแปม)|(?:การตอบกลับ|รายการตอบกลับ|ข้อความตอบกลับ|คำตอบ)(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|ทั้งหมด|ที่ถูกซ่อน|ที่ซ่อนอยู่|ที่อาจเป็นสแปม))' +
       '|' +
-      '(?:View|See|Show|Load)\\\\s+(?:(?:previous|all(?:\\\\s+\\\\d+)?|more|\\\\d+(?:\\\\s+(?:more|previous|of\\\\s+\\\\d+))?)\\\\s*)?(?:more\\\\s+)?(?:comments?|repl(?:y|ies))(?:\\\\s*\\\\(\\\\d+\\\\))?' +
+      '(?:View|See|Show|Load)\\\\s+(?:(?:previous|all(?:\\\\s+\\\\d+)?|more|\\\\d+(?:\\\\s+(?:more|previous|of\\\\s+\\\\d+))?)\\\\s*)?(?:more\\\\s+)?(?:comments?|repl(?:y|ies))(?:\\\\s+to\\\\s+.+|\\\\s*\\\\(\\\\d+\\\\))?' +
       '|' +
       '(?:More|Previous|Hidden)\\\\s+(?:comments?|repl(?:y|ies))' +
       '|' +
@@ -4908,16 +5085,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   // Strictly match collapse/reply-composer/bare-action buttons WITHOUT matching "ตอบกลับแล้ว · 2 รายการตอบกลับ" or "แสดงความคิดเห็นเพิ่มเติม"!
   const HIDE_CONTROL_RE =
-    /^(?:ซ่อน(?:ความคิดเห็น|การตอบกลับ|รายการตอบกลับ|ข้อความตอบกลับ)?|ตอบกลับ|แสดงความคิดเห็น|เขียนความคิดเห็น|เขียนตอบกลับ|Reply|Comment|Write a comment|Write a reply|Hide\\s+(?:comments?|repl(?:y|ies)))$/i;
+    /^(?:ซ่อน(?:ความคิดเห็น|การตอบกลับ|รายการตอบกลับ|ข้อความตอบกลับ|คำตอบ)?|ตอบกลับ|แสดงความคิดเห็น|เขียนความคิดเห็น|เขียนตอบกลับ|Reply|Comment|Write a comment|Write a reply|Hide\\s+(?:comments?|repl(?:y|ies)))$/i;
 
   const COMMENT_FILTER_BTN_RE =
-    /^(?:(?:เรียง(?:ลำดับ)?ตาม|Sort\\s+by)\\s*[:：]?\\s*)?(?:เกี่ยวข้องมากที่สุด|เกี่ยวข้องที่สุด|ความคิดเห็นที่เกี่ยวข้องมากที่สุด|ความเห็นที่เกี่ยวข้องมากที่สุด|ความคิดเห็นที่มีความเกี่ยวข้องมากที่สุด|ความคิดเห็นที่เกี่ยวข้องที่สุด|ความเห็นที่เกี่ยวข้องที่สุด|ความคิดเห็นที่เกี่ยวข้อง|ความคิดเห็นยอดนิยม|ความเห็นยอดนิยม|ความคิดเห็นเด่น|ความเห็นเด่น|ความคิดเห็นที่มีส่วนร่วมมากที่สุด|ยอดนิยม|Most relevant|Top comments|Relevant)(?:\\s*[▾▼])?(?:\\s*(?:แสดง|ระบบ|ค่าเริ่มต้น).*)?$/i;
+    /^(?:(?:เรียง(?:ลำดับ)?ตาม|Sort\\s+by)\\s*[:：]?\\s*)?(?:เกี่ยวข้องมากที่สุด|เกี่ยวข้องที่สุด|ที่เกี่ยวข้องมากที่สุด|ที่เกี่ยวข้องที่สุด|ที่เกี่ยวข้อง|ความคิดเห็นที่เกี่ยวข้องมากที่สุด|ความเห็นที่เกี่ยวข้องมากที่สุด|ความคิดเห็นที่มีความเกี่ยวข้องมากที่สุด|ความคิดเห็นที่เกี่ยวข้องที่สุด|ความเห็นที่เกี่ยวข้องที่สุด|ความคิดเห็นที่เกี่ยวข้อง|ความคิดเห็นยอดนิยม|ความเห็นยอดนิยม|ความคิดเห็นเด่น|ความเห็นเด่น|ความคิดเห็นที่มีส่วนร่วมมากที่สุด|ยอดนิยม|Most relevant(?:\\s+comments)?|Top comments|Relevant)(?:\\s*[▾▼])?(?:\\s*(?:แสดง|ระบบ|ค่าเริ่มต้น|โดย|Including).*)?$/i;
 
   const ACTIVE_FILTER_LABEL_RE =
-    /^(?:(?:แสดง|เลือก)\\s*)?(?:ความคิดเห็นทั้งหมด|ความเห็นทั้งหมด|All comments|ใหม่ล่าสุด|Newest|Most recent)(?:\\s*[▾▼]|\\s*(?:แสดง|ค่าเริ่มต้น|รวมทั้ง|Including).*)?$/i;
+    /^(?:(?:แสดง|เลือก)\\s*)?(?:ความคิดเห็นทั้งหมด|ความเห็นทั้งหมด|All comments|ใหม่ล่าสุด|Newest|Most recent)(?:\\s*[▾▼]|\\s*(?:ค่าเริ่มต้น|ระบบ|รวมทั้ง|Including).*)?$/i;
+
+  function isActiveFilterDropdownControl(btn, txt, aria) {
+    const label = txt || aria || '';
+    if (!ACTIVE_FILTER_LABEL_RE.test(label)) return false;
+    const isMenuBtn = Boolean(
+      (btn && btn.getAttribute && btn.getAttribute('aria-haspopup') === 'menu') ||
+        /[▾▼]|ค่าเริ่มต้น|ระบบ|รวมทั้ง|Including/i.test(label) ||
+        /^(?:ใหม่ล่าสุด|Newest|Most recent)$/i.test(label)
+    );
+    return isMenuBtn;
+  }
 
   const SEE_MORE_BTN_RE =
-    /^(?:[….\\u00A0\\u200B-\\u200F\\s]*)(?:ดูเพิ่มเติม|ดูข้อความเพิ่มเติม|ดูข้อความทั้งหมด|อ่านเพิ่มเติม|อ่านต่อ|แสดงเพิ่มเติม|See more|Read more|View more|Show more)(?:[….\\u00A0\\u200B-\\u200F\\s]*)$/i;
+    /^(?:[….·•\\u00A0\\u200B-\\u200F\\s]*)(?:ดูเพิ่มเติม|ดูข้อความเพิ่มเติม|ดูข้อความทั้งหมด|อ่านเพิ่มเติม|อ่านต่อ|แสดงเพิ่มเติม|See more|Read more|View more|Show more)(?:[….·•\\u00A0\\u200B-\\u200F\\s]*)$/i;
 
   function buildExpandProgressSignature(scope) {
     const cmtCount = scope.querySelectorAll(
@@ -5036,9 +5224,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     for (const mi of menuItems) {
       if (mi.dataset && mi.dataset.gplusExpanded === '1') continue;
-      if (isMenuItemAlreadyChecked(mi)) continue;
       const txt = readSpacedDomText(mi);
-      if (/^(?:(?:แสดง|เลือก)\\s*)?(?:ความคิดเห็นทั้งหมด|ความเห็นทั้งหมด|ดูความคิดเห็นทั้งหมด|ทั้งหมด|All comments)/i.test(txt)) {
+      if (/^(?:(?:แสดง|เลือก)\\s*)?(?:ความคิดเห็นทั้งหมด|ความเห็นทั้งหมด|ดูความคิดเห็นทั้งหมด|ทั้งหมด|All comments)(?:\\s|$)/i.test(txt)) {
+        if (isMenuItemAlreadyChecked(mi)) {
+          if (mi.dataset) mi.dataset.gplusExpanded = '1';
+          markOpenFilterButtonsDone();
+          try {
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          } catch (_e) {}
+          continue;
+        }
         if (mi.dataset) mi.dataset.gplusExpanded = '1';
         markOpenFilterButtonsDone();
         dispatchReactClick(mi, true);
@@ -5063,7 +5258,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         continue;
       }
       const txt = readSpacedDomText(mi);
-      if (/^(?:(?:แสดง|เลือก)\\s*)?(?:ใหม่ล่าสุด|ล่าสุด|Newest|Most recent)/i.test(txt)) {
+      if (/^(?:(?:แสดง|เลือก)\\s*)?(?:ใหม่ล่าสุด|ล่าสุด|Newest|Most recent)(?:\\s|$)/i.test(txt)) {
         if (mi.dataset) mi.dataset.gplusExpanded = '1';
         markOpenFilterButtonsDone();
         dispatchReactClick(mi, true);
@@ -5144,7 +5339,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const aria = cleanTimeText(btn.getAttribute('aria-label') || '');
       const effLabel = txt || aria;
       if (!effLabel || effLabel.length > 200) continue;
-      if (ACTIVE_FILTER_LABEL_RE.test(txt) || (!txt && aria && ACTIVE_FILTER_LABEL_RE.test(aria))) continue;
+      if (isActiveFilterDropdownControl(btn, txt, aria)) continue;
       const isSeeMore = SEE_MORE_BTN_RE.test(txt) || (!txt && aria && SEE_MORE_BTN_RE.test(aria));
       const isExp = EXPAND_CONTROL_RE.test(txt) || (aria && EXPAND_CONTROL_RE.test(aria));
       if (!isSeeMore && !isExp) continue;
@@ -5166,7 +5361,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     });
 
     for (const item of buttons) {
-      if (clicked >= 80) break;
+      if (clicked >= 120) break;
       const btn = item.el;
       if (btn.tagName === 'A') {
         const hrefVal = btn.getAttribute('href') || '';
@@ -5188,7 +5383,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const isPostOrCommentBtn = Boolean(
           btn.closest('[role="article"], [aria-posinset], [data-pagelet^="FeedUnit_"], [data-pagelet^="TimelineFeedUnit_"], [role="dialog"], [role="main"], [role="complementary"]')
         );
-        if (!isPostOrCommentBtn || expandClicks >= 3 || clickedSeeMore >= 50) continue;
+        if (!isPostOrCommentBtn || expandClicks >= 4 || clickedSeeMore >= 80) continue;
         if (btn.dataset) {
           btn.dataset.gplusExpandClicks = String(expandClicks + 1);
         }
@@ -5199,7 +5394,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       if (item.isExp) {
-        if (expandClicks >= 40) continue;
+        if (expandClicks >= 120) continue;
         if (btn.dataset) {
           btn.dataset.gplusExpandClicks = String(expandClicks + 1);
         }
@@ -5326,17 +5521,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           el.closest('[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"]')
       );
 
-    // Identify nested embedded shared posts (non-comment [role="article"] inside postRoot) so their metrics never pollute the outer post
-    const sharedPostRoots = Array.from(postRoot.querySelectorAll('[role="article"]')).filter(
-      (art) => art !== postRoot && !isNodeInsideComment(art, commentRoots) && !isCommentElement(art)
-    );
-    const isInsideSharedPost = (el) => {
-      if (!el || sharedPostRoots.length === 0) return false;
-      for (const sp of sharedPostRoots) {
-        if (sp === el || sp.contains(el)) return true;
-      }
-      return false;
-    };
+    // Identify nested embedded shared posts so their metrics never pollute the outer post
+    const sharedPostRoots = findSharedPostSubtrees(postRoot, commentRoots);
+    const isInsideSharedPost = (el) => isNodeInsideSharedPost(el, sharedPostRoots);
 
     const isExcludedEl = (el) =>
       isNodeInsideComment(el, commentRoots) || isInsidePostBody(el) || isInsideSharedPost(el);
@@ -5428,12 +5615,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const hasReactionHint = (str) =>
       /ความรู้สึกทั้งหมด|All reactions|ดูว่าใครแสดงความรู้สึก|See who reacted|Reactions?/i.test(str);
 
-    // --- 0. Dedicated UFI Summary Row Parser (handles icon-only counters & sibling reaction numbers accurately) ---
+    // --- 0. Dedicated UFI Summary Row Parser (handles icon-only counters & 0-like posts accurately) ---
     let ufiRowLikes = 0;
     let ufiRowComments = 0;
     let ufiRowShares = 0;
 
-    const inspectSummaryRowContainer = (rowContainer) => {
+    const inspectSummaryRowContainer = (rowContainer, isNearActionBar = false) => {
       if (!rowContainer || isExcludedEl(rowContainer)) return false;
       const items = Array.from(rowContainer.querySelectorAll('[role="button"], [role="toolbar"], button, span, a')).filter((el) => {
         if (isExcludedEl(el)) return false;
@@ -5485,7 +5672,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       const checkDescendantsForHint = (el, re) => {
         if (!el) return '';
-        const ownAria = cleanTimeText(el.getAttribute && el.getAttribute('aria-label') || '');
+        const ownAria = cleanTimeText((el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) || '');
         if (re.test(ownAria)) return ownAria;
         if (el.querySelectorAll) {
           for (const child of el.querySelectorAll('[aria-label], [title]')) {
@@ -5497,7 +5684,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       };
 
       for (const el of topItems) {
-        const aria = cleanTimeText(el.getAttribute && el.getAttribute('aria-label') || '');
+        const aria = cleanTimeText((el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) || '');
         const txt = readSpacedDomText(el);
         if (ACTION_ONLY_LABEL_RE.test(txt) && (!aria || !/\\d/.test(aria))) continue;
         if (/^\\+\\d+$/.test(txt) || /^\\d+:\\d{2}$/.test(txt)) continue;
@@ -5513,12 +5700,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           continue;
         }
 
-        const cmtHintAria = checkDescendantsForHint(el, /ความคิดเห็น|ความเห็น|comments?/i);
+        const cmtHintAria = checkDescendantsForHint(el, /ความคิดเห็น|ความเห็น|comments?|ฝากความคิดเห็น|แสดงความคิดเห็น/i);
         const shrHintAria = checkDescendantsForHint(el, /การแชร์|แชร์|shares?/i);
 
         if (cmtHintAria || /ความคิดเห็น|ความเห็น|comments?/i.test(txt)) {
           const mC1 = (txt + ' ' + cmtHintAria).match(new RegExp('(' + numPat + ')\\\\s*(?:ความคิดเห็น|ความเห็น|comments?)', 'i'));
-          const mC2 = (txt + ' ' + cmtHintAria).match(new RegExp('(?:ความคิดเห็นทั้งหมด|ความคิดเห็น|comments?)\\\\s*[:\\\\s]+(' + numPat + ')', 'i'));
+          const mC2 = (txt + ' ' + cmtHintAria).match(new RegExp('(?:ความคิดเห็นทั้งหมด|ความคิดเห็น|ความเห็น|comments?)\\\\s*[:\\\\s]+(' + numPat + ')', 'i'));
           const mSolo = txt.match(numSoloRe);
           if (mC1) rowComment = Math.max(rowComment, parseCount(mC1[1]));
           else if (mC2) rowComment = Math.max(rowComment, parseCount(mC2[1]));
@@ -5541,7 +5728,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (mSolo) {
           const n = parseCount(mSolo[1]);
           if (foundReactionSignal && !el.querySelector('i, svg') && (rowLike === 0 || n === rowLike) && unlabeledRightCounts.length === 0) {
-            // Reaction count sibling next to [role="toolbar"] / reaction icons (never treat duplicate reaction count as comments!)
             if (rowLike === 0) rowLike = n;
           } else if (el.getAttribute('role') === 'button' || el.tagName === 'BUTTON' || el.tagName === 'A' || el.querySelector('i, svg')) {
             unlabeledRightCounts.push(n);
@@ -5557,7 +5743,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           rowShare = unlabeledRightCounts[0];
         } else if (rowShare > 0 && rowComment === 0) {
           rowComment = unlabeledRightCounts[0];
-        } else if (rowComment === 0 && rowShare === 0 && (foundReactionSignal || rowLike > 0 || (commentRoots && commentRoots.length > 0))) {
+        } else if (rowComment === 0 && rowShare === 0 && (foundReactionSignal || rowLike > 0 || isNearActionBar || (commentRoots && commentRoots.length > 0))) {
           rowComment = unlabeledRightCounts[0];
         }
       }
@@ -5573,25 +5759,76 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     // Find the UFI summary row starting from reaction/comment/share summary controls (stopping before enclosing whole card)
     for (const el of nonCommentControls) {
-      const aria = cleanTimeText(el.getAttribute('aria-label') || '');
+      const aria = cleanTimeText((el.getAttribute('aria-label') || el.getAttribute('title') || ''));
+      const txt = readSpacedDomText(el);
       const isUfiAnchor =
         hasReactionHint(aria) ||
         el.getAttribute('role') === 'toolbar' ||
-        /\\d+\\s*(?:ความคิดเห็น|ความเห็น|comments?|การแชร์|แชร์|shares?)|(?:ความคิดเห็น|แชร์).*\\d+/i.test(aria + ' ' + readSpacedDomText(el));
+        /\\d+\\s*(?:ความคิดเห็น|ความเห็น|comments?|การแชร์|แชร์|shares?)|(?:ความคิดเห็น|ความเห็น|แชร์).*\\d+/i.test(aria + ' ' + txt);
       if (!isUfiAnchor) continue;
       let cur = el.parentElement;
       for (let up = 0; cur && cur !== postRoot && up < 3; up++) {
         if (isExcludedEl(cur)) break;
         const hasBodyOrHeader = Boolean(
-          cur.querySelector('[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-rendering-role="profile_name"], h2, h3, h4')
+          cur.querySelector('[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"], [data-ad-rendering-role="profile_name"], h2, h3, h4')
         );
         if (hasBodyOrHeader) break;
         const hasActionBar = Array.from(cur.querySelectorAll('[role="button"], button')).filter((b) =>
           ACTION_ONLY_LABEL_RE.test(readSpacedDomText(b))
         ).length >= 2;
         if (hasActionBar) break;
-        if (inspectSummaryRowContainer(cur)) break;
+        if (inspectSummaryRowContainer(cur, false)) break;
         cur = cur.parentElement;
+      }
+    }
+
+    // Fallback for 0-like posts with icon-only comment/share numbers right above the Like/Comment/Share action bar
+    if (ufiRowComments === 0 && ufiRowShares === 0) {
+      const actionContainers = new Set();
+      for (const b of nonCommentControls) {
+        if (!ACTION_ONLY_LABEL_RE.test(readSpacedDomText(b))) continue;
+        let p = b.parentElement;
+        for (let up = 0; p && p !== postRoot && up < 4; up++) {
+          if (isExcludedEl(p)) break;
+          const barBtns = Array.from(p.querySelectorAll('[role="button"], button')).filter((kb) =>
+            ACTION_ONLY_LABEL_RE.test(readSpacedDomText(kb))
+          );
+          if (barBtns.length >= 2 && p.parentElement && !isExcludedEl(p.parentElement)) {
+            actionContainers.add(p);
+            break;
+          }
+          p = p.parentElement;
+        }
+      }
+      for (const bar of actionContainers) {
+        const candidates = [];
+        const pushPrevNonEmpty = (el) => {
+          if (!el || !el.parentElement) return;
+          let prev = el.previousElementSibling;
+          if (!prev && el.parentElement.children) {
+            const sibs = Array.from(el.parentElement.children);
+            const idx = sibs.indexOf(el);
+            if (idx > 0) prev = sibs[idx - 1];
+          }
+          for (let back = 0; prev && back < 3; back++) {
+            if (isExcludedEl(prev)) break;
+            if (readSpacedDomText(prev)) {
+              candidates.push(prev);
+              break;
+            }
+            prev = prev.previousElementSibling;
+          }
+        };
+        pushPrevNonEmpty(bar);
+        if (bar.parentElement && bar.parentElement !== postRoot) {
+          pushPrevNonEmpty(bar.parentElement);
+        }
+        for (const prev of candidates) {
+          const hasStory = Boolean(
+            prev.querySelector('[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"], [data-ad-rendering-role="profile_name"], h2, h3, h4')
+          );
+          if (!hasStory && inspectSummaryRowContainer(prev, true)) break;
+        }
       }
     }
 
@@ -5886,11 +6123,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
         }
       }
-      const isInsideSharedCard = (node) => {
-        if (!node || !node.parentElement) return false;
-        const innerArt = node.closest('[role="article"]');
-        return Boolean(innerArt && innerArt !== postRoot && postRoot.contains(innerArt) && innerArt.parentElement && innerArt.parentElement.closest('[role="article"]'));
-      };
+      const sharedPostSubtrees = findSharedPostSubtrees(postRoot, commentRoots);
+      const isInsideSharedCard = (node) => isNodeInsideSharedPost(node, sharedPostSubtrees);
       const allLinks = Array.from(postRoot.querySelectorAll('a[href]')).filter(
         (a) => !isNodeInsideComment(a, commentRoots)
       );
@@ -5949,25 +6183,34 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       for (const a of links) {
         const href = a.href || '';
-        const grpPostMatch = href.match(/\\/groups\\/[^/]+\\/(?:posts|permalink)\\/([^/?&#]+)/);
-        const multiMatch = href.match(/[?&]multi_permalinks=([^&#]+)/);
-        const pagePostMatch = href.match(/\\/(?:posts|videos|reel)\\/([^/?&#]+)/);
-        const sharePostMatch = href.match(/\\/share\\/(?:p|r|v)\\/([^/?&#]+)/);
-        const storyMatch = href.match(/[?&](?:story_fbid|v)=([^&#]+)/);
-        const photoMatch = href.match(/\\/photo(?:\\.php)?\\?[^#]*fbid=([^&#]+)/);
+        let decodedHref = href;
+        try {
+          if (href.includes('%2F') || href.includes('%3D') || href.includes('%26')) {
+            decodedHref = decodeURIComponent(href);
+          }
+        } catch (_e) {}
+        const grpPostMatch = decodedHref.match(/\\/groups\\/[^/]+\\/(?:posts|permalink)\\/([^/?&#]+)/);
+        const multiMatch = decodedHref.match(/[?&]multi_permalinks=([^&#]+)/);
+        const pagePostMatch = decodedHref.match(/\\/(?:posts|videos|reel)\\/([^/?&#]+)/);
+        const sharePostMatch = decodedHref.match(/\\/share\\/(?:p|r|v)\\/([^/?&#]+)/);
+        const commerceMatch = decodedHref.match(/\\/(?:commerce\\/listing|marketplace\\/item)\\/([^/?&#]+)/);
+        const storyMatch = decodedHref.match(/[?&](?:story_fbid|v)=([^&#]+)/);
+        const photoAlbumMatch = decodedHref.match(/[?&]set=(?:pcb|gm)\\.([^&#]+)/);
+        const photoMatch = decodedHref.match(/\\/photo(?:\\.php)?\\?[^#]*fbid=([^&#]+)/);
 
-        if ((grpPostMatch || multiMatch || pagePostMatch || sharePostMatch || storyMatch) && !postUrl) {
+        if ((grpPostMatch || multiMatch || pagePostMatch || sharePostMatch || commerceMatch || storyMatch) && !postUrl) {
           postUrl = href.split('&__cft__')[0].split('?__cft__')[0];
           postId =
             (grpPostMatch && grpPostMatch[1]) ||
             (multiMatch && multiMatch[1]) ||
             (pagePostMatch && pagePostMatch[1]) ||
             (sharePostMatch && sharePostMatch[1]) ||
+            (commerceMatch && commerceMatch[1]) ||
             (storyMatch && storyMatch[1]) ||
             '';
-        } else if (photoMatch && !photoFallbackUrl) {
+        } else if ((photoMatch || photoAlbumMatch) && !photoFallbackUrl) {
           photoFallbackUrl = href.split('&__cft__')[0].split('?__cft__')[0];
-          photoFallbackId = photoMatch[1];
+          photoFallbackId = (photoAlbumMatch && photoAlbumMatch[1]) || (photoMatch && photoMatch[1]) || '';
         }
 
         if (!authorName) {
@@ -5997,9 +6240,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const locHref = window.location.href;
         const locGrp = locHref.match(/\\/groups\\/[^/]+\\/(?:posts|permalink)\\/([^/?&#]+)/);
         const locPage = locHref.match(/\\/(?:posts|videos|reel)\\/([^/?&#]+)/);
+        const locCommerce = locHref.match(/\\/(?:commerce\\/listing|marketplace\\/item)\\/([^/?&#]+)/);
         const locStory = locHref.match(/[?&](?:story_fbid|multi_permalinks|fbid|v)=([^&#]+)/);
-        if (locGrp || locPage || locStory) {
-          postId = (locGrp && locGrp[1]) || (locPage && locPage[1]) || (locStory && locStory[1]) || '';
+        if (locGrp || locPage || locCommerce || locStory) {
+          postId = (locGrp && locGrp[1]) || (locPage && locPage[1]) || (locCommerce && locCommerce[1]) || (locStory && locStory[1]) || '';
           if (!postUrl) postUrl = locHref.split('&__cft__')[0].split('?__cft__')[0];
         }
       }
@@ -6007,7 +6251,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (!authorName) {
         const profileHeadings = Array.from(
           postRoot.querySelectorAll('[data-ad-rendering-role="profile_name"], h2, h3, h4')
-        ).filter((el) => !isNodeInsideComment(el, commentRoots));
+        ).filter((el) => !isNodeInsideComment(el, commentRoots) && !isInsideSharedCard(el));
         for (const ph of profileHeadings) {
           const txt = stripNoiseTokens(ph.textContent || '');
           if (isCleanAuthorCandidate(txt) && (!isGroupContextPage || txt !== groupName)) {
@@ -6039,7 +6283,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
       };
 
-      if (explicitMsgBlocks.length > 0) {
+      const outerExplicitMsgs = explicitMsgBlocks.filter((blk) => !isInsideSharedCard(blk));
+      if (outerExplicitMsgs.length > 0) {
+        collectFromBlocks(outerExplicitMsgs);
+      } else if (explicitMsgBlocks.length > 0) {
         collectFromBlocks(explicitMsgBlocks);
       }
       if (uniqueLines.length === 0) {
@@ -6051,16 +6298,35 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         );
         collectFromBlocks(fallbackBlocks);
       }
+      // Commerce / Buy-Sell listings often place price & title inside spans or link text rather than story_message
+      if (uniqueLines.length === 0) {
+        const commerceBlocks = Array.from(
+          postRoot.querySelectorAll(
+            'a[href*="/commerce/listing/"] span, a[href*="/marketplace/item/"] span, [data-ad-rendering-role="title"], [data-ad-rendering-role="description"], [data-ad-rendering-role="meta"], [role="link"] span[dir="auto"]'
+          )
+        ).filter((blk) => {
+          if (isNodeInsideComment(blk, commentRoots)) return false;
+          const t = stripNoiseTokens(blk.textContent || '');
+          if (!t || parseFacebookTimestampDetailed(t)) return false;
+          return true;
+        });
+        collectFromBlocks(commerceBlocks);
+      }
 
       const postContent = stripNoiseTokens(uniqueLines.join('\\n'));
       const postAssets = collectMediaAndStickers(postRoot, commentRoots);
       const comments = extractCommentsFromPost(postRoot, groupId, commentRoots);
+      const metrics = extractEngagementCounts(postRoot, commentRoots);
 
       if (
         !postContent &&
         postAssets.mediaUrls.length === 0 &&
         postAssets.stickerUrls.length === 0 &&
-        comments.length === 0
+        comments.length === 0 &&
+        !postId &&
+        metrics.likes === 0 &&
+        metrics.comments === 0 &&
+        metrics.shares === 0
       ) {
         continue;
       }
@@ -6083,7 +6349,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const headSnippet = fullText.slice(0, 180);
       const isPinned = domIdx <= 10 && /ปักหมุด|โพสต์แนะนำ|Pinned|Featured/i.test(headSnippet);
 
-      const metrics = extractEngagementCounts(postRoot, commentRoots);
       const ts = extractPostTimestamp(postRoot, commentRoots);
       const likeCount = metrics.likes;
       const commentCount = Math.max(comments.length, metrics.comments);
@@ -6138,7 +6403,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         timestampPrecision: ts.precision,
         hasUnexpandedComments: metrics.hasUnexpandedComments || commentCount > comments.length,
         metricsVerified: true,
-        deepSyncedVersion: isPostCmtComplete ? '2.2.3' : null,
+        deepSyncedVersion: isPostCmtComplete ? '2.2.5' : null,
         deepSyncedCommentCount: isPostCmtComplete ? commentCount : null,
         feedOrder: domIdx,
         isPinned,
@@ -6183,7 +6448,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     };
   }
 
-  window.__gplusVersion = '2.2.4';
+  window.__gplusVersion = '2.2.5';
   window.__gplusHoverHydrate = hoverHydrateMetadata;
   window.__gplusEnsureNewestFeedSort = ensureNewestFeedSort;
   window.__gplusExpandComments = expandComments;
@@ -6232,8 +6497,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>G-PLUS Collector v2.2.4</h1>
-  <p>ดึงโพสต์ คอมเมนต์ รูปภาพ สติกเกอร์ และคำตอบย่อยครบทุกกลุ่มและเพจ (ตั้งค่าจำนวนจอเบื้องหลังได้ 1-8 จอ · ปิดจอเดิมอัตโนมัติ)</p>
+  <h1>G-PLUS Collector v2.2.5</h1>
+  <p>ดึงโพสต์ โพสต์ขาย คอมเมนต์ รูปภาพ สติกเกอร์ และคำตอบย่อยครบทุกกลุ่มและเพจ (ตั้งค่าจำนวนจอเบื้องหลังได้ 1-8 จอ · ปิดจอเดิมอัตโนมัติ)</p>
 
   <label>G-PLUS Server URL</label>
   <input id="serverUrl" type="url" />
@@ -6284,7 +6549,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     <button id="syncAllBtn" class="secondary">ซิงค์ทุกกลุ่มที่เปิดใช้งาน</button>
   </div>
 
-  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.4</div>
+  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.5</div>
   <div id="meta" class="meta"></div>
   <script src="popup.js"></script>
 </body>
@@ -6304,7 +6569,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   function renderMeta(cfg) {
     const parts = [];
     const wCount = Math.max(1, Math.min(8, Math.round(Number(cfg.scraperWindowCount) || ${defaultWindowCount})));
-    parts.push('v2.2.4 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน' : 'ปิด'));
+    parts.push('v2.2.5 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน' : 'ปิด'));
     if (cfg.lastSyncAt) {
       parts.push('ล่าสุด: ' + new Date(cfg.lastSyncAt).toLocaleString('th-TH'));
     }
@@ -6418,7 +6683,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.4)
+  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.5)
 (function () {
   let pendingConfigResolvers = [];
 
@@ -6493,7 +6758,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (!chrome.runtime.lastError && diag && diag.ok) {
             emitBridgePayload({
               connected: true,
-              version: diag.version || '2.2.4',
+              version: diag.version || '2.2.5',
               serverUrl: diag.serverUrl || null,
               hasToken: Boolean(diag.hasToken),
               tokenTail: diag.tokenTail || null,
@@ -6527,7 +6792,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             .then((state) => {
               emitBridgePayload({
                 connected: true,
-                version: '2.2.4',
+                version: '2.2.5',
                 serverUrl: state.serverUrl || null,
                 syncState: state.syncState || 'idle',
                 syncProgress: state.syncProgress || '',
@@ -6705,19 +6970,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'manifest.json',
       language: 'json',
-      description: 'Manifest V3 permission and content-script configuration (v2.2.4)',
+      description: 'Manifest V3 permission and content-script configuration (v2.2.5)',
       content: manifestJson,
     },
     {
       filename: 'background.js',
       language: 'javascript',
-      description: 'Auto-Sync v2.2.4 with user-configurable concurrent background popup windows (1-8), automatic cleanup of prior windows on every command, and complete deep comment extraction',
+      description: 'Auto-Sync v2.2.5 with patient feed/reply expansion, zero-post recovery, unsorted/Page feed protection, and configurable 1-8 concurrent windows',
       content: backgroundJs,
     },
     {
       filename: 'content.js',
       language: 'javascript',
-      description: 'v2.2.4 Facebook DOM extractor with zero-junk avatar/sprite filtering, clean sticker sprite cropping, complete comment capture & Page/Group support',
+      description: 'v2.2.5 Facebook DOM extractor with shared-post isolation, Buy/Sell & photo post detection, 0-like UFI comment counts, and complete nested reply capture',
       content: contentJs,
     },
     {
