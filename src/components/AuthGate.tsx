@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, ArrowRight, Lock, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
 import { loginAccount, setupAdminAccount } from '../api';
 import type { RolePermissionMap, UserAccount } from '../types';
 
@@ -8,6 +8,7 @@ interface AuthGateProps {
   envPasscodeConfigured: boolean;
   serverlessNoRemoteDb?: boolean;
   initialError?: string | null;
+  onRetryConnection?: () => Promise<void> | void;
   onAuthenticated: (user: UserAccount, permissions: RolePermissionMap) => void;
 }
 
@@ -16,6 +17,7 @@ export function AuthGate({
   envPasscodeConfigured,
   serverlessNoRemoteDb = false,
   initialError = null,
+  onRetryConnection,
   onAuthenticated,
 }: AuthGateProps) {
   const [name, setName] = useState('System Admin');
@@ -138,8 +140,19 @@ export function AuthGate({
           </div>
 
           {(error || initialError) && (
-            <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">
-              {error || initialError}
+            <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg space-y-2">
+              <div>{error || initialError}</div>
+              {onRetryConnection && initialError && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => onRetryConnection()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-white border border-red-200 text-red-800 hover:bg-red-100 font-medium cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>ลองเชื่อมต่อใหม่</span>
+                </button>
+              )}
             </div>
           )}
 

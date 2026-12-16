@@ -4,8 +4,6 @@ import { ensureRemoteDbSynced, flushPendingDbSaves } from '../server/db.js';
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   try {
-    await ensureRemoteDbSynced();
-
     if (req.url) {
       const parsed = new URL(req.url, 'http://localhost');
       const rewrittenPath = parsed.searchParams.get('__path');
@@ -19,6 +17,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         const cleanPath = parsed.pathname.replace(/^\/+/, '');
         req.url = cleanPath ? `/api/${cleanPath}${qs ? `?${qs}` : ''}` : `/api${qs ? `?${qs}` : ''}`;
       }
+    }
+
+    const reqPath = (req.url || '').split('?')[0];
+    const isReadMethod = req.method === 'GET' || req.method === 'HEAD';
+    if (reqPath !== '/api/health') {
+      await ensureRemoteDbSynced(false, isReadMethod);
     }
 
     await new Promise<void>((resolve, reject) => {

@@ -122,8 +122,13 @@ function asyncHandler(handler: AsyncRoute): express.RequestHandler {
 
 app.use(
   '/api',
-  asyncHandler(async (_req, _res, next) => {
-    await ensureRemoteDbSynced();
+  asyncHandler(async (req, _res, next) => {
+    if (req.path === '/health') {
+      next();
+      return;
+    }
+    const allowStaleRead = req.method === 'GET' || req.method === 'HEAD';
+    await ensureRemoteDbSynced(false, allowStaleRead);
     next();
   })
 );
@@ -1084,22 +1089,26 @@ async function processIngestedBatch(
 }
 
 // ---------- Health ----------
-app.get('/api/health', (_req, res) => {
+app.get('/api/health', async (_req, res) => {
   let posts = 0;
   let groups = 0;
   let dbReady = true;
+  let dbError: string | null = null;
   try {
+    await ensureRemoteDbSynced(false, false);
     const db = loadDb();
     posts = db.posts.length;
     groups = db.groups.length;
-  } catch {
+  } catch (err) {
     dbReady = false;
+    dbError = err instanceof Error ? err.message : 'Database connection unavailable';
   }
   res.status(dbReady ? 200 : 503).json({
     ok: dbReady,
     service: 'g-plus',
     storageDriver: getActiveStorageDriver(),
     remoteDbConfigured: isRemoteDbConfigured(),
+    dbError,
     aiConfigured: isGeminiConfigured(),
     timestamp: new Date().toISOString(),
     uptimeSeconds: Math.round(process.uptime()),
@@ -2591,9 +2600,20 @@ app.use(
 );
 
 async function startServer() {
-  // Ensure database initialized & synced on boot
-  await ensureRemoteDbSynced(true);
-  scheduleBackgroundAiQueue();
+  // Ensure database initialized & synced on boot without crashing HTTP listener on transient remote timeout
+  try {
+    await ensureRemoteDbSynced(true);
+    scheduleBackgroundAiQueue();
+  } catch (err) {
+    console.error('[G-PLUS] Initial remote DB sync failed on boot (server will stay online and retry):', err);
+    setTimeout(() => {
+      ensureRemoteDbSynced(true)
+        .then(() => scheduleBackgroundAiQueue())
+        .catch((retryErr) => {
+          console.error('[G-PLUS] Background DB recovery retry failed:', retryErr);
+        });
+    }, 5000).unref();
+  }
 
   if (process.env.NODE_ENV !== 'production') {
     const viteModuleName = 'vite';

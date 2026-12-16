@@ -123,29 +123,32 @@ export default function App() {
     return () => setOnUnauthorizedHandler(null);
   }, []);
 
+  const checkBootAuth = async () => {
+    setBooting(true);
+    try {
+      const status = await fetchAuthStatus();
+      setBootError(null);
+      setNeedsSetup(status.needsSetup);
+      setEnvPasscodeConfigured(status.envPasscodeConfigured);
+      setServerlessNoRemoteDb(Boolean(status.serverlessNoRemoteDb));
+      if (status.authenticated && status.user && status.permissions) {
+        setUser(status.user);
+        setPermissions(status.permissions);
+      }
+    } catch (err) {
+      setNeedsSetup(false);
+      setBootError(
+        err instanceof Error
+          ? `ไม่สามารถเชื่อมต่อระบบหลังบ้านได้ (${err.message})`
+          : 'ไม่สามารถเชื่อมต่อระบบหลังบ้านได้'
+      );
+    } finally {
+      setBooting(false);
+    }
+  };
+
   useEffect(() => {
-    fetchAuthStatus()
-      .then((status) => {
-        setBootError(null);
-        setNeedsSetup(status.needsSetup);
-        setEnvPasscodeConfigured(status.envPasscodeConfigured);
-        setServerlessNoRemoteDb(Boolean(status.serverlessNoRemoteDb));
-        if (status.authenticated && status.user && status.permissions) {
-          setUser(status.user);
-          setPermissions(status.permissions);
-        }
-      })
-      .catch((err) => {
-        setNeedsSetup(false);
-        setBootError(
-          err instanceof Error
-            ? `ไม่สามารถเชื่อมต่อระบบหลังบ้านได้ (${err.message})`
-            : 'ไม่สามารถเชื่อมต่อระบบหลังบ้านได้'
-        );
-      })
-      .finally(() => {
-        setBooting(false);
-      });
+    void checkBootAuth();
   }, []);
 
   useEffect(() => {
@@ -208,6 +211,7 @@ export default function App() {
         envPasscodeConfigured={envPasscodeConfigured}
         serverlessNoRemoteDb={serverlessNoRemoteDb}
         initialError={bootError}
+        onRetryConnection={checkBootAuth}
         onAuthenticated={handleAuthenticated}
       />
     );

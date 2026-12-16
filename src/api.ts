@@ -39,44 +39,89 @@ export function setOnUnauthorizedHandler(handler: UnauthorizedHandler | null) {
 }
 
 async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const headers = new Headers(options.headers || {});
-  if (!headers.has('Content-Type') && options.body && typeof options.body === 'string') {
-    headers.set('Content-Type', 'application/json');
-  }
-  if (inMemoryToken) {
-    headers.set('Authorization', `Bearer ${inMemoryToken}`);
-  }
+  const method = (options.method || 'GET').toUpperCase();
+  const maxAttempts = method === 'GET' || method === 'HEAD' ? 3 : 1;
 
-  const res = await fetch(path, { ...options, headers });
-  const text = await res.text();
-  let data: unknown = {};
-  try {
-    data = text ? JSON.parse(text) : {};
-  } catch {
-    const looksLikeHtml = /^\s*</.test(text);
-    data = {
-      error: looksLikeHtml
-        ? `เซิร์ฟเวอร์ตอบกลับผิดปกติ (HTTP ${res.status})`
-        : text || `Invalid server response (HTTP ${res.status})`,
-    };
-  }
-
-  if (!res.ok) {
-    const errMsg =
-      typeof data === 'object' && data !== null && 'error' in data
-        ? String((data as { error: string }).error)
-        : `HTTP ${res.status}`;
-    const isAuthRoute =
-      path.startsWith('/api/auth/login') ||
-      path.startsWith('/api/auth/setup') ||
-      path.startsWith('/api/auth/status');
-    if (res.status === 401 && !isAuthRoute && inMemoryToken) {
-      inMemoryToken = null;
-      onUnauthorizedHandler?.(errMsg);
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const headers = new Headers(options.headers || {});
+    if (!headers.has('Content-Type') && options.body && typeof options.body === 'string') {
+      headers.set('Content-Type', 'application/json');
     }
-    throw new Error(errMsg);
+    if (inMemoryToken) {
+      headers.set('Authorization', `Bearer ${inMemoryToken}`);
+    }
+
+    const controller = new AbortController();
+    const externalSignal = options.signal;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+    const timer = window.setTimeout(() => controller.abort(), 25000);
+
+    try {
+      const res = await fetch(path, { ...options, headers, signal: controller.signal });
+      const text = await res.text();
+      let data: unknown = {};
+      try {
+        data = text ? JSON.parse(text) : {};
+      } catch {
+        const looksLikeHtml = /^\s*</.test(text);
+        data = {
+          error: looksLikeHtml
+            ? `เซิร์ฟเวอร์ตอบกลับผิดปกติ (HTTP ${res.status})`
+            : text || `Invalid server response (HTTP ${res.status})`,
+        };
+      }
+
+      if (!res.ok) {
+        const errMsg =
+          typeof data === 'object' && data !== null && 'error' in data
+            ? String((data as { error: string }).error)
+            : `HTTP ${res.status}`;
+        const isTransientStatus = res.status >= 500 || res.status === 429;
+        if (attempt < maxAttempts && isTransientStatus && !externalSignal?.aborted) {
+          await new Promise((r) => window.setTimeout(r, 750 * attempt));
+          continue;
+        }
+        const isAuthRoute =
+          path.startsWith('/api/auth/login') ||
+          path.startsWith('/api/auth/setup') ||
+          path.startsWith('/api/auth/status');
+        if (res.status === 401 && !isAuthRoute && inMemoryToken) {
+          inMemoryToken = null;
+          onUnauthorizedHandler?.(errMsg);
+        }
+        throw new Error(errMsg);
+      }
+      return data as T;
+    } catch (err) {
+      const isAbortErr =
+        err instanceof DOMException
+          ? err.name === 'AbortError'
+          : err instanceof Error && err.name === 'AbortError';
+      const isNetworkOrTimeout = isAbortErr || err instanceof TypeError;
+      if (attempt < maxAttempts && isNetworkOrTimeout && !externalSignal?.aborted) {
+        await new Promise((r) => window.setTimeout(r, 750 * attempt));
+        continue;
+      }
+      if (isAbortErr && !externalSignal?.aborted) {
+        throw new Error('การเชื่อมต่อระบบหลังบ้านใช้เวลานานเกินกำหนด (Timeout)');
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    }
   }
-  return data as T;
+
+  throw new Error('ไม่สามารถเชื่อมต่อระบบหลังบ้านได้');
 }
 
 export function fetchAuthStatus(): Promise<AuthState> {

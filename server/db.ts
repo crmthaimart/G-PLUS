@@ -142,8 +142,12 @@ let dbInstance: Database.Database | null = null;
 let cachedDb: GPlusDatabase | null = null;
 let pgPool: PgTypes.Pool | null = null;
 let pgSchemaReady = false;
+let pgForceNoSsl = false;
+let inFlightPgSchema: Promise<void> | null = null;
+let inFlightRemoteSync: Promise<GPlusDatabase> | null = null;
 let lastRemoteSyncAt = 0;
 let pendingRemoteSave: Promise<void> | null = null;
+let remoteWriteChain: Promise<void> = Promise.resolve();
 
 function getPostgresConnectionUrl(): string {
   const candidates = [
@@ -184,6 +188,50 @@ export function isRemoteDbConfigured(): boolean {
   return getActiveStorageDriver() !== 'sqlite';
 }
 
+async function resetPgPool(): Promise<void> {
+  const prev = pgPool;
+  pgPool = null;
+  pgSchemaReady = false;
+  inFlightPgSchema = null;
+  if (prev) {
+    try {
+      await prev.end();
+    } catch {
+      // ignore pool close errors
+    }
+  }
+}
+
+function isTransientPgError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '').toUpperCase()
+      : '';
+  return (
+    msg.includes('timeout exceeded when trying to connect') ||
+    msg.includes('connection terminated') ||
+    msg.includes('connection ended') ||
+    msg.includes('terminating connection') ||
+    msg.includes('cannot use a pool after calling end') ||
+    msg.includes('client has encountered a connection error') ||
+    msg.includes('does not support ssl') ||
+    msg.includes('econnreset') ||
+    msg.includes('econnrefused') ||
+    msg.includes('etimedout') ||
+    msg.includes('epipe') ||
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNRESET' ||
+    code === 'EPIPE' ||
+    code === '57P01' ||
+    code === '57P02' ||
+    code === '57P03' ||
+    code === '08006' ||
+    code === '08003' ||
+    code === '08000'
+  );
+}
+
 async function getPgPool(): Promise<PgTypes.Pool> {
   if (pgPool) return pgPool;
   const pgMod = (await import('pg')) as unknown as {
@@ -197,9 +245,13 @@ async function getPgPool(): Promise<PgTypes.Pool> {
 
   const rawConnectionString = getPostgresConnectionUrl();
   const isLocal =
+    pgForceNoSsl ||
     rawConnectionString.includes('localhost') ||
     rawConnectionString.includes('127.0.0.1') ||
-    rawConnectionString.includes('sslmode=disable');
+    rawConnectionString.includes('::1') ||
+    rawConnectionString.includes('/cloudsql/') ||
+    /[?&]sslmode=disable(?:&|$)/i.test(rawConnectionString) ||
+    /[?&]ssl=(?:false|0)(?:&|$)/i.test(rawConnectionString);
 
   // pg@8.x / pg-connection-string treats ?sslmode=require as verify-full and overwrites pool ssl config.
   // Strip ssl query params so our explicit ssl setting is respected for Supabase/Vercel/Neon poolers.
@@ -209,63 +261,124 @@ async function getPgPool(): Promise<PgTypes.Pool> {
     parsedUrl.searchParams.delete('sslmode');
     parsedUrl.searchParams.delete('uselibpqcompat');
     parsedUrl.searchParams.delete('sslrootcert');
+    parsedUrl.searchParams.delete('ssl');
     cleanedConnectionString = parsedUrl.toString();
   } catch {
     cleanedConnectionString = rawConnectionString
-      .replace(/([?&])(?:sslmode|uselibpqcompat|sslrootcert)=[^&]*&?/gi, '$1')
+      .replace(/([?&])(?:sslmode|uselibpqcompat|sslrootcert|ssl)=[^&]*&?/gi, '$1')
       .replace(/[?&]$/, '');
   }
 
   pgPool = new PgPool({
     connectionString: cleanedConnectionString,
-    max: IS_SERVERLESS ? 3 : 8,
-    connectionTimeoutMillis: 10000,
-    idleTimeoutMillis: 20000,
+    max: IS_SERVERLESS ? 4 : 8,
+    connectionTimeoutMillis: IS_SERVERLESS ? 5500 : 12000,
+    idleTimeoutMillis: IS_SERVERLESS ? 1500 : 15000,
+    allowExitOnIdle: IS_SERVERLESS,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 5000,
+    statement_timeout: 12000,
+    query_timeout: 12000,
     ssl: isLocal ? false : { rejectUnauthorized: false },
   });
   pgPool.on('error', (err) => {
     console.error('[G-PLUS] Postgres pool error:', err.message);
+    pgPool = null;
+    pgSchemaReady = false;
+    inFlightPgSchema = null;
   });
   return pgPool;
 }
 
 async function ensurePgTable(pool: PgTypes.Pool): Promise<void> {
   if (pgSchemaReady) return;
-  await pool.query(
-    `CREATE TABLE IF NOT EXISTS gplus_app_state (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    )`
-  );
-  pgSchemaReady = true;
+  if (inFlightPgSchema) {
+    await inFlightPgSchema;
+    return;
+  }
+  inFlightPgSchema = (async () => {
+    await pool.query(
+      `CREATE TABLE IF NOT EXISTS gplus_app_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`
+    );
+    pgSchemaReady = true;
+  })().finally(() => {
+    inFlightPgSchema = null;
+  });
+  await inFlightPgSchema;
+}
+
+async function withPgRetry<T>(opName: string, fn: (pool: PgTypes.Pool) => Promise<T>): Promise<T> {
+  const maxAttempts = IS_SERVERLESS ? 2 : 3;
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const pool = await getPgPool();
+      return await fn(pool);
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/does not support ssl/i.test(msg)) {
+        pgForceNoSsl = true;
+      }
+      if (attempt < maxAttempts && isTransientPgError(err)) {
+        console.warn(`[G-PLUS] Postgres ${opName} retry (${attempt}/${maxAttempts}) after error: ${msg}`);
+        await resetPgPool();
+        await new Promise((resolve) => setTimeout(resolve, 200 * attempt));
+        continue;
+      }
+      if (isTransientPgError(err)) {
+        await resetPgPool();
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 10000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function readRemoteStateRaw(): Promise<Partial<GPlusDatabase> | null> {
   const driver = getActiveStorageDriver();
   if (driver === 'postgres') {
-    const pool = await getPgPool();
-    await ensurePgTable(pool);
-    const res = await pool.query<{ value: string }>(
-      'SELECT value FROM gplus_app_state WHERE key = $1 LIMIT 1',
-      ['main']
-    );
-    const raw = res.rows[0]?.value;
-    if (!raw) return null;
-    return JSON.parse(raw) as Partial<GPlusDatabase>;
+    return withPgRetry('read', async (pool) => {
+      await ensurePgTable(pool);
+      const res = await pool.query<{ value: string }>(
+        'SELECT value FROM gplus_app_state WHERE key = $1 LIMIT 1',
+        ['main']
+      );
+      const raw = res.rows[0]?.value;
+      if (!raw) return null;
+      return JSON.parse(raw) as Partial<GPlusDatabase>;
+    });
   }
 
   if (driver === 'upstash_kv') {
     const kv = getKvConfig();
     if (!kv) return null;
-    const res = await fetch(kv.url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${kv.token}`,
-        'Content-Type': 'application/json',
+    const res = await fetchWithTimeout(
+      kv.url,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${kv.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(['GET', KV_STATE_KEY]),
       },
-      body: JSON.stringify(['GET', KV_STATE_KEY]),
-    });
+      10000
+    );
     if (!res.ok) {
       throw new Error(`KV read failed with HTTP ${res.status}`);
     }
@@ -282,17 +395,18 @@ async function writeRemoteStateRaw(db: GPlusDatabase): Promise<void> {
   const serialized = JSON.stringify(db);
 
   if (driver === 'postgres') {
-    const pool = await getPgPool();
-    await ensurePgTable(pool);
-    const now = new Date().toISOString();
-    await pool.query(
-      `INSERT INTO gplus_app_state (key, value, updated_at)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (key) DO UPDATE SET
-         value = EXCLUDED.value,
-         updated_at = EXCLUDED.updated_at`,
-      ['main', serialized, now]
-    );
+    await withPgRetry('write', async (pool) => {
+      await ensurePgTable(pool);
+      const now = new Date().toISOString();
+      await pool.query(
+        `INSERT INTO gplus_app_state (key, value, updated_at)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (key) DO UPDATE SET
+           value = EXCLUDED.value,
+           updated_at = EXCLUDED.updated_at`,
+        ['main', serialized, now]
+      );
+    });
     lastRemoteSyncAt = Date.now();
     return;
   }
@@ -300,19 +414,34 @@ async function writeRemoteStateRaw(db: GPlusDatabase): Promise<void> {
   if (driver === 'upstash_kv') {
     const kv = getKvConfig();
     if (!kv) return;
-    const res = await fetch(kv.url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${kv.token}`,
-        'Content-Type': 'application/json',
+    const res = await fetchWithTimeout(
+      kv.url,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${kv.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(['SET', KV_STATE_KEY, serialized]),
       },
-      body: JSON.stringify(['SET', KV_STATE_KEY, serialized]),
-    });
+      10000
+    );
     if (!res.ok) {
       throw new Error(`KV write failed with HTTP ${res.status}`);
     }
     lastRemoteSyncAt = Date.now();
   }
+}
+
+function enqueueRemoteWrite(db: GPlusDatabase): Promise<void> {
+  const nextWrite = remoteWriteChain
+    .catch(() => {
+      // keep chain alive even if an earlier background write failed
+    })
+    .then(() => writeRemoteStateRaw(db));
+  remoteWriteChain = nextWrite.catch(() => {});
+  pendingRemoteSave = nextWrite;
+  return nextWrite;
 }
 
 function ensureDir(dir: string) {
@@ -1404,39 +1533,79 @@ function saveToSqliteOnly(db: GPlusDatabase): void {
   }
 }
 
-export async function ensureRemoteDbSynced(force = false): Promise<GPlusDatabase> {
+export async function ensureRemoteDbSynced(
+  force = false,
+  allowStaleFallback = false
+): Promise<GPlusDatabase> {
   if (!isRemoteDbConfigured()) {
     return loadDb();
   }
 
-  const syncWindowMs = IS_SERVERLESS ? 150 : 2000;
+  // Wait briefly if a remote write is currently in-flight so read sees latest state without fighting pool connections
+  if (pendingRemoteSave) {
+    await pendingRemoteSave.catch(() => {});
+  }
+
+  const syncWindowMs = IS_SERVERLESS ? 2500 : 5000;
   const shouldFetch = force || !cachedDb || Date.now() - lastRemoteSyncAt > syncWindowMs;
   if (!shouldFetch && cachedDb) {
     return cachedDb;
   }
 
-  const remoteRaw = await readRemoteStateRaw();
-  lastRemoteSyncAt = Date.now();
-  if (remoteRaw) {
-    const hydrated = hydrateParsedDb(remoteRaw);
-    const envChanged = applyEnvPersistenceOverrides(hydrated, hydrated.users.length === 0);
-    const repaired = reconcilePostGroupMetadata(hydrated) || purgeJunkMediaFromDb(hydrated);
-    cachedDb = hydrated;
-    if (envChanged || repaired) {
-      await writeRemoteStateRaw(hydrated);
+  if (inFlightRemoteSync && !force) {
+    try {
+      return await inFlightRemoteSync;
+    } catch (err) {
+      if (allowStaleFallback && cachedDb) {
+        return cachedDb;
+      }
+      throw err;
     }
-    return cachedDb;
   }
 
-  // First boot on an empty Postgres/KV database: seed from bundled sqlite/legacy/initial
-  const fallbackRaw = readBundledSeedSqlite() ?? readLegacyJson();
-  const initial = fallbackRaw ? hydrateParsedDb(fallbackRaw) : createInitialDatabase();
-  applyEnvPersistenceOverrides(initial, initial.users.length === 0);
-  reconcilePostGroupMetadata(initial);
-  purgeJunkMediaFromDb(initial);
-  cachedDb = initial;
-  await writeRemoteStateRaw(initial);
-  return cachedDb;
+  const runSync = async (): Promise<GPlusDatabase> => {
+    const remoteRaw = await readRemoteStateRaw();
+    lastRemoteSyncAt = Date.now();
+    if (remoteRaw) {
+      const hydrated = hydrateParsedDb(remoteRaw);
+      const envChanged = applyEnvPersistenceOverrides(hydrated, hydrated.users.length === 0);
+      const repaired = reconcilePostGroupMetadata(hydrated) || purgeJunkMediaFromDb(hydrated);
+      cachedDb = hydrated;
+      if (envChanged || repaired) {
+        await enqueueRemoteWrite(hydrated);
+      }
+      return cachedDb;
+    }
+
+    // First boot on an empty Postgres/KV database: seed from bundled sqlite/legacy/initial
+    const fallbackRaw = readBundledSeedSqlite() ?? readLegacyJson();
+    const initial = fallbackRaw ? hydrateParsedDb(fallbackRaw) : createInitialDatabase();
+    applyEnvPersistenceOverrides(initial, initial.users.length === 0);
+    reconcilePostGroupMetadata(initial);
+    purgeJunkMediaFromDb(initial);
+    cachedDb = initial;
+    await enqueueRemoteWrite(initial);
+    return cachedDb;
+  };
+
+  const syncPromise = runSync();
+  inFlightRemoteSync = syncPromise;
+  try {
+    return await syncPromise;
+  } catch (err) {
+    if (allowStaleFallback && !force && cachedDb) {
+      console.warn(
+        '[G-PLUS] Remote DB sync failed, serving cached state for read request:',
+        err instanceof Error ? err.message : String(err)
+      );
+      return cachedDb;
+    }
+    throw err;
+  } finally {
+    if (inFlightRemoteSync === syncPromise) {
+      inFlightRemoteSync = null;
+    }
+  }
 }
 
 export function resetDbCacheForTests(): void {
@@ -1444,7 +1613,15 @@ export function resetDbCacheForTests(): void {
   cachedSessionSecret = null;
   lastRemoteSyncAt = 0;
   pendingRemoteSave = null;
+  remoteWriteChain = Promise.resolve();
+  inFlightRemoteSync = null;
+  inFlightPgSchema = null;
+  pgForceNoSsl = false;
   pgSchemaReady = false;
+  if (pgPool) {
+    pgPool.end().catch(() => {});
+    pgPool = null;
+  }
   sqliteRuntimeDisabled = false;
   if (dbInstance) {
     try {
@@ -1526,18 +1703,16 @@ export function saveDb(db: GPlusDatabase): void {
     return;
   }
 
-  // Queue remote persistence and keep a reference so async routes / middleware can flush before response ends
-  const writePromise = writeRemoteStateRaw(db).catch((err) => {
+  // Serialize remote persistence through remoteWriteChain so concurrent writes never collide or saturate pool connections
+  enqueueRemoteWrite(db).catch((err) => {
     console.error('[G-PLUS] Remote DB save error:', err);
   });
-  pendingRemoteSave = writePromise;
 }
 
 export async function saveDbAsync(db: GPlusDatabase): Promise<void> {
   cachedDb = db;
   if (isRemoteDbConfigured()) {
-    await writeRemoteStateRaw(db);
-    pendingRemoteSave = null;
+    await enqueueRemoteWrite(db);
     return;
   }
   saveToSqliteOnly(db);
@@ -1545,7 +1720,7 @@ export async function saveDbAsync(db: GPlusDatabase): Promise<void> {
 
 export async function flushPendingDbSaves(): Promise<void> {
   if (pendingRemoteSave) {
-    await pendingRemoteSave;
+    await pendingRemoteSave.catch(() => {});
     pendingRemoteSave = null;
   }
 }
