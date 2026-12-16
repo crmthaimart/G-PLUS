@@ -103,6 +103,8 @@ export interface FbPost {
   timestampPrecision?: number;
   deepSyncedVersion?: string | null;
   deepSyncedCommentCount?: number | null;
+  hasUnexpandedComments?: boolean;
+  commentCompleteness?: 'complete' | 'incomplete' | 'unverified';
   scrapedAt: string;
   lastMetricSyncAt: string;
   engagementMetrics: EngagementMetrics;
@@ -174,6 +176,11 @@ export interface IngestionRun {
   attempts: number;
   errorMessage: string | null;
   durationMs: number;
+  postsExpectedDom?: number | null;
+  uncapturedDomCards?: number | null;
+  incompleteCommentsCount?: number | null;
+  deepSyncVerifiedCount?: number | null;
+  completenessNote?: string | null;
   createdAt: string;
 }
 

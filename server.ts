@@ -361,6 +361,7 @@ interface IncomingPostPayload {
   timestampPrecision?: number;
   metricsVerified?: boolean;
   replaceAssets?: boolean;
+  hasUnexpandedComments?: boolean;
   deepSyncedVersion?: string | null;
   deepSyncedCommentCount?: number | null;
   engagementMetrics?: {
@@ -368,6 +369,29 @@ interface IncomingPostPayload {
     comments?: number;
     shares?: number;
   };
+}
+
+interface CompletenessAuditPayload {
+  postsExpectedDom?: number;
+  uncapturedDomCards?: number;
+  incompleteCommentsCount?: number;
+  deepSyncVerifiedCount?: number;
+  note?: string;
+}
+
+function computePostCompleteness(post: Pick<FbPost, 'engagementMetrics' | 'comments' | 'hasUnexpandedComments' | 'deepSyncedVersion'>): 'complete' | 'incomplete' | 'unverified' {
+  const expected = Number(post.engagementMetrics?.comments) || 0;
+  const captured = Array.isArray(post.comments) ? post.comments.length : 0;
+  if (post.hasUnexpandedComments || (expected > 0 && captured < expected)) {
+    return 'incomplete';
+  }
+  if (expected === 0 && captured === 0) {
+    return 'complete';
+  }
+  if (captured >= expected && post.deepSyncedVersion === '2.2.7') {
+    return 'complete';
+  }
+  return 'unverified';
 }
 
 function sanitizeHttpUrls(urls: unknown, maxCount: number): string[] {
@@ -559,7 +583,8 @@ async function processIngestedBatch(
   groupIdInput: string,
   groupNameInput: string,
   incomingPosts: IncomingPostPayload[],
-  runAiAnalysis = true
+  runAiAnalysis = true,
+  completenessAudit: CompletenessAuditPayload | null = null
 ) {
   const startedAt = Date.now();
   const db = loadDb();
@@ -709,9 +734,18 @@ async function processIngestedBatch(
       }
       if (typeof item.deepSyncedVersion === 'string' && item.deepSyncedVersion.trim()) {
         existing.deepSyncedVersion = item.deepSyncedVersion.trim().slice(0, 24);
+      } else if (item.deepSyncedVersion === null) {
+        existing.deepSyncedVersion = null;
       }
       if (typeof item.deepSyncedCommentCount === 'number' && Number.isFinite(item.deepSyncedCommentCount) && item.deepSyncedCommentCount >= 0) {
         existing.deepSyncedCommentCount = Math.round(item.deepSyncedCommentCount);
+      }
+      if (typeof item.hasUnexpandedComments === 'boolean') {
+        if (item.replaceAssets === true) {
+          existing.hasUnexpandedComments = item.hasUnexpandedComments;
+        } else if (item.hasUnexpandedComments) {
+          existing.hasUnexpandedComments = true;
+        }
       }
 
       const cleanExistingMedia = sanitizeHttpUrls(existing.mediaUrls, 30);
@@ -832,6 +866,17 @@ async function processIngestedBatch(
         }
       }
 
+      const postExpectedCmts = Number(existing.engagementMetrics?.comments) || 0;
+      const postCapturedCmts = Array.isArray(existing.comments) ? existing.comments.length : 0;
+      if (postExpectedCmts > postCapturedCmts || existing.hasUnexpandedComments) {
+        const syncedCnt = typeof existing.deepSyncedCommentCount === 'number' ? existing.deepSyncedCommentCount : -1;
+        // Clear stale deepSyncedVersion whenever new comments arrive beyond deepSyncedCommentCount or on older versions
+        if (existing.deepSyncedVersion !== '2.2.7' || postExpectedCmts > syncedCnt || existing.hasUnexpandedComments) {
+          existing.deepSyncedVersion = null;
+        }
+      }
+      existing.commentCompleteness = computePostCompleteness(existing);
+
       if (didUpdate) updated++;
       processedPosts.push(existing);
       continue;
@@ -874,13 +919,17 @@ async function processIngestedBatch(
       postedAt: parsedIncomingPostedAt || nowIso,
       timestampPrecision: incomingPrecision,
       deepSyncedVersion:
-        typeof item.deepSyncedVersion === 'string' && item.deepSyncedVersion.trim()
+        typeof item.deepSyncedVersion === 'string' &&
+        item.deepSyncedVersion.trim() &&
+        !item.hasUnexpandedComments &&
+        trackedComments.length >= commentsCount
           ? item.deepSyncedVersion.trim().slice(0, 24)
           : null,
       deepSyncedCommentCount:
         typeof item.deepSyncedCommentCount === 'number' && Number.isFinite(item.deepSyncedCommentCount) && item.deepSyncedCommentCount >= 0
           ? Math.round(item.deepSyncedCommentCount)
           : null,
+      hasUnexpandedComments: Boolean(item.hasUnexpandedComments ?? (commentsCount > trackedComments.length)),
       scrapedAt: nowIso,
       lastMetricSyncAt: nowIso,
       engagementMetrics: { likes, comments: commentsCount, shares },
@@ -893,6 +942,7 @@ async function processIngestedBatch(
       aiSummary: null,
       alertDispatched: false,
     };
+    newPost.commentCompleteness = computePostCompleteness(newPost);
 
     db.posts.unshift(newPost);
     inserted++;
@@ -955,6 +1005,30 @@ async function processIngestedBatch(
     attempts: 1,
     errorMessage: null,
     durationMs: Date.now() - startedAt,
+    ...(completenessAudit
+      ? {
+          postsExpectedDom:
+            typeof completenessAudit.postsExpectedDom === 'number'
+              ? Math.max(0, Math.round(completenessAudit.postsExpectedDom))
+              : null,
+          uncapturedDomCards:
+            typeof completenessAudit.uncapturedDomCards === 'number'
+              ? Math.max(0, Math.round(completenessAudit.uncapturedDomCards))
+              : null,
+          incompleteCommentsCount:
+            typeof completenessAudit.incompleteCommentsCount === 'number'
+              ? Math.max(0, Math.round(completenessAudit.incompleteCommentsCount))
+              : null,
+          deepSyncVerifiedCount:
+            typeof completenessAudit.deepSyncVerifiedCount === 'number'
+              ? Math.max(0, Math.round(completenessAudit.deepSyncVerifiedCount))
+              : null,
+          completenessNote:
+            typeof completenessAudit.note === 'string' && completenessAudit.note.trim()
+              ? completenessAudit.note.trim().slice(0, 240)
+              : null,
+        }
+      : {}),
     createdAt: new Date().toISOString(),
   });
   if (db.ingestionRuns.length > 200) {
@@ -2308,7 +2382,7 @@ app.get('/api/extension/status', requireAuth, (req, res) => {
   const tokenTail = token ? token.slice(-4) : '';
   const latestRun = db.ingestionRuns[0] ?? null;
   res.json({
-    expectedVersion: '2.2.6',
+    expectedVersion: '2.2.7',
     minCompatibleVersion: '2.1.0',
     serverOrigin: origin,
     tokenFingerprint,
@@ -2325,7 +2399,7 @@ app.options('/api/extension/verify', extensionCors);
 app.get('/api/extension/verify', extensionCors, requireExtensionToken, (_req, res) => {
   res.json({
     ok: true,
-    version: '2.2.6',
+    version: '2.2.7',
     serverTime: new Date().toISOString(),
   });
 });
@@ -2366,6 +2440,8 @@ app.get('/api/extension/group-sync-state', extensionCors, requireExtensionToken,
       timestampPrecision: number;
       deepSyncedVersion: string | null;
       deepSyncedCommentCount: number | null;
+      hasUnexpandedComments: boolean;
+      commentCompleteness: 'complete' | 'incomplete' | 'unverified';
       likes: number;
       shares: number;
       postedAt: string;
@@ -2382,6 +2458,8 @@ app.get('/api/extension/group-sync-state', extensionCors, requireExtensionToken,
       timestampPrecision: typeof p.timestampPrecision === 'number' ? p.timestampPrecision : 0,
       deepSyncedVersion: p.deepSyncedVersion ?? null,
       deepSyncedCommentCount: typeof p.deepSyncedCommentCount === 'number' ? p.deepSyncedCommentCount : null,
+      hasUnexpandedComments: Boolean(p.hasUnexpandedComments),
+      commentCompleteness: p.commentCompleteness || computePostCompleteness(p),
       likes: Number(p.engagementMetrics?.likes) || 0,
       shares: Number(p.engagementMetrics?.shares) || 0,
       postedAt: p.postedAt,
@@ -2399,6 +2477,29 @@ app.post('/api/ingest', extensionCors, requireExtensionToken, asyncHandler(async
   const groupName = String(req.body?.groupName || '').trim();
   const posts = Array.isArray(req.body?.posts) ? (req.body.posts as IncomingPostPayload[]) : [];
   const allowEmpty = req.body?.allowEmpty === true;
+  const rawAudit = req.body?.completenessAudit;
+  const completenessAudit: CompletenessAuditPayload | null =
+    rawAudit && typeof rawAudit === 'object'
+      ? {
+          postsExpectedDom:
+            typeof rawAudit.postsExpectedDom === 'number' && Number.isFinite(rawAudit.postsExpectedDom)
+              ? rawAudit.postsExpectedDom
+              : undefined,
+          uncapturedDomCards:
+            typeof rawAudit.uncapturedDomCards === 'number' && Number.isFinite(rawAudit.uncapturedDomCards)
+              ? rawAudit.uncapturedDomCards
+              : undefined,
+          incompleteCommentsCount:
+            typeof rawAudit.incompleteCommentsCount === 'number' && Number.isFinite(rawAudit.incompleteCommentsCount)
+              ? rawAudit.incompleteCommentsCount
+              : undefined,
+          deepSyncVerifiedCount:
+            typeof rawAudit.deepSyncVerifiedCount === 'number' && Number.isFinite(rawAudit.deepSyncVerifiedCount)
+              ? rawAudit.deepSyncVerifiedCount
+              : undefined,
+          note: typeof rawAudit.note === 'string' ? rawAudit.note : undefined,
+        }
+      : null;
 
   if (!groupId || (posts.length === 0 && !allowEmpty)) {
     res.status(400).json({ error: 'groupId and non-empty posts array are required' });
@@ -2409,7 +2510,14 @@ app.post('/api/ingest', extensionCors, requireExtensionToken, asyncHandler(async
     return;
   }
 
-  const result = await processIngestedBatch('chrome_extension', groupId, groupName, posts, true);
+  const result = await processIngestedBatch(
+    'chrome_extension',
+    groupId,
+    groupName,
+    posts,
+    true,
+    completenessAudit
+  );
   res.status(201).json(result);
 }));
 

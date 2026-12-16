@@ -581,7 +581,36 @@ export function ExtensionView({
                     <td className="py-3 px-4 font-mono text-slate-700">{run.source}</td>
                     <td className="py-3 px-4 font-medium text-slate-900">{run.groupName}</td>
                     <td className="py-3 px-4 font-mono tabular-nums text-slate-700">
-                      {run.postsFound} / +{run.postsInserted} / ~{run.postsUpdated}
+                      <div>
+                        {run.postsFound} / +{run.postsInserted} / ~{run.postsUpdated}
+                      </div>
+                      {(run.postsExpectedDom != null ||
+                        run.uncapturedDomCards != null ||
+                        run.incompleteCommentsCount != null ||
+                        run.deepSyncVerifiedCount != null ||
+                        run.completenessNote) && (
+                        <div className="mt-1 font-sans text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          {run.postsExpectedDom != null && (
+                            <span>การ์ดบนหน้า {run.postsExpectedDom}</span>
+                          )}
+                          {typeof run.uncapturedDomCards === 'number' && run.uncapturedDomCards > 0 && (
+                            <span className="text-amber-700 font-medium">
+                              หลุด {run.uncapturedDomCards}
+                            </span>
+                          )}
+                          {typeof run.deepSyncVerifiedCount === 'number' && run.deepSyncVerifiedCount > 0 && (
+                            <span className="text-emerald-700">
+                              ตรวจเม้นครบ {run.deepSyncVerifiedCount}
+                            </span>
+                          )}
+                          {typeof run.incompleteCommentsCount === 'number' && run.incompleteCommentsCount > 0 && (
+                            <span className="text-amber-700">
+                              เม้นยังไม่ครบ {run.incompleteCommentsCount}
+                            </span>
+                          )}
+                          {run.completenessNote && <span>· {run.completenessNote}</span>}
+                        </div>
+                      )}
                     </td>
                     <td className="py-3 px-4">
                       {run.status === 'success' ? (
