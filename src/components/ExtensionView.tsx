@@ -107,7 +107,7 @@ export function ExtensionView({
     try {
       const windowCount = Math.max(
         1,
-        Math.min(8, Math.round(Number(settings.scraperWindowCount) || 3))
+        Math.min(15, Math.round(Number(settings.scraperWindowCount) || 3))
       );
       const res = await updateExtensionSettings({
         globalFrequencyMinutes: settings.globalFrequencyMinutes,
@@ -320,7 +320,14 @@ export function ExtensionView({
                 <option value={5}>5 จอ</option>
                 <option value={6}>6 จอ</option>
                 <option value={7}>7 จอ</option>
-                <option value={8}>8 จอ (สูงสุด)</option>
+                <option value={8}>8 จอ</option>
+                <option value={9}>9 จอ</option>
+                <option value={10}>10 จอ</option>
+                <option value={11}>11 จอ</option>
+                <option value={12}>12 จอ</option>
+                <option value={13}>13 จอ</option>
+                <option value={14}>14 จอ</option>
+                <option value={15}>15 จอ (สูงสุด · ละเอียดเต็มรูปแบบ)</option>
               </select>
             </div>
 

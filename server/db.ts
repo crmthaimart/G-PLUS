@@ -1014,7 +1014,7 @@ function hydrateParsedDb(parsed: Partial<GPlusDatabase>): GPlusDatabase {
   const envExtensionToken = process.env.GPLUS_EXTENSION_TOKEN?.trim();
   const rawWindowCount = Number(parsed.settings?.scraperWindowCount);
   const scraperWindowCount = Number.isFinite(rawWindowCount) && rawWindowCount >= 1
-    ? Math.max(1, Math.min(8, Math.round(rawWindowCount)))
+    ? Math.max(1, Math.min(15, Math.round(rawWindowCount)))
     : 3;
   return {
     ...initial,

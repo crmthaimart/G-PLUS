@@ -15,7 +15,7 @@ export function getExtensionFiles(
   const cleanOrigin = serverOrigin.replace(/\/+$/, '');
   const defaultWindowCount = Math.max(
     1,
-    Math.min(8, Math.round(Number(defaultScraperWindowCount) || 3))
+    Math.min(15, Math.round(Number(defaultScraperWindowCount) || 3))
   );
 
   const hostPermissions = Array.from(
@@ -48,9 +48,9 @@ export function getExtensionFiles(
     {
       manifest_version: 3,
       name: 'G-PLUS Facebook Group Collector',
-      version: '2.2.5',
+      version: '2.2.6',
       description:
-        'ดึงโพสต์ คอมเมนต์ รูปภาพจริง สติกเกอร์จริง และคำตอบย่อยครบทุกกลุ่มและเพจ (ตั้งค่าจำนวนจอเบื้องหลังได้ 1-8 จอ · ปิดจอเดิมอัตโนมัติ)',
+        'ดึงโพสต์ โพสต์ขาย คอมเมนต์ รูปภาพจริง สติกเกอร์จริง และคำตอบย่อยครบทุกกลุ่มและเพจ (ตั้งค่าจำนวนจอเบื้องหลังได้ 1-15 จอ · ปิดจอเดิมอัตโนมัติ)',
       permissions: ['storage', 'alarms', 'tabs', 'scripting', 'windows'],
       host_permissions: hostPermissions,
       background: {
@@ -58,7 +58,7 @@ export function getExtensionFiles(
       },
       action: {
         default_popup: 'popup.html',
-        default_title: 'G-PLUS Collector v2.2.5',
+        default_title: 'G-PLUS Collector v2.2.6',
       },
       content_scripts: [
         {
@@ -82,7 +82,7 @@ export function getExtensionFiles(
     2
   );
 
-  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.5)
+  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.6)
 const DEFAULT_CONFIG = {
   serverUrl: ${JSON.stringify(cleanOrigin)},
   extensionToken: ${JSON.stringify(extensionToken)},
@@ -246,9 +246,9 @@ chrome.storage.local
 function normalizeScraperWindowCount(val, fallback = DEFAULT_CONFIG.scraperWindowCount || 3) {
   const n = Number(val);
   if (!Number.isFinite(n) || n < 1) {
-    return Math.max(1, Math.min(8, Math.round(Number(fallback) || 3)));
+    return Math.max(1, Math.min(15, Math.round(Number(fallback) || 3)));
   }
-  return Math.max(1, Math.min(8, Math.round(n)));
+  return Math.max(1, Math.min(15, Math.round(n)));
 }
 
 async function getConfig() {
@@ -639,7 +639,7 @@ async function fetchViaOpenTabFrame(cfg, apiPath, options) {
 
   if (sawTokenMismatch) {
     const tokenErr = new Error(
-      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.5 ใหม่'
+      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.6 ใหม่'
     );
     tokenErr.isHttpClientError = true;
     throw tokenErr;
@@ -729,7 +729,7 @@ async function isTabAlive(tabId) {
 async function ensureContentScript(tabId) {
   const check = await chrome.scripting.executeScript({
     target: { tabId },
-    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.5'
+    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.6'
   });
   const ready = check && check[0] && check[0].result;
   if (!ready) {
@@ -926,11 +926,11 @@ async function runExpandRounds(tabId, maxRounds, allowModalToggle, scrollToButto
       }
       waitingForMenuSince = 0;
       menuWaitPolls = 0;
-      // Throttled background windows often take 600-1500ms for GraphQL comment/reply batches to mount without a progressbar
-      const maxWaits = hasBusy ? 6 : 3;
+      // Throttled background windows often take 600-1800ms for GraphQL comment/reply batches to mount without a progressbar
+      const maxWaits = hasBusy ? 8 : 4;
       if ((lastActionWasExpand || hasBusy) && asyncWaitRetries < maxWaits) {
         asyncWaitRetries++;
-        await new Promise((r) => setTimeout(r, hasBusy ? 550 : 450));
+        await new Promise((r) => setTimeout(r, hasBusy ? 600 : 480));
         continue;
       }
       break;
@@ -943,12 +943,12 @@ async function runExpandRounds(tabId, maxRounds, allowModalToggle, scrollToButto
     totalClickedAny += clickedCount;
     if (sig && sig === lastProgressSig) {
       idleAfterClick++;
-      if (idleAfterClick >= 6) break;
+      if (idleAfterClick >= 8) break;
     } else {
       idleAfterClick = 0;
     }
     lastProgressSig = sig;
-    const delayMs = clickedExpand === 0 ? 150 : 360;
+    const delayMs = clickedExpand === 0 ? 150 : 380;
     await new Promise((r) => setTimeout(r, delayMs));
   }
   return totalClickedAny;
@@ -1266,9 +1266,9 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
 
   const targetPidForPage = extractPostIdFromUrl(post.postUrl) || post.postId || '';
 
-  for (let scrollStep = 0; scrollStep < 60; scrollStep++) {
+  for (let scrollStep = 0; scrollStep < 90; scrollStep++) {
     throwIfAborted(shouldAbort);
-    const expandClicked = await runExpandRounds(tabId, 60, true, true, shouldAbort);
+    const expandClicked = await runExpandRounds(tabId, 75, true, true, shouldAbort);
 
     const hoverRes = await chrome.scripting.executeScript({
       target: { tabId },
@@ -1382,7 +1382,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
     }
 
     const shouldTryJiggle =
-      (missingComments && noNewScrollSteps >= 2 && jiggleRetryCount < 2) ||
+      (missingComments && noNewScrollSteps >= 2 && jiggleRetryCount < 3) ||
       (!missingComments && expectedTotal === 0 && noNewScrollSteps >= 2 && jiggleRetryCount < 1);
     if (shouldTryJiggle) jiggleRetryCount++;
 
@@ -1403,7 +1403,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
       !scrollBusy &&
       !latestStillHasExpandable &&
       expandClicked === 0 &&
-      (!missingComments ? noNewScrollSteps >= 3 : jiggleRetryCount >= 2 && noNewScrollSteps >= 5)
+      (!missingComments ? noNewScrollSteps >= 3 : jiggleRetryCount >= 3 && noNewScrollSteps >= 6)
     ) {
       break;
     }
@@ -1412,7 +1412,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
       !scrollBusy &&
       !latestStillHasExpandable &&
       expandClicked === 0 &&
-      (!missingComments ? noNewScrollSteps >= 4 : jiggleRetryCount >= 2 && noNewScrollSteps >= 7)
+      (!missingComments ? noNewScrollSteps >= 4 : jiggleRetryCount >= 3 && noNewScrollSteps >= 8)
     ) {
       break;
     }
@@ -1435,14 +1435,14 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
     !latestStillHasExpandable &&
     ((finalExpected > 0 && bestCommentsMap.size >= finalExpected) ||
       (finalExpected === 0 && bestCommentsMap.size > 0 && noNewScrollSteps >= 3) ||
-      (bestCommentsMap.size > 0 && jiggleRetryCount >= 2 && noNewScrollSteps >= 4));
+      (bestCommentsMap.size > 0 && jiggleRetryCount >= 3 && noNewScrollSteps >= 6));
 
   return reconcilePostAndCommentTimestamps({
     ...bestPost,
     groupId: post.groupId,
     groupName: post.groupName,
     replaceAssets: true,
-    deepSyncedVersion: isExhausted ? '2.2.5' : null,
+    deepSyncedVersion: isExhausted ? '2.2.6' : null,
     deepSyncedCommentCount: isExhausted ? finalExpected : null,
     metricsVerified: true,
     comments: Array.from(bestCommentsMap.values())
@@ -1566,7 +1566,7 @@ async function scrapeTabHistory(
   const cutoffMs = Number(syncWindow.cutoffMs) || 0;
   const untilMs = Number(syncWindow.untilMs) || 0;
   const maxScrollSteps =
-    cutoffMs === 0 ? 1000 : Math.min(1000, Math.max(150, (Number(syncWindow.days) || 15) * 14));
+    cutoffMs === 0 ? 1200 : Math.min(1200, Math.max(180, (Number(syncWindow.days) || 15) * 18));
 
   let resolvedGroupId = fallbackGroupId;
   let resolvedGroupName = fallbackGroupName;
@@ -1643,6 +1643,7 @@ async function scrapeTabHistory(
   let noDataWithMove = 0;
   let noDataNoMove = 0;
   let triedEmptyRecovery = false;
+  let consecutiveCutoffSteps = 0;
 
   for (let step = 0; step < maxScrollSteps; step++) {
     throwIfAborted(shouldAbort);
@@ -1822,7 +1823,7 @@ async function scrapeTabHistory(
       .filter((p) => p.hasParsedTimestamp && !p.isPinned)
       .sort((a, b) => (a.arrivalOrder || 0) - (b.arrivalOrder || 0));
 
-    const tailWindowSize = sourceKind === 'page' || !switchedSort ? 10 : 8;
+    const tailWindowSize = sourceKind === 'page' || !switchedSort ? 16 : 12;
     let bottomOldestMs = null;
     const tailSlice = domOrderedNonPinned.slice(-tailWindowSize);
     if (tailSlice.length > 0) {
@@ -1842,7 +1843,7 @@ async function scrapeTabHistory(
 
     const discoveredNewPosts = collectedMap.size > prevSize;
     const cutoffGraceMs = cutoffMs > 0 ? Math.max(0, cutoffMs - 12 * 3600 * 1000) : 0;
-    const reachedHistoryTarget =
+    const stepMeetsCutoff =
       cutoffGraceMs > 0 &&
       !discoveredNewPosts &&
       step >= 6 &&
@@ -1852,7 +1853,12 @@ async function scrapeTabHistory(
         const t = Date.parse(p.postedAt);
         return !Number.isNaN(t) && t < cutoffGraceMs;
       });
-    if (reachedHistoryTarget) {
+    if (stepMeetsCutoff) {
+      consecutiveCutoffSteps++;
+    } else {
+      consecutiveCutoffSteps = 0;
+    }
+    if (consecutiveCutoffSteps >= 2) {
       break;
     }
 
@@ -1862,7 +1868,7 @@ async function scrapeTabHistory(
         if (window.__gplusScrollStep) {
           return window.__gplusScrollStep(true, isStalled);
         }
-        const jump = Math.max(850, Math.min(1250, Math.round((window.innerHeight || 850) * 0.96)));
+        const jump = Math.max(540, Math.min(780, Math.round((window.innerHeight || 850) * 0.72)));
         const before = window.scrollY || 0;
         window.scrollBy({ top: jump, behavior: 'auto' });
         window.dispatchEvent(new Event('scroll'));
@@ -1909,14 +1915,14 @@ async function scrapeTabHistory(
     const zeroPostMode = collectedMap.size === 0;
     const sparseNeedMorePatience =
       collectedMap.size <= 3 && (cutoffMs === 0 || !bottomOldestMs || bottomOldestMs > cutoffMs);
-    const maxNoMoveSteps = zeroPostMode ? 10 : sparseNeedMorePatience ? 8 : 6;
-    const maxMoveNoDataSteps = zeroPostMode ? 12 : sparseNeedMorePatience ? 10 : 8;
+    const maxNoMoveSteps = zeroPostMode ? 14 : sparseNeedMorePatience ? 10 : 8;
+    const maxMoveNoDataSteps = zeroPostMode ? 16 : sparseNeedMorePatience ? 12 : 10;
     if (!scrollBusy && (noDataNoMove >= maxNoMoveSteps || noDataWithMove >= maxMoveNoDataSteps)) {
       break;
     }
 
     await new Promise((r) =>
-      setTimeout(r, scrollBusy || scrollJiggled || noDataWithMove > 0 || noDataNoMove > 0 ? 580 : 320)
+      setTimeout(r, scrollBusy || scrollJiggled || noDataWithMove > 0 || noDataNoMove > 0 ? 700 : 420)
     );
   }
 
@@ -1931,7 +1937,7 @@ async function scrapeTabHistory(
       const expected = Number(reconciled.engagementMetrics?.comments) || 0;
       const captured = Array.isArray(reconciled.comments) ? reconciled.comments.length : 0;
       if (expected > 0 && captured >= expected && !reconciled.hasUnexpandedComments) {
-        reconciled.deepSyncedVersion = '2.2.5';
+        reconciled.deepSyncedVersion = '2.2.6';
         reconciled.deepSyncedCommentCount = expected;
       }
       return reconciled;
@@ -1941,7 +1947,7 @@ async function scrapeTabHistory(
   const isServerPostAlreadyDeepSynced = (srv, srvCommentsCount, srvCaptured, feedHasUnexpanded = false) => {
     if (!srv || feedHasUnexpanded) return false;
     const ver = srv.deepSyncedVersion;
-    if (ver === '2.2.5') {
+    if (ver === '2.2.6') {
       if (srvCaptured >= srvCommentsCount) return true;
       if (
         srvCaptured > 0 &&
@@ -1952,7 +1958,7 @@ async function scrapeTabHistory(
       }
       return false;
     }
-    return (ver === '2.2.4' || ver === '2.2.3' || ver === '2.2.2' || ver === '2.2.1' || ver === '2.2.0') && srvCaptured >= srvCommentsCount;
+    return (ver === '2.2.5' || ver === '2.2.4' || ver === '2.2.3' || ver === '2.2.2' || ver === '2.2.1' || ver === '2.2.0') && srvCaptured >= srvCommentsCount;
   };
 
   const buildBacklogDeepTargets = () => {
@@ -2014,7 +2020,7 @@ async function scrapeTabHistory(
     inWindowTargets.sort(sortBacklog);
     olderBacklogTargets.sort(sortBacklog);
 
-    return [...inWindowTargets, ...olderBacklogTargets.slice(0, 12)].map(({ _missingGap, ...rest }) => rest);
+    return [...inWindowTargets, ...olderBacklogTargets.slice(0, 30)].map(({ _missingGap, ...rest }) => rest);
   };
 
   if (allPosts.length === 0) {
@@ -2208,8 +2214,8 @@ async function createScraperTabSession(initialUrl = 'https://www.facebook.com/',
   const spawnBackgroundWindowSlot = async (slotIdx, url) => {
     throwIfAborted(shouldAbort);
     const safeIdx = Math.max(0, slotIdx);
-    const cascadeX = (safeIdx % 5) * 36 + Math.floor(safeIdx / 5) * 44;
-    const cascadeY = (safeIdx % 5) * 36;
+    const cascadeX = (safeIdx % 5) * 34;
+    const cascadeY = (Math.floor(safeIdx / 5) % 3) * 40;
     if (chrome.windows && chrome.windows.create) {
       try {
         const win = await chrome.windows.create({
@@ -2439,7 +2445,7 @@ async function runDeepCommentPool(cfg, deepTasks, scraperSession, shouldAbort = 
 
   const runDeepWorker = async (workerIdx, initialTabId) => {
     if (workerIdx > 0) {
-      await new Promise((r) => setTimeout(r, workerIdx * 260));
+      await new Promise((r) => setTimeout(r, Math.min(workerIdx * 180, 2000)));
     }
     let wTabId = initialTabId;
     while (!(shouldAbort && shouldAbort()) && nextTaskIdx < deepTasks.length) {
@@ -2668,10 +2674,10 @@ async function executeScheduledSyncRun(myRunId, forceAll = false, targetGroupId 
       await chrome.storage.local.set({ syncProgress: summary });
     };
 
-    // Phase 1: Parallel 3-window background feed scan with staggered launch
+    // Phase 1: Parallel background feed scan with staggered launch (up to 15 concurrent windows)
     const runFeedWorker = async (workerIdx, initialTabId) => {
       if (workerIdx > 0) {
-        await new Promise((r) => setTimeout(r, workerIdx * 300));
+        await new Promise((r) => setTimeout(r, Math.min(workerIdx * 180, 2000)));
       }
       let currentTabId = initialTabId;
       while (!abortAllLogin && !shouldAbort() && nextGroupIdx < dueGroups.length) {
@@ -2748,12 +2754,12 @@ async function executeScheduledSyncRun(myRunId, forceAll = false, targetGroupId 
     );
     throwIfAborted(shouldAbort);
 
-    // Prioritize 100% of IN-WINDOW deep tasks first, plus up to 45 newest/highest-gap out-of-window repairs
+    // Prioritize 100% of IN-WINDOW deep tasks first, plus up to 100/50 newest/highest-gap out-of-window repairs
     const inWinDeepTasks = rawDeepTasks.filter((t) => !(t.post && t.post._isOlderBacklog));
     const olderDeepTasks = rawDeepTasks
       .filter((t) => Boolean(t.post && t.post._isOlderBacklog))
       .sort((a, b) => comparePostsTimelineDesc(a.post, b.post))
-      .slice(0, dueGroups.length > 1 ? 45 : 25);
+      .slice(0, dueGroups.length > 1 ? 100 : 50);
     const allDeepTasks = [...inWinDeepTasks, ...olderDeepTasks].map((t) => {
       if (t.post && '_isOlderBacklog' in t.post) {
         const { _isOlderBacklog, ...cleanPost } = t.post;
@@ -3126,7 +3132,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         sendResponse({
           ok: true,
-          version: '2.2.5',
+          version: '2.2.6',
           serverUrl: cfg.serverUrl || '',
           hasToken: Boolean(tokenStr),
           tokenTail,
@@ -3167,7 +3173,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.5
+  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.6
 (function () {
   function hashId(str) {
     let h1 = 0xdeadbeef ^ str.length;
@@ -3992,24 +3998,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       let bestWrapper = null;
+      let bestFallbackWrapper = null;
       let cur = cl.parentElement;
-      for (let depth = 0; cur && cur !== postRoot && cur !== innermostRoot && depth < 10; depth++) {
+      for (let depth = 0; cur && cur !== postRoot && cur !== innermostRoot && depth < 18; depth++) {
         if (cur.contains(postRoot) || roots.some((r) => cur.contains(r) && cur !== r)) break;
         if (seen.has(cur)) break;
         if (cur.querySelector('[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"]')) break;
         const distinctCount = countDistinctCommentLinkIds(cur);
         if (distinctCount > 1) break;
-        const hasAuthorOrBodyOrMedia = Boolean(
-          cur.querySelector('a[href], div[dir="auto"], span[dir="auto"], img, video, [style*="background-image"], [aria-label*="สติกเกอร์"], [aria-label*="sticker" i]')
+        const hasBodyOrMedia = Boolean(
+          cur.querySelector('div[dir="auto"], span[dir="auto"], img:not([alt*="โปรไฟล์"]), video, [style*="background-image"], [aria-label*="สติกเกอร์"], [aria-label*="sticker" i]')
         );
-        if (distinctCount <= 1 && hasAuthorOrBodyOrMedia) {
+        const hasAnyLink = Boolean(cur.querySelector('a[href]'));
+        if (distinctCount <= 1 && hasBodyOrMedia) {
           bestWrapper = cur;
+        } else if (distinctCount <= 1 && hasAnyLink) {
+          bestFallbackWrapper = cur;
         }
         cur = cur.parentElement;
       }
-      if (bestWrapper && !seen.has(bestWrapper)) {
-        seen.add(bestWrapper);
-        roots.push(bestWrapper);
+      const chosenWrapper = bestWrapper || bestFallbackWrapper;
+      if (chosenWrapper && !seen.has(chosenWrapper)) {
+        seen.add(chosenWrapper);
+        roots.push(chosenWrapper);
       }
     }
 
@@ -4569,39 +4580,41 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       scope.querySelectorAll('[data-pagelet^="FeedUnit_"], [data-pagelet^="TimelineFeedUnit_"], [data-pagelet*="FeedUnit"]')
     ).forEach((el) => addCandidate(el, true));
 
-    // Strategy 3: Top-level non-comment [role="article"]
-    const allArticles = Array.from(scope.querySelectorAll('[role="article"]'));
-    for (const art of allArticles) {
-      if (isCommentElement(art)) continue;
-      const parentArt = art.parentElement ? art.parentElement.closest('[role="article"]') : null;
-      if (parentArt && !isCommentElement(parentArt)) continue;
-      addCandidate(art, true);
-    }
+    const countDistinctTopArticles = (rootEl) => {
+      const arts = Array.from(rootEl.querySelectorAll('[role="article"]')).filter((a) => !isCommentElement(a));
+      return arts.filter((a) => {
+        const p = a.parentElement ? a.parentElement.closest('[role="article"]') : null;
+        return !p || !rootEl.contains(p) || isCommentElement(p);
+      }).length;
+    };
 
-    // Strategy 4: Direct children of [role="feed"], [data-pagelet="GroupFeed"], or [data-pagelet="ProfileTimeline"]
-    // Drills down up to depth 4 so wrapper chunks holding Buy/Sell, photo-only, or shared posts are never dropped or merged
+    const countNonCommentLikeButtons = (rootEl) => {
+      return Array.from(rootEl.querySelectorAll('[role="button"], button')).filter((b) => {
+        const bt = cleanTimeText(b.textContent || '');
+        if (!/^(?:ถูกใจ|Like)$/i.test(bt)) return false;
+        const enclosingArt = b.closest('[role="article"], [role="listitem"]');
+        if (enclosingArt && isCommentElement(enclosingArt)) return false;
+        return true;
+      }).length;
+    };
+
+    // Strategy 4 (runs BEFORE Strategy 3 so outer post wrappers holding an inner shared [role="article"] are preserved intact):
+    // Direct children of [role="feed"], [data-pagelet="GroupFeed"], or [data-pagelet="ProfileTimeline"] up to depth 8
+    const feedEls = !singlePostPage
+      ? Array.from(
+          new Set([
+            ...Array.from(document.querySelectorAll('[role="feed"], [data-pagelet="GroupFeed"], [data-pagelet="ProfileTimeline"]')),
+            ...(scope.matches && scope.matches('[role="feed"], [data-pagelet="GroupFeed"], [data-pagelet="ProfileTimeline"]') ? [scope] : [])
+          ])
+        )
+      : [];
+
     if (!singlePostPage) {
-      const feedEls = Array.from(
-        new Set([
-          ...Array.from(document.querySelectorAll('[role="feed"], [data-pagelet="GroupFeed"], [data-pagelet="ProfileTimeline"]')),
-          ...(scope.matches && scope.matches('[role="feed"], [data-pagelet="GroupFeed"], [data-pagelet="ProfileTimeline"]') ? [scope] : [])
-        ])
-      );
-      const countDistinctTopArticles = (rootEl) => {
-        const arts = Array.from(rootEl.querySelectorAll('[role="article"]')).filter((a) => !isCommentElement(a));
-        return arts.filter((a) => {
-          const p = a.parentElement ? a.parentElement.closest('[role="article"]') : null;
-          return !p || !rootEl.contains(p) || isCommentElement(p);
-        }).length;
-      };
       const inspectFeedChild = (node, depth = 0) => {
-        if (!node || depth > 4) return;
-        const msgCount = node.querySelectorAll(
-          '[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"]'
-        ).length;
-        const profileHeaderCount = node.querySelectorAll('[data-ad-rendering-role="profile_name"]').length;
+        if (!node || depth > 8) return;
         const commerceCount = node.querySelectorAll('a[href*="/commerce/listing/"], a[href*="/marketplace/item/"]').length;
         const topArtCount = countDistinctTopArticles(node);
+        const nonCommentLikeBtnCount = countNonCommentLikeButtons(node);
         const childPostWrapperCount =
           node.children && node.children.length >= 2
             ? Array.from(node.children).filter((ch) =>
@@ -4616,7 +4629,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const isMultiPostWrapper =
           node.children &&
           node.children.length >= 2 &&
-          (childPostWrapperCount >= 2 || msgCount >= 2 || topArtCount >= 2 || profileHeaderCount >= 2 || commerceCount >= 2);
+          (topArtCount >= 2 ||
+            commerceCount >= 2 ||
+            nonCommentLikeBtnCount >= 2 ||
+            (childPostWrapperCount >= 2 && nonCommentLikeBtnCount !== 1));
         if (isMultiPostWrapper) {
           for (const sub of Array.from(node.children)) {
             inspectFeedChild(sub, depth + 1);
@@ -4636,6 +4652,58 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           inspectFeedChild(child, 0);
         }
       }
+
+      // Strategy 4b: Explicit Buy/Sell & Marketplace card recovery (even when nested deeply or in multi-column grids)
+      const listingAnchors = Array.from(
+        scope.querySelectorAll('a[href*="/commerce/listing/"], a[href*="/marketplace/item/"]')
+      );
+      for (const la of listingAnchors) {
+        if (containers.some((c) => c === la || c.contains(la))) continue;
+        let bestCard = la;
+        let cur = la.parentElement;
+        for (let up = 0; cur && cur !== document.body && cur !== scope && up < 10; up++) {
+          if (feedEls.indexOf(cur) !== -1) break;
+          if (containers.some((c) => c.contains(cur) || cur.contains(c))) break;
+          const cCount = cur.querySelectorAll('a[href*="/commerce/listing/"], a[href*="/marketplace/item/"]').length;
+          const aCount = countDistinctTopArticles(cur);
+          const lCount = countNonCommentLikeButtons(cur);
+          if (cCount > 1 || aCount > 1 || lCount > 1) break;
+          bestCard = cur;
+          cur = cur.parentElement;
+        }
+        addCandidate(bestCard, true);
+      }
+    }
+
+    // Strategy 3: Top-level non-comment [role="article"] (with outer post wrapper recovery if article is an embedded shared post)
+    const allArticles = Array.from(scope.querySelectorAll('[role="article"]'));
+    for (const art of allArticles) {
+      if (isCommentElement(art)) continue;
+      if (containers.some((c) => c === art || c.contains(art))) continue;
+      const parentArt = art.parentElement ? art.parentElement.closest('[role="article"]') : null;
+      if (parentArt && !isCommentElement(parentArt)) continue;
+
+      let candidateEl = art;
+      if (!singlePostPage) {
+        let cur = art.parentElement;
+        for (let up = 0; cur && cur !== document.body && cur !== scope && up < 8; up++) {
+          if (feedEls.indexOf(cur) !== -1) break;
+          if (containers.some((c) => c.contains(cur) || cur.contains(c))) break;
+          if (countDistinctTopArticles(cur) > 1 || countNonCommentLikeButtons(cur) > 1) break;
+          const commerceCnt = cur.querySelectorAll('a[href*="/commerce/listing/"], a[href*="/marketplace/item/"]').length;
+          if (commerceCnt > 1) break;
+          const hasOuterSignal = Array.from(
+            cur.querySelectorAll(
+              '[data-ad-rendering-role="profile_name"], [data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"], a[href*="/posts/"], a[href*="/permalink/"], a[href*="/commerce/listing/"]'
+            )
+          ).some((node) => !art.contains(node));
+          if (hasOuterSignal) {
+            candidateEl = cur;
+          }
+          cur = cur.parentElement;
+        }
+      }
+      addCandidate(candidateEl, true);
     }
 
     // Guard on single-post permalink pages: ensure primary container ALSO wraps sibling comment tree & never gets split away from its comments
@@ -4802,7 +4870,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               st &&
                 /(auto|scroll|overlay)/.test(st.overflowY || '') &&
                 el.querySelector(
-                  'a[href*="comment_id="], a[href*="reply_comment_id="], [aria-label^="ความคิดเห็นจาก"], [aria-label^="ความคิดเห็นของ"], [aria-label^="การตอบกลับ"], [aria-label^="Comment by"], [aria-label^="Reply by"], [data-ad-rendering-role="story_message"]'
+                  'a[href*="comment_id="], a[href*="reply_comment_id="], [aria-label^="ความคิดเห็นจาก"], [aria-label^="ความคิดเห็นของ"], [aria-label^="การตอบกลับ"], [aria-label^="Comment by"], [aria-label^="Reply by"], [data-ad-rendering-role="story_message"], [role="article"], ul, [role="list"]'
                 )
             );
           })
@@ -4844,7 +4912,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       (document.scrollingElement && document.scrollingElement.scrollTop) ||
       document.documentElement.scrollTop ||
       0;
-    const stepPx = Math.max(850, Math.min(1250, Math.round((window.innerHeight || 850) * 0.96)));
+    const isDeepViewMode = singlePostPage || openDialogs.length > 0;
+    const stepPx = isDeepViewMode
+      ? Math.max(850, Math.min(1250, Math.round((window.innerHeight || 850) * 0.96)))
+      : Math.max(540, Math.min(780, Math.round((window.innerHeight || 850) * 0.72)));
     let didWinJiggle = false;
     if (isStalled && beforeWin > 20) {
       window.scrollBy(0, -260);
@@ -5029,7 +5100,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (btn.dataset && btn.dataset.gplusFeedSortBtn === '1') continue;
       const txt = readSpacedDomText(btn) || cleanTimeText(btn.getAttribute('aria-label') || '');
       if (
-        !/^(?:ที่เกี่ยวข้องมากที่สุด|เกี่ยวข้องมากที่สุด|ความเคลื่อนไหวล่าสุด|กิจกรรมล่าสุด|โพสต์ยอดนิยม|Most relevant(?:\\s+comments)?|Recent activity|New activity|Top posts|Relevant)(?:\\s*[▾▼])?(?:\\s*(?:ค่าเริ่มต้น|แสดง.*))?$/i.test(
+        !txt ||
+        txt.length > 80 ||
+        !/(?:^|\\s)(?:ที่เกี่ยวข้องมากที่สุด|เกี่ยวข้องมากที่สุด|ความเคลื่อนไหวล่าสุด|กิจกรรมล่าสุด|โพสต์ยอดนิยม|Most relevant(?:\\s+comments)?|Recent activity|New activity|Top posts|Relevant)(?:\\s*[▾▼])?(?:\\s*(?:ค่าเริ่มต้น|แสดง.*))?$/i.test(
           txt
         )
       ) {
@@ -5070,7 +5143,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       '|' +
       '(?:ตอบกลับ|ได้ตอบกลับ)(?:แล้ว|ความคิดเห็นนี้)?\\\\s*(?:[·•]\\\\s*)?(?:\\\\d+\\\\s*(?:รายการตอบกลับ|การตอบกลับ|ข้อความตอบกลับ|คำตอบ|ข้อความ|รายการ|ตอบกลับ)|(?:ดู|แสดง)\\\\s*(?:รายการตอบกลับ|การตอบกลับ|ข้อความตอบกลับ|คำตอบ|ตอบกลับ))' +
       '|' +
-      '.+\\\\s+(?:ได้ตอบกลับ|ตอบกลับแล้ว)$' +
+      '.+\\\\s+(?:ได้ตอบกลับ|ตอบกลับแล้ว)(?:\\\\s*[·•]\\\\s*\\\\d+.*)?$' +
       '|' +
       '(?:(?:ความคิดเห็น|ความเห็น)(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|ที่ถูกซ่อน|ที่ซ่อนอยู่|ที่อาจเป็นสแปม)|(?:การตอบกลับ|รายการตอบกลับ|ข้อความตอบกลับ|คำตอบ)(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|ทั้งหมด|ที่ถูกซ่อน|ที่ซ่อนอยู่|ที่อาจเป็นสแปม))' +
       '|' +
@@ -5088,7 +5161,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     /^(?:ซ่อน(?:ความคิดเห็น|การตอบกลับ|รายการตอบกลับ|ข้อความตอบกลับ|คำตอบ)?|ตอบกลับ|แสดงความคิดเห็น|เขียนความคิดเห็น|เขียนตอบกลับ|Reply|Comment|Write a comment|Write a reply|Hide\\s+(?:comments?|repl(?:y|ies)))$/i;
 
   const COMMENT_FILTER_BTN_RE =
-    /^(?:(?:เรียง(?:ลำดับ)?ตาม|Sort\\s+by)\\s*[:：]?\\s*)?(?:เกี่ยวข้องมากที่สุด|เกี่ยวข้องที่สุด|ที่เกี่ยวข้องมากที่สุด|ที่เกี่ยวข้องที่สุด|ที่เกี่ยวข้อง|ความคิดเห็นที่เกี่ยวข้องมากที่สุด|ความเห็นที่เกี่ยวข้องมากที่สุด|ความคิดเห็นที่มีความเกี่ยวข้องมากที่สุด|ความคิดเห็นที่เกี่ยวข้องที่สุด|ความเห็นที่เกี่ยวข้องที่สุด|ความคิดเห็นที่เกี่ยวข้อง|ความคิดเห็นยอดนิยม|ความเห็นยอดนิยม|ความคิดเห็นเด่น|ความเห็นเด่น|ความคิดเห็นที่มีส่วนร่วมมากที่สุด|ยอดนิยม|Most relevant(?:\\s+comments)?|Top comments|Relevant)(?:\\s*[▾▼])?(?:\\s*(?:แสดง|ระบบ|ค่าเริ่มต้น|โดย|Including).*)?$/i;
+    /^(?:(?:เรียง(?:ลำดับ)?ตาม|Sort\\s+by)\\s*[:：]?\\s*)?(?:เกี่ยวข้องมากที่สุด|เกี่ยวข้องที่สุด|ความเกี่ยวข้องสูงสุด|แสดงตามความเกี่ยวข้อง|ที่เกี่ยวข้องมากที่สุด|ที่เกี่ยวข้องที่สุด|ที่เกี่ยวข้อง|ความคิดเห็นที่เกี่ยวข้องมากที่สุด|ความเห็นที่เกี่ยวข้องมากที่สุด|ความคิดเห็นที่มีความเกี่ยวข้องมากที่สุด|ความคิดเห็นที่เกี่ยวข้องที่สุด|ความเห็นที่เกี่ยวข้องที่สุด|ความคิดเห็นที่เกี่ยวข้อง|ความคิดเห็นยอดนิยม|ความเห็นยอดนิยม|ความคิดเห็นเด่น|ความเห็นเด่น|ความคิดเห็นที่มีส่วนร่วมมากที่สุด|ยอดนิยม|Most relevant(?:\\s+comments)?|Top comments|Relevant)(?:\\s*[▾▼])?(?:\\s*(?:แสดง|ระบบ|ค่าเริ่มต้น|โดย|Including).*)?$/i;
 
   const ACTIVE_FILTER_LABEL_RE =
     /^(?:(?:แสดง|เลือก)\\s*)?(?:ความคิดเห็นทั้งหมด|ความเห็นทั้งหมด|All comments|ใหม่ล่าสุด|Newest|Most recent)(?:\\s*[▾▼]|\\s*(?:ค่าเริ่มต้น|ระบบ|รวมทั้ง|Including).*)?$/i;
@@ -5360,8 +5433,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return !wrapsHigherSpecChild;
     });
 
+    const roundClickLimit = scrollToButtons ? 35 : 80;
     for (const item of buttons) {
-      if (clicked >= 120) break;
+      if (clicked >= roundClickLimit) break;
       const btn = item.el;
       if (btn.tagName === 'A') {
         const hrefVal = btn.getAttribute('href') || '';
@@ -6102,25 +6176,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         continue;
       }
       let commentRoots = getCommentRoots(postRoot);
-      if (domIdx === 0 && isSinglePostPageUrl() && getOpenPostDialogs().length === 0) {
-        const singleScope = pickSinglePostScope();
-        const otherContainers = postContainers.slice(1);
-        if (singleScope && singleScope !== postRoot) {
-          const existingSet = new Set(commentRoots);
-          const extraRoots = getCommentRoots(singleScope).filter(
-            (cr) =>
-              !existingSet.has(cr) &&
-              !postRoot.contains(cr) &&
-              !cr.contains(postRoot) &&
-              !otherContainers.some((other) => other === cr || other.contains(cr) || cr.contains(other))
-          );
-          if (extraRoots.length > 0) {
-            commentRoots = [...commentRoots, ...extraRoots].sort((a, b) => {
-              if (a === b) return 0;
-              const pos = a.compareDocumentPosition(b);
-              return pos & 4 ? -1 : pos & 2 ? 1 : 0;
-            });
-          }
+      const isTargetSinglePostCard =
+        (domIdx === 0 || (hasExplicitMatchingContainer && containerMatchesTargetPid(postRoot, domIdx))) &&
+        isSinglePostPageUrl() &&
+        getOpenPostDialogs().length === 0;
+      const singleScope = isTargetSinglePostCard ? pickSinglePostScope() : null;
+      const otherContainers = isTargetSinglePostCard ? postContainers.filter((c) => c !== postRoot) : [];
+      if (isTargetSinglePostCard && singleScope && singleScope !== postRoot) {
+        const existingSet = new Set(commentRoots);
+        const extraRoots = getCommentRoots(singleScope).filter(
+          (cr) =>
+            !existingSet.has(cr) &&
+            !postRoot.contains(cr) &&
+            !cr.contains(postRoot) &&
+            !otherContainers.some((other) => other === cr || other.contains(cr) || cr.contains(other))
+        );
+        if (extraRoots.length > 0) {
+          commentRoots = [...commentRoots, ...extraRoots].sort((a, b) => {
+            if (a === b) return 0;
+            const pos = a.compareDocumentPosition(b);
+            return pos & 4 ? -1 : pos & 2 ? 1 : 0;
+          });
         }
       }
       const sharedPostSubtrees = findSharedPostSubtrees(postRoot, commentRoots);
@@ -6302,7 +6378,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (uniqueLines.length === 0) {
         const commerceBlocks = Array.from(
           postRoot.querySelectorAll(
-            'a[href*="/commerce/listing/"] span, a[href*="/marketplace/item/"] span, [data-ad-rendering-role="title"], [data-ad-rendering-role="description"], [data-ad-rendering-role="meta"], [role="link"] span[dir="auto"]'
+            'a[href*="/commerce/listing/"], a[href*="/commerce/listing/"] span, a[href*="/marketplace/item/"], a[href*="/marketplace/item/"] span, [data-ad-rendering-role="title"], [data-ad-rendering-role="description"], [data-ad-rendering-role="meta"], [role="link"] span[dir="auto"]'
           )
         ).filter((blk) => {
           if (isNodeInsideComment(blk, commentRoots)) return false;
@@ -6316,7 +6392,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const postContent = stripNoiseTokens(uniqueLines.join('\\n'));
       const postAssets = collectMediaAndStickers(postRoot, commentRoots);
       const comments = extractCommentsFromPost(postRoot, groupId, commentRoots);
-      const metrics = extractEngagementCounts(postRoot, commentRoots);
+      let metrics = extractEngagementCounts(postRoot, commentRoots);
+      if (isTargetSinglePostCard && singleScope && singleScope !== postRoot && (metrics.comments === 0 || !metrics.hasUnexpandedComments)) {
+        const extraMetrics = extractEngagementCounts(singleScope, [...commentRoots, ...otherContainers]);
+        metrics = {
+          likes: Math.max(metrics.likes, extraMetrics.likes),
+          comments: Math.max(metrics.comments, extraMetrics.comments),
+          shares: Math.max(metrics.shares, extraMetrics.shares),
+          hasUnexpandedComments: Boolean(metrics.hasUnexpandedComments || extraMetrics.hasUnexpandedComments)
+        };
+      }
 
       if (
         !postContent &&
@@ -6379,6 +6464,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         likeCount,
         commentCount,
         shareCount,
+        metrics.hasUnexpandedComments ? '1' : '0',
         ts.precision,
         ts.iso
       ].join('|');
@@ -6403,7 +6489,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         timestampPrecision: ts.precision,
         hasUnexpandedComments: metrics.hasUnexpandedComments || commentCount > comments.length,
         metricsVerified: true,
-        deepSyncedVersion: isPostCmtComplete ? '2.2.5' : null,
+        deepSyncedVersion: isPostCmtComplete ? '2.2.6' : null,
         deepSyncedCommentCount: isPostCmtComplete ? commentCount : null,
         feedOrder: domIdx,
         isPinned,
@@ -6448,7 +6534,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     };
   }
 
-  window.__gplusVersion = '2.2.5';
+  window.__gplusVersion = '2.2.6';
   window.__gplusHoverHydrate = hoverHydrateMetadata;
   window.__gplusEnsureNewestFeedSort = ensureNewestFeedSort;
   window.__gplusExpandComments = expandComments;
@@ -6497,8 +6583,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>G-PLUS Collector v2.2.5</h1>
-  <p>ดึงโพสต์ โพสต์ขาย คอมเมนต์ รูปภาพ สติกเกอร์ และคำตอบย่อยครบทุกกลุ่มและเพจ (ตั้งค่าจำนวนจอเบื้องหลังได้ 1-8 จอ · ปิดจอเดิมอัตโนมัติ)</p>
+  <h1>G-PLUS Collector v2.2.6</h1>
+  <p>ดึงโพสต์ โพสต์ขาย คอมเมนต์ รูปภาพ สติกเกอร์ และคำตอบย่อยครบทุกกลุ่มและเพจ (ตั้งค่าจำนวนจอเบื้องหลังได้ 1-15 จอ · ปิดจอเดิมอัตโนมัติ)</p>
 
   <label>G-PLUS Server URL</label>
   <input id="serverUrl" type="url" />
@@ -6533,7 +6619,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     <option value="5">5 จอ</option>
     <option value="6">6 จอ</option>
     <option value="7">7 จอ</option>
-    <option value="8">8 จอ (สูงสุด · ใช้สเปกสูง)</option>
+    <option value="8">8 จอ</option>
+    <option value="9">9 จอ</option>
+    <option value="10">10 จอ</option>
+    <option value="11">11 จอ</option>
+    <option value="12">12 จอ</option>
+    <option value="13">13 จอ</option>
+    <option value="14">14 จอ</option>
+    <option value="15">15 จอ (สูงสุด · ละเอียดเต็มรูปแบบ)</option>
   </select>
 
   <label class="toggle">
@@ -6549,7 +6642,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     <button id="syncAllBtn" class="secondary">ซิงค์ทุกกลุ่มที่เปิดใช้งาน</button>
   </div>
 
-  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.5</div>
+  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.6</div>
   <div id="meta" class="meta"></div>
   <script src="popup.js"></script>
 </body>
@@ -6568,8 +6661,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   function renderMeta(cfg) {
     const parts = [];
-    const wCount = Math.max(1, Math.min(8, Math.round(Number(cfg.scraperWindowCount) || ${defaultWindowCount})));
-    parts.push('v2.2.5 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน' : 'ปิด'));
+    const wCount = Math.max(1, Math.min(15, Math.round(Number(cfg.scraperWindowCount) || ${defaultWindowCount})));
+    parts.push('v2.2.6 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน' : 'ปิด'));
     if (cfg.lastSyncAt) {
       parts.push('ล่าสุด: ' + new Date(cfg.lastSyncAt).toLocaleString('th-TH'));
     }
@@ -6599,7 +6692,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   tokenInput.value = cfg.extensionToken || ${JSON.stringify(extensionToken)};
   rangeSelect.value = cfg.syncRange || 'server';
   freqSelect.value = String(cfg.frequencyMinutes || 15);
-  windowCountSelect.value = String(Math.max(1, Math.min(8, Math.round(Number(cfg.scraperWindowCount) || ${defaultWindowCount}))));
+  windowCountSelect.value = String(Math.max(1, Math.min(15, Math.round(Number(cfg.scraperWindowCount) || ${defaultWindowCount}))));
   autoCheckbox.checked = cfg.autoEnabled !== false;
 
   if (cfg.syncState === 'running' && cfg.syncProgress) {
@@ -6614,7 +6707,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
     if (changes.scraperWindowCount && changes.scraperWindowCount.newValue) {
-      windowCountSelect.value = String(Math.max(1, Math.min(8, Math.round(Number(changes.scraperWindowCount.newValue) || ${defaultWindowCount}))));
+      windowCountSelect.value = String(Math.max(1, Math.min(15, Math.round(Number(changes.scraperWindowCount.newValue) || ${defaultWindowCount}))));
     }
     if (changes.syncProgress && changes.syncProgress.newValue) {
       statusEl.textContent = changes.syncProgress.newValue;
@@ -6629,7 +6722,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   });
 
   document.getElementById('saveBtn').addEventListener('click', () => {
-    const selectedWindows = Math.max(1, Math.min(8, Math.round(Number(windowCountSelect.value) || ${defaultWindowCount})));
+    const selectedWindows = Math.max(1, Math.min(15, Math.round(Number(windowCountSelect.value) || ${defaultWindowCount})));
     chrome.runtime.sendMessage(
       {
         type: 'UPDATE_CONFIG',
@@ -6652,7 +6745,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   document.getElementById('scrapeTabBtn').addEventListener('click', async () => {
     const selectedRange = rangeSelect.value || 'server';
-    const selectedWindows = Math.max(1, Math.min(8, Math.round(Number(windowCountSelect.value) || ${defaultWindowCount})));
+    const selectedWindows = Math.max(1, Math.min(15, Math.round(Number(windowCountSelect.value) || ${defaultWindowCount})));
     statusEl.textContent = 'กำลังเริ่มดึงข้อมูลและเจาะคอมเมนต์ทุกโพสต์ (' + selectedWindows + ' จอ)...';
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab || !tab.id || !tab.url || !tab.url.includes('facebook.com/')) {
@@ -6670,7 +6763,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   document.getElementById('syncAllBtn').addEventListener('click', () => {
     const selectedRange = rangeSelect.value || 'server';
-    const selectedWindows = Math.max(1, Math.min(8, Math.round(Number(windowCountSelect.value) || ${defaultWindowCount})));
+    const selectedWindows = Math.max(1, Math.min(15, Math.round(Number(windowCountSelect.value) || ${defaultWindowCount})));
     statusEl.textContent = 'กำลังเริ่มซิงค์ทุกกลุ่ม (' + selectedWindows + ' จอทำงานพร้อมกัน)...';
     chrome.runtime.sendMessage({ type: 'START_SYNC_NOW', syncRange: selectedRange, scraperWindowCount: selectedWindows }, (resp) => {
       if (chrome.runtime.lastError) {
@@ -6683,7 +6776,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.5)
+  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.6)
 (function () {
   let pendingConfigResolvers = [];
 
@@ -6758,7 +6851,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (!chrome.runtime.lastError && diag && diag.ok) {
             emitBridgePayload({
               connected: true,
-              version: diag.version || '2.2.5',
+              version: diag.version || '2.2.6',
               serverUrl: diag.serverUrl || null,
               hasToken: Boolean(diag.hasToken),
               tokenTail: diag.tokenTail || null,
@@ -6792,7 +6885,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             .then((state) => {
               emitBridgePayload({
                 connected: true,
-                version: '2.2.5',
+                version: '2.2.6',
                 serverUrl: state.serverUrl || null,
                 syncState: state.syncState || 'idle',
                 syncProgress: state.syncProgress || '',
@@ -6970,37 +7063,37 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'manifest.json',
       language: 'json',
-      description: 'Manifest V3 permission and content-script configuration (v2.2.5)',
+      description: 'Manifest V3 permission and content-script configuration (v2.2.6)',
       content: manifestJson,
     },
     {
       filename: 'background.js',
       language: 'javascript',
-      description: 'Auto-Sync v2.2.5 with patient feed/reply expansion, zero-post recovery, unsorted/Page feed protection, and configurable 1-8 concurrent windows',
+      description: 'Auto-Sync v2.2.6 with patient feed/reply expansion, deeper Buy/Sell & shared-post discovery, zero-post recovery, and configurable 1-15 concurrent windows',
       content: backgroundJs,
     },
     {
       filename: 'content.js',
       language: 'javascript',
-      description: 'v2.2.5 Facebook DOM extractor with shared-post isolation, Buy/Sell & photo post detection, 0-like UFI comment counts, and complete nested reply capture',
+      description: 'v2.2.6 Facebook DOM extractor with shared-post outer preservation, deep Buy/Sell listing detection, deep comment wrapper scan, and single-post external comment/UFI recovery',
       content: contentJs,
     },
     {
       filename: 'popup.html',
       language: 'html',
-      description: 'Extension popup UI with Filter Range & Window Count (1-8) selectors, Auto-Sync toggle, live progress & manual sync trigger',
+      description: 'Extension popup UI with Filter Range & Window Count (1-15) selectors, Auto-Sync toggle, live progress & manual sync trigger',
       content: popupHtml,
     },
     {
       filename: 'popup.js',
       language: 'javascript',
-      description: 'Popup controller with Filter Range & Window Count selection, dynamic injection, auto-scroll retry & live progress listener',
+      description: 'Popup controller with Filter Range & Window Count (1-15) selection, dynamic injection, auto-scroll retry & live progress listener',
       content: popupJs,
     },
     {
       filename: 'bridge.js',
       language: 'javascript',
-      description: 'Web-to-Extension command bridge forwarding active filters, window count & automatic token synchronization',
+      description: 'Web-to-Extension command bridge forwarding active filters, window count & automatic token synchronization (v2.2.6)',
       content: bridgeJs,
     },
   ];

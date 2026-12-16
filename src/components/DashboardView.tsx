@@ -291,7 +291,7 @@ export function DashboardView({
   const [lightbox, setLightbox] = useState<{ items: LightboxItem[]; index: number } | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'info'; message: string } | null>(null);
 
-  const PAGE_SIZE = 10;
+  const PAGE_SIZE = 20;
 
   const loadData = useCallback(async () => {
     setLoading(true);

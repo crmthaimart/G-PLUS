@@ -574,9 +574,9 @@ export default function App() {
                           }}
                           className="px-2 py-0.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-800 font-mono tabular-nums cursor-pointer disabled:opacity-60"
                         >
-                          {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                          {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((n) => (
                             <option key={n} value={n}>
-                              {n} จอ{n === 3 ? ' (แนะนำ)' : ''}
+                              {n} จอ{n === 3 ? ' (แนะนำ)' : n === 15 ? ' (สูงสุด)' : ''}
                             </option>
                           ))}
                         </select>
