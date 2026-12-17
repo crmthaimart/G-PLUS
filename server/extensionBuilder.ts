@@ -26,7 +26,9 @@ export function getExtensionFiles(
       'https://aistudio.google.com/*',
       'https://*.run.app/*',
       'https://*.vercel.app/*',
+      'https://*.web.app/*',
       'https://*.usercontent.goog/*',
+      'https://*.googleusercontent.com/*',
       'http://localhost/*',
       'http://127.0.0.1/*',
       `${cleanOrigin}/*`,
@@ -37,7 +39,9 @@ export function getExtensionFiles(
     new Set([
       'https://*.run.app/*',
       'https://*.vercel.app/*',
+      'https://*.web.app/*',
       'https://*.usercontent.goog/*',
+      'https://*.googleusercontent.com/*',
       'http://localhost/*',
       'http://127.0.0.1/*',
       `${cleanOrigin}/*`,
@@ -361,7 +365,44 @@ function setupAlarm(enabled) {
   });
 }
 
+const BRIDGE_INJECT_URL_PATTERNS = Array.from(
+  new Set(
+    [
+      'https://aistudio.google.com/*',
+      'https://*.run.app/*',
+      'https://*.vercel.app/*',
+      'https://*.web.app/*',
+      'https://*.usercontent.goog/*',
+      'https://*.googleusercontent.com/*',
+      'http://localhost/*',
+      'http://127.0.0.1/*',
+      DEFAULT_CONFIG.serverUrl ? DEFAULT_CONFIG.serverUrl + '/*' : ''
+    ].filter(Boolean)
+  )
+);
+
+async function injectBridgeIntoOpenWebTabs() {
+  if (!chrome.tabs || !chrome.tabs.query || !chrome.scripting || !chrome.scripting.executeScript) {
+    return;
+  }
+  try {
+    const matchedTabs = await chrome.tabs.query({ url: BRIDGE_INJECT_URL_PATTERNS });
+    await Promise.all(
+      (matchedTabs || []).map((t) => {
+        if (!t || !t.id) return Promise.resolve();
+        return chrome.scripting
+          .executeScript({
+            target: { tabId: t.id, allFrames: true },
+            files: ['bridge.js']
+          })
+          .catch(() => {});
+      })
+    );
+  } catch (_e) {}
+}
+
 chrome.runtime.onInstalled.addListener(async (details) => {
+  void injectBridgeIntoOpenWebTabs();
   await cleanupAllOwnedScraperSessions();
   const stored = await chrome.storage.local.get(['frequencyMinutes', 'historyDays', 'autoEnabled']);
   const nextCfg = {
@@ -383,6 +424,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 });
 
 chrome.runtime.onStartup.addListener(async () => {
+  void injectBridgeIntoOpenWebTabs();
   await cleanupAllOwnedScraperSessions();
   const cfg = await getConfig();
   await chrome.storage.local.set({ syncState: 'idle', syncProgress: '' });
@@ -7581,13 +7623,53 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.7)
 (function () {
+  if (
+    window.location.hostname === 'aistudio.google.com' &&
+    !(document.title || '').includes('G-PLUS')
+  ) {
+    return;
+  }
+
+  const BRIDGE_INSTANCE_ID =
+    'gplus_bridge_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+  window.__GPLUS_BRIDGE_ACTIVE_ID__ = BRIDGE_INSTANCE_ID;
+
   let pendingConfigResolvers = [];
 
   function isGplusFrame() {
     return (document.title || '').includes('G-PLUS');
   }
 
+  function isBridgeInstanceActive() {
+    if (window.__GPLUS_BRIDGE_ACTIVE_ID__ !== BRIDGE_INSTANCE_ID) return false;
+    try {
+      return typeof chrome !== 'undefined' && Boolean(chrome.runtime && chrome.runtime.id);
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function teardownStaleListeners() {
+    try {
+      window.removeEventListener('message', onWindowMessage);
+    } catch (_e) {}
+    try {
+      if (chrome && chrome.storage && chrome.storage.onChanged && onStorageChanged) {
+        chrome.storage.onChanged.removeListener(onStorageChanged);
+      }
+    } catch (_e) {}
+    try {
+      if (chrome && chrome.runtime && chrome.runtime.onMessage && onRuntimeMessage) {
+        chrome.runtime.onMessage.removeListener(onRuntimeMessage);
+      }
+    } catch (_e) {}
+  }
+
   function syncOriginWithBackground(extensionToken, scraperWindowCount, onSynced) {
+    if (!isBridgeInstanceActive()) {
+      teardownStaleListeners();
+      return;
+    }
     if (!isGplusFrame()) {
       if (typeof onSynced === 'function') onSynced();
       return;
@@ -7611,7 +7693,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   function requestFreshTokenFromWebApp() {
-    if (!isGplusFrame()) return Promise.resolve(null);
+    if (!isGplusFrame() || !isBridgeInstanceActive()) return Promise.resolve(null);
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         pendingConfigResolvers = pendingConfigResolvers.filter((fn) => fn !== done);
@@ -7636,6 +7718,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   function emitBridgePayload(payload) {
+    if (window.__GPLUS_BRIDGE_ACTIVE_ID__ !== BRIDGE_INSTANCE_ID) return;
     window.postMessage(
       {
         source: 'GPLUS_EXTENSION_BRIDGE',
@@ -7647,10 +7730,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   function postBridgeState(verifyServer = false) {
+    if (!isBridgeInstanceActive()) {
+      teardownStaleListeners();
+      return;
+    }
     try {
       chrome.runtime.sendMessage(
         { type: 'GET_CONNECTION_DIAGNOSTICS', verifyServer: Boolean(verifyServer) },
         (diag) => {
+          if (!isBridgeInstanceActive()) {
+            teardownStaleListeners();
+            return;
+          }
           if (!chrome.runtime.lastError && diag && diag.ok) {
             emitBridgePayload({
               connected: true,
@@ -7706,78 +7797,111 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     } catch (_e) {}
   }
 
-  try {
-    chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-      if (!msg || msg.type !== 'PROXY_API_FETCH') return false;
-      if (!isGplusFrame() && window.location.origin !== msg.targetOrigin) {
-        return false;
+  function onRuntimeMessage(msg, _sender, sendResponse) {
+    if (!isBridgeInstanceActive()) {
+      teardownStaleListeners();
+      return false;
+    }
+    if (!msg || msg.type !== 'PROXY_API_FETCH') return false;
+    if (!isGplusFrame() && window.location.origin !== msg.targetOrigin) {
+      return false;
+    }
+
+    const runFetch = async (tokenToUse) => {
+      const headers = { 'X-Extension-Token': tokenToUse || '' };
+      if (msg.body) headers['Content-Type'] = 'application/json';
+      const timeoutMs = msg.apiPath && String(msg.apiPath).startsWith('/api/ingest') ? 45000 : 28000;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetch(msg.apiPath, {
+          method: msg.method || 'GET',
+          credentials: 'include',
+          headers,
+          body: msg.body || undefined,
+          signal: controller.signal
+        });
+        const ct = res.headers.get('content-type') || '';
+        const text = await res.text();
+        return { res, ct, text };
+      } finally {
+        clearTimeout(timer);
       }
+    };
 
-      const runFetch = async (tokenToUse) => {
-        const headers = { 'X-Extension-Token': tokenToUse || '' };
-        if (msg.body) headers['Content-Type'] = 'application/json';
-        const timeoutMs = msg.apiPath && String(msg.apiPath).startsWith('/api/ingest') ? 45000 : 28000;
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
-        try {
-          const res = await fetch(msg.apiPath, {
-            method: msg.method || 'GET',
-            credentials: 'include',
-            headers,
-            body: msg.body || undefined,
-            signal: controller.signal
-          });
-          const ct = res.headers.get('content-type') || '';
-          const text = await res.text();
-          return { res, ct, text };
-        } finally {
-          clearTimeout(timer);
-        }
-      };
+    (async () => {
+      try {
+        let activeToken = msg.extensionToken || '';
+        let refreshedToken = null;
+        let result = await runFetch(activeToken);
 
-      (async () => {
-        try {
-          let activeToken = msg.extensionToken || '';
-          let refreshedToken = null;
-          let result = await runFetch(activeToken);
-
-          if (result.res.status === 401 && isGplusFrame()) {
-            const fresh = await requestFreshTokenFromWebApp();
-            if (fresh && fresh !== activeToken) {
-              activeToken = fresh;
-              refreshedToken = fresh;
-              result = await runFetch(activeToken);
-            }
+        if (result.res.status === 401 && isGplusFrame()) {
+          const fresh = await requestFreshTokenFromWebApp();
+          if (fresh && fresh !== activeToken) {
+            activeToken = fresh;
+            refreshedToken = fresh;
+            result = await runFetch(activeToken);
           }
-
-          sendResponse({
-            ok: result.res.ok,
-            status: result.res.status,
-            ct: result.ct,
-            text: result.text,
-            origin: window.location.origin,
-            isGplusFrame: isGplusFrame(),
-            refreshedToken
-          });
-        } catch (err) {
-          sendResponse({
-            ok: false,
-            status: 0,
-            ct: '',
-            text: '',
-            error: err && err.message ? err.message : 'fetch failed',
-            origin: window.location.origin,
-            isGplusFrame: isGplusFrame()
-          });
         }
-      })();
-      return true;
-    });
+
+        sendResponse({
+          ok: result.res.ok,
+          status: result.res.status,
+          ct: result.ct,
+          text: result.text,
+          origin: window.location.origin,
+          isGplusFrame: isGplusFrame(),
+          refreshedToken
+        });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          status: 0,
+          ct: '',
+          text: '',
+          error: err && err.message ? err.message : 'fetch failed',
+          origin: window.location.origin,
+          isGplusFrame: isGplusFrame()
+        });
+      }
+    })();
+    return true;
+  }
+
+  try {
+    chrome.runtime.onMessage.addListener(onRuntimeMessage);
   } catch (_e) {}
 
-  window.addEventListener('message', (event) => {
+  function postCommandFailureIfNoNewBridge(requestId) {
+    setTimeout(() => {
+      if (window.__GPLUS_BRIDGE_ACTIVE_ID__ !== BRIDGE_INSTANCE_ID) return;
+      window.postMessage(
+        {
+          source: 'GPLUS_EXTENSION_BRIDGE',
+          type: 'CMD_ACK',
+          requestId: requestId || null,
+          ok: false,
+          error: 'ส่วนขยายถูก Reload หรืออัปเดต กรุณารีเฟรชหน้าเว็บ (F5) 1 ครั้ง'
+        },
+        window.location.origin
+      );
+    }, 150);
+  }
+
+  function onWindowMessage(event) {
     if (event.source !== window || !event.data || event.data.source !== 'GPLUS_WEB_APP') return;
+    if (window.__GPLUS_BRIDGE_ACTIVE_ID__ !== BRIDGE_INSTANCE_ID) {
+      teardownStaleListeners();
+      return;
+    }
     const msg = event.data;
+    if (!isBridgeInstanceActive()) {
+      teardownStaleListeners();
+      if (msg.type === 'CMD_SYNC_ALL' || msg.type === 'CMD_SYNC_GROUP') {
+        postCommandFailureIfNoNewBridge(msg.requestId);
+      }
+      return;
+    }
     if (msg.type === 'SYNC_BRIDGE_CONFIG') {
       const tok = typeof msg.extensionToken === 'string' ? msg.extensionToken.trim() : '';
       const winCount =
@@ -7814,20 +7938,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             scraperWindowCount: msg.scraperWindowCount || null
           },
           (resp) => {
+            const errMsg = chrome.runtime.lastError
+              ? chrome.runtime.lastError.message
+              : (resp && resp.error) || null;
             window.postMessage(
               {
                 source: 'GPLUS_EXTENSION_BRIDGE',
                 type: 'CMD_ACK',
                 requestId: msg.requestId || null,
-                ok: Boolean(resp && resp.started),
-                error: chrome.runtime.lastError ? chrome.runtime.lastError.message : (resp && resp.error) || null
+                ok: Boolean(!chrome.runtime.lastError && resp && resp.started),
+                error: errMsg
               },
               window.location.origin
             );
             postBridgeState();
           }
         );
-      } catch (_e) {}
+      } catch (_e) {
+        teardownStaleListeners();
+        postCommandFailureIfNoNewBridge(msg.requestId);
+      }
       return;
     }
     if (msg.type === 'CMD_SYNC_GROUP' && msg.groupId) {
@@ -7840,22 +7970,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             scraperWindowCount: msg.scraperWindowCount || null
           },
           (resp) => {
+            const errMsg = chrome.runtime.lastError
+              ? chrome.runtime.lastError.message
+              : (resp && resp.error) || null;
             window.postMessage(
               {
                 source: 'GPLUS_EXTENSION_BRIDGE',
                 type: 'CMD_ACK',
                 requestId: msg.requestId || null,
-                ok: Boolean(resp && resp.started),
-                error: chrome.runtime.lastError ? chrome.runtime.lastError.message : (resp && resp.error) || null
+                ok: Boolean(!chrome.runtime.lastError && resp && resp.started),
+                error: errMsg
               },
               window.location.origin
             );
             postBridgeState();
           }
         );
-      } catch (_e) {}
+      } catch (_e) {
+        teardownStaleListeners();
+        postCommandFailureIfNoNewBridge(msg.requestId);
+      }
     }
-  });
+  }
+
+  window.addEventListener('message', onWindowMessage);
 
   const BRIDGE_VISIBLE_STORAGE_KEYS = [
     'syncState',
@@ -7870,14 +8008,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     'extensionToken'
   ];
 
+  function onStorageChanged(changes, area) {
+    if (!isBridgeInstanceActive()) {
+      teardownStaleListeners();
+      return;
+    }
+    if (area !== 'local' || !changes) return;
+    const hasVisibleChange = BRIDGE_VISIBLE_STORAGE_KEYS.some((key) => key in changes);
+    if (hasVisibleChange) {
+      postBridgeState();
+    }
+  }
+
   try {
-    chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== 'local' || !changes) return;
-      const hasVisibleChange = BRIDGE_VISIBLE_STORAGE_KEYS.some((key) => key in changes);
-      if (hasVisibleChange) {
-        postBridgeState();
-      }
-    });
+    chrome.storage.onChanged.addListener(onStorageChanged);
   } catch (_e) {}
 
   syncOriginWithBackground(undefined, undefined, () => {

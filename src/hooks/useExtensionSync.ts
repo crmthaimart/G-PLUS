@@ -92,6 +92,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
     new Map<string, (ack: { ok: boolean; error: string | null }) => void>()
   );
   const lastConfigSyncAtRef = useRef(0);
+  const lastBridgeReplyAtRef = useRef(0);
 
   const refreshServerStatus = useCallback(async () => {
     if (!enabled) return;
@@ -170,6 +171,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
       }
 
       if (data.type === 'BRIDGE_STATE' && data.payload) {
+        lastBridgeReplyAtRef.current = Date.now();
         const nextState: 'idle' | 'running' =
           data.payload.syncState === 'running' ? 'running' : 'idle';
         if (prevSyncStateRef.current === 'running' && nextState === 'idle') {
@@ -216,6 +218,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
       }
 
       if (data.type === 'CMD_ACK' && data.requestId) {
+        lastBridgeReplyAtRef.current = Date.now();
         const resolver = pendingAckResolvers.current.get(data.requestId);
         if (resolver) {
           pendingAckResolvers.current.delete(data.requestId);
@@ -393,24 +396,34 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
     ) => {
       return new Promise<{ delivered: boolean; ok: boolean; error: string | null }>((resolve) => {
         const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const postOnce = () => {
+          window.postMessage(
+            {
+              source: 'GPLUS_WEB_APP',
+              ...payload,
+              requestId,
+            },
+            window.location.origin
+          );
+        };
+        const retryTimer = window.setTimeout(() => {
+          if (pendingAckResolvers.current.has(requestId)) {
+            postOnce();
+          }
+        }, 450);
         const timeout = window.setTimeout(() => {
+          window.clearTimeout(retryTimer);
           pendingAckResolvers.current.delete(requestId);
           resolve({ delivered: false, ok: false, error: null });
-        }, 2000);
+        }, 3500);
 
         pendingAckResolvers.current.set(requestId, (ack) => {
+          window.clearTimeout(retryTimer);
           window.clearTimeout(timeout);
           resolve({ delivered: true, ok: ack.ok, error: ack.error });
         });
 
-        window.postMessage(
-          {
-            source: 'GPLUS_WEB_APP',
-            ...payload,
-            requestId,
-          },
-          window.location.origin
-        );
+        postOnce();
       });
     },
     []
@@ -452,12 +465,15 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
       } else if (cmdRes.delivered && !cmdRes.ok) {
         setActionNotice({
           type: 'error',
-          message: `ไม่สามารถสั่ง Chrome Extension ได้: ${cmdRes.error || 'กรุณา Reload Extension'}`,
+          message: `ไม่สามารถสั่ง Chrome Extension ได้: ${cmdRes.error || 'กรุณา Reload Extension แล้วรีเฟรชหน้าเว็บ 1 ครั้ง'}`,
         });
       } else {
+        const wasConnectedRecently = lastBridgeReplyAtRef.current > 0;
         setActionNotice({
           type: 'warning',
-          message: `ส่งคิวดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการไว้แล้ว แต่ยังไม่พบ Extension Bridge บนหน้าเว็บนี้ — กรุณาดาวน์โหลด Chrome Extension v${serverStatus?.expectedVersion || '2.2.7'} แล้วกด Reload ใน chrome://extensions`,
+          message: wasConnectedRecently
+            ? `ส่งคิวดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการไว้แล้ว แต่การเชื่อมต่อ Extension บนหน้าเว็บนี้ถูกตัดหลัง Reload — กรุณารีเฟรชหน้าเว็บ (F5) 1 ครั้งแล้วลองกดใหม่`
+            : `ส่งคิวดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการไว้แล้ว แต่ยังไม่พบ Extension Bridge บนหน้าเว็บนี้ — กรุณาดาวน์โหลด Chrome Extension v${serverStatus?.expectedVersion || '2.2.7'} กด Reload ใน chrome://extensions แล้วรีเฟรชหน้าเว็บ (F5) 1 ครั้ง`,
         });
       }
       setSyncCompletedTick((t) => t + 1);
