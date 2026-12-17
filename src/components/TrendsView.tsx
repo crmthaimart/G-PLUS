@@ -63,23 +63,33 @@ export function TrendsView({ syncCompletedTick = 0 }: { syncCompletedTick?: numb
   const [range, setRange] = useState('7d');
   const [groupId, setGroupId] = useState('');
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setFeedback(null);
     try {
-      const data = await fetchDashboard({ range, groupId: groupId || undefined });
+      const data = await fetchDashboard({
+        range,
+        groupId: groupId || undefined,
+        lite: true,
+        signal,
+      });
       setPosts(data.posts);
       setMetrics(data.metrics);
       setGroupOptions(data.groupOptions);
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
       setFeedback(err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูล Trend ได้');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
   }, [range, groupId]);
 
   useEffect(() => {
-    loadData();
+    const ac = new AbortController();
+    void loadData(ac.signal);
+    return () => ac.abort();
   }, [loadData, syncCompletedTick]);
 
   const sentimentSeries = useMemo<DayBucket[]>(() => {
@@ -192,7 +202,7 @@ export function TrendsView({ syncCompletedTick = 0 }: { syncCompletedTick?: numb
           </select>
 
           <button
-            onClick={loadData}
+            onClick={() => void loadData()}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />

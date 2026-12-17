@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import app from '../server.js';
-import { ensureRemoteDbSynced, flushPendingDbSaves } from '../server/db.js';
+import { ensureRemoteDbSynced, flushPendingDbSaves, isTransientDbError } from '../server/db.js';
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   try {
@@ -58,7 +58,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   } catch (err) {
     console.error('[G-PLUS] Serverless invocation error:', err);
     if (!res.headersSent && !res.writableEnded) {
-      res.statusCode = 500;
+      res.statusCode = isTransientDbError(err) ? 503 : 500;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(
         JSON.stringify({

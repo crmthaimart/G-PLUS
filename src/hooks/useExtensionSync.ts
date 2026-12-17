@@ -109,7 +109,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
     if (!force && now - lastConfigSyncAtRef.current < 15000) return;
     lastConfigSyncAtRef.current = now;
     try {
-      const cfg = await fetchExtensionConfig();
+      const cfg = await fetchExtensionConfig({ metaOnly: true });
       const token = cfg?.settings?.extensionToken;
       const scraperWindowCount = Math.max(
         1,
@@ -177,14 +177,40 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         }
         prevSyncStateRef.current = nextState;
 
-        setBridge((prev) => ({
-          ...prev,
-          ...data.payload,
-          connected: true,
-          syncState: nextState,
-        }));
+        setBridge((prev) => {
+          const candidate: ExtensionBridgeStatus = {
+            ...prev,
+            ...data.payload,
+            connected: true,
+            syncState: nextState,
+          };
+          const unchanged =
+            prev.connected === candidate.connected &&
+            prev.version === candidate.version &&
+            prev.serverUrl === candidate.serverUrl &&
+            prev.hasToken === candidate.hasToken &&
+            prev.tokenTail === candidate.tokenTail &&
+            prev.tokenFingerprint === candidate.tokenFingerprint &&
+            prev.serverVerifiedOk === candidate.serverVerifiedOk &&
+            prev.serverVerifyError === candidate.serverVerifyError &&
+            prev.syncState === candidate.syncState &&
+            prev.syncProgress === candidate.syncProgress &&
+            prev.lastSyncAt === candidate.lastSyncAt &&
+            prev.lastSyncSummary === candidate.lastSyncSummary &&
+            prev.lastError === candidate.lastError &&
+            prev.autoEnabled === candidate.autoEnabled &&
+            prev.frequencyMinutes === candidate.frequencyMinutes &&
+            prev.scraperWindowCount === candidate.scraperWindowCount;
+          return unchanged ? prev : candidate;
+        });
         setChecking(false);
-        if (canSyncConfig) {
+        const currentOrigin = window.location.origin.replace(/\/+$/, '');
+        const extOrigin = (data.payload.serverUrl || '').replace(/\/+$/, '');
+        const needsBridgeConfigSync =
+          data.payload.hasToken === false ||
+          !extOrigin ||
+          extOrigin !== currentOrigin;
+        if (canSyncConfig && needsBridgeConfigSync) {
           void pushConfigToBridge(false);
         }
       }

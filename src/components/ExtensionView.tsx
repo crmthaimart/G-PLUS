@@ -42,6 +42,8 @@ export function ExtensionView({
   const [settings, setSettings] = useState<PipelineSettings | null>(null);
   const [runs, setRuns] = useState<IngestionRun[]>([]);
   const [files, setFiles] = useState<ExtensionFileItem[]>([]);
+  const [showInspector, setShowInspector] = useState(false);
+  const [loadingFiles, setLoadingFiles] = useState(false);
   const [activeFile, setActiveFile] = useState('manifest.json');
   const [copied, setCopied] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -61,11 +63,13 @@ export function ExtensionView({
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetchExtensionConfig();
+      const res = await fetchExtensionConfig({ includeFiles: showInspector });
       setServerOrigin(res.serverOrigin);
       setSettings(res.settings);
       setRuns(res.runs);
-      setFiles(res.files);
+      if (showInspector) {
+        setFiles(res.files);
+      }
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -74,7 +78,23 @@ export function ExtensionView({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [showInspector]);
+
+  const handleToggleInspector = async () => {
+    const nextOpen = !showInspector;
+    setShowInspector(nextOpen);
+    if (nextOpen && files.length === 0) {
+      setLoadingFiles(true);
+      try {
+        const res = await fetchExtensionConfig({ includeFiles: true });
+        setFiles(res.files);
+      } catch {
+        // ignore lazy file load failure
+      } finally {
+        setLoadingFiles(false);
+      }
+    }
+  };
 
   useEffect(() => {
     load();
@@ -493,27 +513,42 @@ export function ExtensionView({
       {/* Extension Source Code Inspector */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <h3 className="text-sm font-semibold text-slate-900">
-            ซอร์สโค้ด Chrome Extension (Manifest V3)
-          </h3>
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
-            {files.map((f) => (
-              <button
-                key={f.filename}
-                onClick={() => setActiveFile(f.filename)}
-                className={`px-2.5 py-1 text-xs font-mono rounded-md transition-colors cursor-pointer ${
-                  activeFile === f.filename
-                    ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {f.filename}
-              </button>
-            ))}
+          <div className="flex items-center gap-3">
+            <h3 className="text-sm font-semibold text-slate-900">
+              ซอร์สโค้ด Chrome Extension (Manifest V3)
+            </h3>
+            <button
+              type="button"
+              onClick={handleToggleInspector}
+              className="px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors cursor-pointer"
+            >
+              {showInspector ? 'ซ่อนซอร์สโค้ด' : 'ดูซอร์สโค้ด'}
+            </button>
           </div>
+          {showInspector && (
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              {files.map((f) => (
+                <button
+                  key={f.filename}
+                  onClick={() => setActiveFile(f.filename)}
+                  className={`px-2.5 py-1 text-xs font-mono rounded-md transition-colors cursor-pointer ${
+                    activeFile === f.filename
+                      ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {f.filename}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
-        {currentFile && (
+        {showInspector && loadingFiles && files.length === 0 && (
+          <div className="p-6 text-center text-xs text-slate-500">กำลังโหลดซอร์สโค้ด Extension...</div>
+        )}
+
+        {showInspector && currentFile && (
           <div>
             <div className="px-5 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs text-slate-600">
               <span>{currentFile.description}</span>

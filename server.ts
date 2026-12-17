@@ -60,6 +60,7 @@ import {
   IS_SERVERLESS,
   isJunkFacebookAssetUrl,
   isRemoteDbConfigured,
+  isTransientDbError,
   loadDb,
   parseUsersSeedPayload,
   reconcilePostGroupMetadata,
@@ -1490,6 +1491,13 @@ app.get('/api/dashboard', requirePermission('dashboard', 'view'), (req, res) => 
   const range = String(req.query.range || 'all').trim();
   const from = String(req.query.from || '').trim();
   const to = String(req.query.to || '').trim();
+  const lite = String(req.query.lite || '').trim() === '1';
+
+  const rawPage = Number(req.query.page);
+  const rawPageSize = Number(req.query.pageSize);
+  const hasPagination =
+    Number.isFinite(rawPage) && rawPage >= 1 && Number.isFinite(rawPageSize) && rawPageSize >= 1;
+  const pageSize = hasPagination ? Math.min(200, Math.round(rawPageSize)) : 0;
 
   let cutoffMs = 0;
   if (range === '24h') cutoffMs = Date.now() - 24 * 3600 * 1000;
@@ -1517,17 +1525,17 @@ app.get('/api/dashboard', requirePermission('dashboard', 'view'), (req, res) => 
       }
       if (tag && !p.matchedTags.includes(tag)) return false;
       if (search) {
-        const commentsText = (p.comments || []).map((c) => `${c.authorName} ${c.content}`).join(' ');
-        const hay = `${p.postContent} ${p.authorName} ${p.groupName} ${p.postId} ${p.aiSummary ?? ''} ${commentsText}`.toLowerCase();
-        if (!hay.includes(search)) return false;
+        const baseHay = `${p.postContent} ${p.authorName} ${p.groupName} ${p.postId} ${p.aiSummary ?? ''}`.toLowerCase();
+        if (!baseHay.includes(search)) {
+          const commentMatch = (p.comments || []).some((c) =>
+            `${c.authorName} ${c.content}`.toLowerCase().includes(search)
+          );
+          if (!commentMatch) return false;
+        }
       }
       return true;
     })
-    .sort(comparePostsTimelineDesc)
-    .map((p) => ({
-      ...p,
-      comments: [...(p.comments || [])].sort(compareCommentsTimelineDesc),
-    }));
+    .sort(comparePostsTimelineDesc);
 
   const groupMap = new Map<
     string,
@@ -1574,8 +1582,29 @@ app.get('/api/dashboard', requirePermission('dashboard', 'view'), (req, res) => 
     }
   }
 
+  const totalPostsCount = filtered.length;
+  const totalPages = hasPagination ? Math.max(1, Math.ceil(totalPostsCount / pageSize)) : 1;
+  const safePage = hasPagination ? Math.min(Math.max(1, Math.round(rawPage)), totalPages) : 1;
+  const slicedPosts = hasPagination
+    ? filtered.slice((safePage - 1) * pageSize, safePage * pageSize)
+    : filtered;
+
+  const responsePosts = lite
+    ? slicedPosts.map((p) => ({
+        ...p,
+        postContent: '',
+        mediaUrls: [],
+        stickerUrls: [],
+        stickerLabels: [],
+        comments: [],
+      }))
+    : slicedPosts.map((p) => ({
+        ...p,
+        comments: [...(p.comments || [])].sort(compareCommentsTimelineDesc),
+      }));
+
   const metrics: DashboardMetrics = {
-    totalPosts: filtered.length,
+    totalPosts: totalPostsCount,
     positiveCount,
     neutralCount,
     negativeCount,
@@ -1595,7 +1624,10 @@ app.get('/api/dashboard', requirePermission('dashboard', 'view'), (req, res) => 
   };
 
   res.json({
-    posts: filtered,
+    posts: responsePosts,
+    totalPosts: totalPostsCount,
+    page: safePage,
+    pageSize: hasPagination ? pageSize : totalPostsCount,
     metrics,
     groupOptions: db.groups.map((g) => ({ groupId: g.groupId, name: g.name, type: g.type })),
     tagOptions: Array.from(new Set(db.keywords.map((k) => k.tagLabel || k.keyword))),
@@ -1654,6 +1686,12 @@ app.get('/api/comments/new', requirePermission('new_comments', 'view'), (req, re
   const from = String(req.query.from || '').trim();
   const to = String(req.query.to || '').trim();
 
+  const rawPage = Number(req.query.page);
+  const rawPageSize = Number(req.query.pageSize);
+  const hasPagination =
+    Number.isFinite(rawPage) && rawPage >= 1 && Number.isFinite(rawPageSize) && rawPageSize >= 1;
+  const pageSize = hasPagination ? Math.min(200, Math.round(rawPageSize)) : 0;
+
   const nowMs = Date.now();
   const todayKey = bangkokDateFormatter.format(new Date(nowMs));
   let cutoffMs = 0;
@@ -1680,6 +1718,8 @@ app.get('/api/comments/new', requirePermission('new_comments', 'view'), (req, re
   }> = [];
 
   for (const post of db.posts) {
+    if (groupId && post.groupId.toLowerCase() !== groupId.toLowerCase()) continue;
+    if (crisisOnly && !post.isCrisis) continue;
     for (const c of post.comments || []) {
       const commentIso = c.createdAt || c.firstSeenAt || '';
       const commentMs = Date.parse(commentIso);
@@ -1688,8 +1728,6 @@ app.get('/api/comments/new', requirePermission('new_comments', 'view'), (req, re
       if (cutoffMs && (Number.isNaN(commentMs) || commentMs < cutoffMs)) continue;
       if (from && (!commentDateKey || commentDateKey < from)) continue;
       if (to && (!commentDateKey || commentDateKey > to)) continue;
-      if (groupId && post.groupId.toLowerCase() !== groupId.toLowerCase()) continue;
-      if (crisisOnly && !post.isCrisis) continue;
       if (search) {
         const hay = `${c.authorName} ${c.content} ${post.postContent} ${post.groupName} ${post.authorName}`.toLowerCase();
         if (!hay.includes(search)) continue;
@@ -1719,10 +1757,19 @@ app.get('/api/comments/new', requirePermission('new_comments', 'view'), (req, re
 
   items.sort((a, b) => compareCommentsTimelineDesc(a.comment, b.comment));
 
+  const totalMatched = items.length;
+  const totalPages = hasPagination ? Math.max(1, Math.ceil(totalMatched / pageSize)) : 1;
+  const safePage = hasPagination ? Math.min(Math.max(1, Math.round(rawPage)), totalPages) : 1;
+  const pagedItems = hasPagination
+    ? items.slice((safePage - 1) * pageSize, safePage * pageSize)
+    : items;
+
   res.json({
-    items,
+    items: pagedItems,
+    page: safePage,
+    pageSize: hasPagination ? pageSize : totalMatched,
     counts: {
-      totalMatched: items.length,
+      totalMatched,
       ...summary,
     },
     groupOptions: db.groups.map((g) => ({ groupId: g.groupId, name: g.name, type: g.type })),
@@ -2281,11 +2328,13 @@ app.get('/api/extension/config', requirePermission('extension', 'view'), (req, r
   const db = loadDb();
   const origin = getServerOrigin(req);
   const windowCount = Math.max(1, Math.min(15, Math.round(Number(db.settings.scraperWindowCount) || 3)));
+  const metaOnly = String(req.query.metaOnly || '').trim() === '1';
+  const includeFiles = !metaOnly && String(req.query.includeFiles ?? '1').trim() !== '0';
   res.json({
     serverOrigin: origin,
     settings: { ...db.settings, scraperWindowCount: windowCount },
-    runs: db.ingestionRuns,
-    files: getExtensionFiles(origin, db.settings.extensionToken, windowCount),
+    runs: metaOnly ? [] : db.ingestionRuns,
+    files: includeFiles ? getExtensionFiles(origin, db.settings.extensionToken, windowCount) : [],
   });
 });
 
@@ -2589,11 +2638,14 @@ app.use(
     const message = err instanceof Error ? err.message : 'เกิดข้อผิดพลาดภายในระบบ';
     const isBodyParseError =
       typeof err === 'object' && err !== null && (err as { type?: string }).type === 'entity.parse.failed';
+    const isTransientDb = !isBodyParseError && isTransientDbError(err);
     console.error(`[G-PLUS] ${req.method} ${req.path} failed:`, err);
-    res.status(isBodyParseError ? 400 : 500).json({
+    res.status(isBodyParseError ? 400 : isTransientDb ? 503 : 500).json({
       error: isBodyParseError
         ? 'รูปแบบ JSON ของคำขอไม่ถูกต้อง'
-        : 'เกิดข้อผิดพลาดภายในระบบ กรุณาลองใหม่อีกครั้ง',
+        : isTransientDb
+          ? `ไม่สามารถเชื่อมต่อฐานข้อมูลหรือระบบหลังบ้านได้ (${message})`
+          : 'เกิดข้อผิดพลาดภายในระบบ กรุณาลองใหม่อีกครั้ง',
       detail: process.env.NODE_ENV === 'production' ? undefined : message,
     });
   }

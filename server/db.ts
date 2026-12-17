@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import { createRequire } from 'module';
 import path from 'path';
+import zlib from 'zlib';
 import type Database from 'better-sqlite3';
 import type * as PgTypes from 'pg';
 import {
@@ -112,6 +113,8 @@ const VALID_MENU_KEYS: MenuKey[] = [
 const VALID_PERMISSION_LEVELS: PermissionLevel[] = ['edit', 'view', 'hidden'];
 const SCRYPT_HASH_REGEX = /^[0-9a-f]{32}:[0-9a-f]{128}$/i;
 const KV_STATE_KEY = 'gplus:app_state:main';
+const KV_VER_KEY = 'gplus:app_state:ver';
+const GZIP_PAYLOAD_PREFIX = 'gz:';
 
 const SEED_DATA_DIR = path.resolve(process.cwd(), 'data');
 const SEED_DB_FILE = path.join(SEED_DATA_DIR, 'gplus-db.json');
@@ -146,6 +149,7 @@ let pgForceNoSsl = false;
 let inFlightPgSchema: Promise<void> | null = null;
 let inFlightRemoteSync: Promise<GPlusDatabase> | null = null;
 let lastRemoteSyncAt = 0;
+let lastRemoteVersionTag: string | null = null;
 let pendingRemoteSave: Promise<void> | null = null;
 let remoteWriteChain: Promise<void> = Promise.resolve();
 
@@ -202,34 +206,62 @@ async function resetPgPool(): Promise<void> {
   }
 }
 
-function isTransientPgError(err: unknown): boolean {
+export function isTransientDbError(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
   const code =
     typeof err === 'object' && err !== null && 'code' in err
       ? String((err as { code?: unknown }).code || '').toUpperCase()
       : '';
+  const name = err instanceof Error ? err.name : '';
   return (
+    name === 'AbortError' ||
     msg.includes('timeout exceeded when trying to connect') ||
+    msg.includes('query read timeout') ||
+    msg.includes('statement timeout') ||
+    msg.includes('canceling statement due to statement timeout') ||
     msg.includes('connection terminated') ||
     msg.includes('connection ended') ||
     msg.includes('terminating connection') ||
+    msg.includes('connection loss') ||
     msg.includes('cannot use a pool after calling end') ||
     msg.includes('client has encountered a connection error') ||
     msg.includes('does not support ssl') ||
+    msg.includes('socket hang up') ||
+    msg.includes('read econnreset') ||
+    msg.includes('network error') ||
     msg.includes('econnreset') ||
     msg.includes('econnrefused') ||
     msg.includes('etimedout') ||
     msg.includes('epipe') ||
+    msg.includes('kv read failed with http 5') ||
+    msg.includes('kv write failed with http 5') ||
     code === 'ETIMEDOUT' ||
     code === 'ECONNRESET' ||
     code === 'EPIPE' ||
+    code === '57014' ||
+    code === '53300' ||
     code === '57P01' ||
     code === '57P02' ||
     code === '57P03' ||
+    code === '08001' ||
+    code === '08004' ||
     code === '08006' ||
     code === '08003' ||
     code === '08000'
   );
+}
+
+function isTransientPgError(err: unknown): boolean {
+  return isTransientDbError(err);
+}
+
+function isUndefinedTableError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '').toUpperCase()
+      : '';
+  return code === '42P01' || msg.includes('does not exist');
 }
 
 async function getPgPool(): Promise<PgTypes.Pool> {
@@ -272,13 +304,13 @@ async function getPgPool(): Promise<PgTypes.Pool> {
   pgPool = new PgPool({
     connectionString: cleanedConnectionString,
     max: IS_SERVERLESS ? 4 : 8,
-    connectionTimeoutMillis: IS_SERVERLESS ? 5500 : 12000,
-    idleTimeoutMillis: IS_SERVERLESS ? 1500 : 15000,
+    connectionTimeoutMillis: IS_SERVERLESS ? 8000 : 12000,
+    idleTimeoutMillis: IS_SERVERLESS ? 2000 : 15000,
     allowExitOnIdle: IS_SERVERLESS,
     keepAlive: true,
     keepAliveInitialDelayMillis: 5000,
-    statement_timeout: 12000,
-    query_timeout: 12000,
+    statement_timeout: IS_SERVERLESS ? 22000 : 40000,
+    query_timeout: IS_SERVERLESS ? 25000 : 45000,
     ssl: isLocal ? false : { rejectUnauthorized: false },
   });
   pgPool.on('error', (err) => {
@@ -339,7 +371,7 @@ async function withPgRetry<T>(opName: string, fn: (pool: PgTypes.Pool) => Promis
   throw lastErr;
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 10000): Promise<Response> {
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 20000): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -349,64 +381,170 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 1000
   }
 }
 
-async function readRemoteStateRaw(): Promise<Partial<GPlusDatabase> | null> {
+async function kvCommand<T = unknown>(kv: { url: string; token: string }, args: unknown[], opLabel: string): Promise<T> {
+  const maxAttempts = IS_SERVERLESS ? 2 : 3;
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetchWithTimeout(
+        kv.url,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${kv.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(args),
+        },
+        20000
+      );
+      if (!res.ok) {
+        const err = new Error(`KV ${opLabel} failed with HTTP ${res.status}`);
+        if (attempt < maxAttempts && (res.status >= 500 || res.status === 429)) {
+          lastErr = err;
+          await new Promise((r) => setTimeout(r, 250 * attempt));
+          continue;
+        }
+        throw err;
+      }
+      const data = (await res.json()) as { result?: T };
+      return data?.result as T;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts && isTransientDbError(err)) {
+        await new Promise((r) => setTimeout(r, 250 * attempt));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
+export function serializeRemotePayload(db: GPlusDatabase): string {
+  const json = JSON.stringify(db);
+  if (json.length > 4096) {
+    try {
+      const compressed = zlib.gzipSync(Buffer.from(json, 'utf8'), { level: 6 }).toString('base64');
+      if (compressed.length + GZIP_PAYLOAD_PREFIX.length < json.length) {
+        return `${GZIP_PAYLOAD_PREFIX}${compressed}`;
+      }
+    } catch {
+      // fall back to uncompressed JSON
+    }
+  }
+  return json;
+}
+
+export function deserializeRemotePayload(raw: string): Partial<GPlusDatabase> | null {
+  if (!raw || typeof raw !== 'string') return null;
+  if (raw.startsWith(GZIP_PAYLOAD_PREFIX)) {
+    const b64 = raw.slice(GZIP_PAYLOAD_PREFIX.length);
+    const json = zlib.gunzipSync(Buffer.from(b64, 'base64')).toString('utf8');
+    return JSON.parse(json) as Partial<GPlusDatabase>;
+  }
+  return JSON.parse(raw) as Partial<GPlusDatabase>;
+}
+
+type RemoteReadResult =
+  | { status: 'unchanged' }
+  | { status: 'empty' }
+  | { status: 'data'; data: Partial<GPlusDatabase>; versionTag: string | null };
+
+async function readRemoteStateRaw(knownVersionTag: string | null): Promise<RemoteReadResult> {
   const driver = getActiveStorageDriver();
   if (driver === 'postgres') {
     return withPgRetry('read', async (pool) => {
-      await ensurePgTable(pool);
-      const res = await pool.query<{ value: string }>(
-        'SELECT value FROM gplus_app_state WHERE key = $1 LIMIT 1',
-        ['main']
-      );
-      const raw = res.rows[0]?.value;
-      if (!raw) return null;
-      return JSON.parse(raw) as Partial<GPlusDatabase>;
+      const queryState = async (): Promise<RemoteReadResult> => {
+        if (knownVersionTag && cachedDb) {
+          const verRes = await pool.query<{ updated_at: string }>(
+            'SELECT updated_at FROM gplus_app_state WHERE key = $1 LIMIT 1',
+            ['main']
+          );
+          const remoteTag = verRes.rows[0]?.updated_at;
+          if (!remoteTag) return { status: 'empty' };
+          if (remoteTag === knownVersionTag) {
+            return { status: 'unchanged' };
+          }
+        }
+        const res = await pool.query<{ value: string; updated_at: string }>(
+          'SELECT value, updated_at FROM gplus_app_state WHERE key = $1 LIMIT 1',
+          ['main']
+        );
+        pgSchemaReady = true;
+        const row = res.rows[0];
+        if (!row?.value) return { status: 'empty' };
+        const parsed = deserializeRemotePayload(row.value);
+        if (!parsed) return { status: 'empty' };
+        return { status: 'data', data: parsed, versionTag: row.updated_at || null };
+      };
+
+      try {
+        return await queryState();
+      } catch (err) {
+        if (isUndefinedTableError(err)) {
+          await ensurePgTable(pool);
+          return await queryState();
+        }
+        throw err;
+      }
     });
   }
 
   if (driver === 'upstash_kv') {
     const kv = getKvConfig();
-    if (!kv) return null;
-    const res = await fetchWithTimeout(
-      kv.url,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${kv.token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(['GET', KV_STATE_KEY]),
-      },
-      10000
-    );
-    if (!res.ok) {
-      throw new Error(`KV read failed with HTTP ${res.status}`);
+    if (!kv) return { status: 'empty' };
+    let remoteTag: string | null = null;
+    if (knownVersionTag && cachedDb) {
+      const verVal = await kvCommand<string | null>(kv, ['GET', KV_VER_KEY], 'read').catch(() => null);
+      if (typeof verVal === 'string' && verVal === knownVersionTag) {
+        return { status: 'unchanged' };
+      }
+      remoteTag = typeof verVal === 'string' ? verVal : null;
     }
-    const data = (await res.json()) as { result?: string | null };
-    if (!data?.result) return null;
-    return JSON.parse(data.result) as Partial<GPlusDatabase>;
+    const raw = await kvCommand<string | null>(kv, ['GET', KV_STATE_KEY], 'read');
+    if (!raw) return { status: 'empty' };
+    const parsed = deserializeRemotePayload(raw);
+    if (!parsed) return { status: 'empty' };
+    if (!remoteTag) {
+      remoteTag = await kvCommand<string | null>(kv, ['GET', KV_VER_KEY], 'read').catch(() => null);
+    }
+    return { status: 'data', data: parsed, versionTag: typeof remoteTag === 'string' ? remoteTag : null };
   }
 
-  return null;
+  return { status: 'empty' };
 }
 
 async function writeRemoteStateRaw(db: GPlusDatabase): Promise<void> {
   const driver = getActiveStorageDriver();
-  const serialized = JSON.stringify(db);
+  const serialized = serializeRemotePayload(db);
+  const versionTag = `${new Date().toISOString()}#${crypto.randomBytes(4).toString('hex')}`;
 
   if (driver === 'postgres') {
     await withPgRetry('write', async (pool) => {
-      await ensurePgTable(pool);
-      const now = new Date().toISOString();
-      await pool.query(
-        `INSERT INTO gplus_app_state (key, value, updated_at)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (key) DO UPDATE SET
-           value = EXCLUDED.value,
-           updated_at = EXCLUDED.updated_at`,
-        ['main', serialized, now]
-      );
+      const execWrite = async () => {
+        await pool.query(
+          `INSERT INTO gplus_app_state (key, value, updated_at)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (key) DO UPDATE SET
+             value = EXCLUDED.value,
+             updated_at = EXCLUDED.updated_at`,
+          ['main', serialized, versionTag]
+        );
+        pgSchemaReady = true;
+      };
+      try {
+        await execWrite();
+      } catch (err) {
+        if (isUndefinedTableError(err)) {
+          await ensurePgTable(pool);
+          await execWrite();
+          return;
+        }
+        throw err;
+      }
     });
+    lastRemoteVersionTag = versionTag;
     lastRemoteSyncAt = Date.now();
     return;
   }
@@ -414,21 +552,9 @@ async function writeRemoteStateRaw(db: GPlusDatabase): Promise<void> {
   if (driver === 'upstash_kv') {
     const kv = getKvConfig();
     if (!kv) return;
-    const res = await fetchWithTimeout(
-      kv.url,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${kv.token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(['SET', KV_STATE_KEY, serialized]),
-      },
-      10000
-    );
-    if (!res.ok) {
-      throw new Error(`KV write failed with HTTP ${res.status}`);
-    }
+    await kvCommand(kv, ['SET', KV_STATE_KEY, serialized], 'write');
+    await kvCommand(kv, ['SET', KV_VER_KEY, versionTag], 'write').catch(() => {});
+    lastRemoteVersionTag = versionTag;
     lastRemoteSyncAt = Date.now();
   }
 }
@@ -1546,7 +1672,7 @@ export async function ensureRemoteDbSynced(
     await pendingRemoteSave.catch(() => {});
   }
 
-  const syncWindowMs = IS_SERVERLESS ? 2500 : 5000;
+  const syncWindowMs = IS_SERVERLESS ? 4000 : 6000;
   const shouldFetch = force || !cachedDb || Date.now() - lastRemoteSyncAt > syncWindowMs;
   if (!shouldFetch && cachedDb) {
     return cachedDb;
@@ -1564,13 +1690,17 @@ export async function ensureRemoteDbSynced(
   }
 
   const runSync = async (): Promise<GPlusDatabase> => {
-    const remoteRaw = await readRemoteStateRaw();
+    const remoteRes = await readRemoteStateRaw(force ? null : lastRemoteVersionTag);
     lastRemoteSyncAt = Date.now();
-    if (remoteRaw) {
-      const hydrated = hydrateParsedDb(remoteRaw);
+    if (remoteRes.status === 'unchanged' && cachedDb) {
+      return cachedDb;
+    }
+    if (remoteRes.status === 'data') {
+      const hydrated = hydrateParsedDb(remoteRes.data);
       const envChanged = applyEnvPersistenceOverrides(hydrated, hydrated.users.length === 0);
       const repaired = reconcilePostGroupMetadata(hydrated) || purgeJunkMediaFromDb(hydrated);
       cachedDb = hydrated;
+      lastRemoteVersionTag = remoteRes.versionTag;
       if (envChanged || repaired) {
         await enqueueRemoteWrite(hydrated);
       }
@@ -1612,6 +1742,7 @@ export function resetDbCacheForTests(): void {
   cachedDb = null;
   cachedSessionSecret = null;
   lastRemoteSyncAt = 0;
+  lastRemoteVersionTag = null;
   pendingRemoteSave = null;
   remoteWriteChain = Promise.resolve();
   inFlightRemoteSync = null;

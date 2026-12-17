@@ -61,7 +61,7 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
         externalSignal.addEventListener('abort', onExternalAbort, { once: true });
       }
     }
-    const timer = window.setTimeout(() => controller.abort(), 25000);
+    const timer = window.setTimeout(() => controller.abort(), 30000);
 
     try {
       const res = await fetch(path, { ...options, headers, signal: controller.signal });
@@ -155,6 +155,9 @@ export async function loginAccount(payload: {
 
 export interface DashboardResponse {
   posts: FbPost[];
+  totalPosts?: number;
+  page?: number;
+  pageSize?: number;
   metrics: DashboardMetrics;
   groupOptions: Array<{ groupId: string; name: string; type: GroupType }>;
   tagOptions: string[];
@@ -169,17 +172,35 @@ export function fetchDashboard(params: {
   range?: string;
   from?: string;
   to?: string;
+  page?: number;
+  pageSize?: number;
+  lite?: boolean;
+  signal?: AbortSignal;
 }): Promise<DashboardResponse> {
   const qs = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v) qs.set(k, v);
+  if (params.search) qs.set('search', params.search);
+  if (params.groupId) qs.set('groupId', params.groupId);
+  if (params.groupType) qs.set('groupType', params.groupType);
+  if (params.sentiment) qs.set('sentiment', params.sentiment);
+  if (params.tag) qs.set('tag', params.tag);
+  if (params.range) qs.set('range', params.range);
+  if (params.from) qs.set('from', params.from);
+  if (params.to) qs.set('to', params.to);
+  if (typeof params.page === 'number' && params.page >= 1) qs.set('page', String(params.page));
+  if (typeof params.pageSize === 'number' && params.pageSize >= 1) {
+    qs.set('pageSize', String(params.pageSize));
   }
+  if (params.lite) qs.set('lite', '1');
   const query = qs.toString();
-  return apiRequest<DashboardResponse>(`/api/dashboard${query ? `?${query}` : ''}`);
+  return apiRequest<DashboardResponse>(`/api/dashboard${query ? `?${query}` : ''}`, {
+    signal: params.signal,
+  });
 }
 
 export interface NewCommentsResponse {
   items: NewCommentItem[];
+  page?: number;
+  pageSize?: number;
   counts: {
     totalMatched: number;
     totalComments: number;
@@ -211,6 +232,9 @@ export function fetchNewComments(params: {
   crisisOnly?: boolean;
   from?: string;
   to?: string;
+  page?: number;
+  pageSize?: number;
+  signal?: AbortSignal;
 }): Promise<NewCommentsResponse> {
   const qs = new URLSearchParams();
   if (params.range) qs.set('range', params.range);
@@ -219,8 +243,14 @@ export function fetchNewComments(params: {
   if (params.crisisOnly) qs.set('crisisOnly', 'true');
   if (params.from) qs.set('from', params.from);
   if (params.to) qs.set('to', params.to);
+  if (typeof params.page === 'number' && params.page >= 1) qs.set('page', String(params.page));
+  if (typeof params.pageSize === 'number' && params.pageSize >= 1) {
+    qs.set('pageSize', String(params.pageSize));
+  }
   const query = qs.toString();
-  return apiRequest<NewCommentsResponse>(`/api/comments/new${query ? `?${query}` : ''}`);
+  return apiRequest<NewCommentsResponse>(`/api/comments/new${query ? `?${query}` : ''}`, {
+    signal: params.signal,
+  });
 }
 
 export function analyzePost(id: string): Promise<{ post: FbPost }> {
@@ -433,9 +463,15 @@ export interface ExtensionConfigResponse {
   files: ExtensionFileItem[];
 }
 
-export function fetchExtensionConfig(): Promise<ExtensionConfigResponse> {
-  const origin = encodeURIComponent(window.location.origin);
-  return apiRequest<ExtensionConfigResponse>(`/api/extension/config?origin=${origin}`);
+export function fetchExtensionConfig(options?: {
+  metaOnly?: boolean;
+  includeFiles?: boolean;
+}): Promise<ExtensionConfigResponse> {
+  const qs = new URLSearchParams();
+  qs.set('origin', window.location.origin);
+  if (options?.metaOnly) qs.set('metaOnly', '1');
+  else if (options?.includeFiles === false) qs.set('includeFiles', '0');
+  return apiRequest<ExtensionConfigResponse>(`/api/extension/config?${qs.toString()}`);
 }
 
 export function updateExtensionSettings(payload: Partial<PipelineSettings>): Promise<{ settings: PipelineSettings }> {

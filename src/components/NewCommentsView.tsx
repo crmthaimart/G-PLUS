@@ -14,7 +14,6 @@ import {
 import { fetchNewComments, type NewCommentsResponse } from '../api';
 import type { GroupType, NewCommentItem, SyncRangeFilter } from '../types';
 import { filterDisplayMediaUrls, parseMediaDisplayUrl } from '../utils/mediaDisplay';
-import { compareCommentsTimelineDesc } from '../utils/timelineSort';
 
 interface NewCommentsViewProps {
   canEdit: boolean;
@@ -76,6 +75,8 @@ function CommentMediaThumb({
           <img
             src={display.cleanUrl}
             alt={alt}
+            loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setFailed(true)}
             className={`max-w-none block ${display.wClass} ${display.hClass} object-fill`}
@@ -85,6 +86,8 @@ function CommentMediaThumb({
         <img
           src={display.cleanUrl}
           alt={alt}
+          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
           className={`w-full h-full ${isSticker ? 'object-contain' : 'object-cover'}`}
@@ -130,11 +133,12 @@ export function NewCommentsView({
   const [currentPage, setCurrentPage] = useState(1);
   const [lightbox, setLightbox] = useState<{ items: LightboxItem[]; index: number } | null>(null);
   const feedTopRef = useRef<HTMLDivElement | null>(null);
+  const prevSearchRef = useRef(search);
 
   const PAGE_SIZE = 15;
   const todayKey = useMemo(() => BANGKOK_DAY_FMT.format(new Date()), []);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setError(null);
     try {
@@ -145,24 +149,37 @@ export function NewCommentsView({
         crisisOnly,
         from: fromDate,
         to: toDate,
+        page: currentPage,
+        pageSize: PAGE_SIZE,
+        signal,
       });
       setItems(data.items);
       setCounts(data.counts);
       setGroupOptions(data.groupOptions);
       onTodayCountChange?.(data.counts.todayCount);
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
       setError(err instanceof Error ? err.message : 'ไม่สามารถโหลดรายการคอมเมนต์ใหม่ได้');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
-  }, [range, groupId, search, crisisOnly, fromDate, toDate, onTodayCountChange]);
+  }, [range, groupId, search, crisisOnly, fromDate, toDate, currentPage, onTodayCountChange]);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      loadData();
-    }, 150);
-    return () => clearTimeout(timer);
-  }, [loadData, syncCompletedTick]);
+    const searchChanged = prevSearchRef.current !== search;
+    prevSearchRef.current = search;
+    const ac = new AbortController();
+    const delayMs = searchChanged ? 280 : 0;
+    const timer = window.setTimeout(() => {
+      void loadData(ac.signal);
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timer);
+      ac.abort();
+    };
+  }, [loadData, syncCompletedTick, search]);
 
   useEffect(() => {
     onFilterChange?.({
@@ -172,10 +189,6 @@ export function NewCommentsView({
       groupId: groupId || undefined,
     });
   }, [range, fromDate, toDate, groupId, onFilterChange]);
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [range, groupId, search, crisisOnly, fromDate, toDate]);
 
   useEffect(() => {
     if (!lightbox) return;
@@ -196,7 +209,8 @@ export function NewCommentsView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [lightbox]);
 
-  const totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+  const totalMatched = counts.totalMatched;
+  const totalPages = Math.max(1, Math.ceil(totalMatched / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
 
   useEffect(() => {
@@ -205,17 +219,10 @@ export function NewCommentsView({
     }
   }, [currentPage, totalPages]);
 
-  const sortedItems = useMemo(() => {
-    return [...items].sort((a, b) => compareCommentsTimelineDesc(a.comment, b.comment));
-  }, [items]);
+  const paginatedItems = items;
 
-  const paginatedItems = useMemo(() => {
-    const start = (safePage - 1) * PAGE_SIZE;
-    return sortedItems.slice(start, start + PAGE_SIZE);
-  }, [sortedItems, safePage]);
-
-  const pageRangeStart = items.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1;
-  const pageRangeEnd = Math.min(items.length, safePage * PAGE_SIZE);
+  const pageRangeStart = totalMatched === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1;
+  const pageRangeEnd = Math.min(totalMatched, safePage * PAGE_SIZE);
 
   const pageNumbers = useMemo(() => {
     const pages: Array<number | 'ellipsis'> = [];
@@ -258,6 +265,7 @@ export function NewCommentsView({
                 setRange(tab.id);
                 setFromDate('');
                 setToDate('');
+                setCurrentPage(1);
               }}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer font-mono tabular-nums ${
                 range === tab.id && !fromDate && !toDate
@@ -300,7 +308,7 @@ export function NewCommentsView({
           )}
           <button
             type="button"
-            onClick={loadData}
+            onClick={() => void loadData()}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -368,7 +376,10 @@ export function NewCommentsView({
             <input
               type="text"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setCurrentPage(1);
+              }}
               placeholder="ค้นหาข้อความคอมเมนต์, ชื่อผู้คอมเมนต์, เนื้อหาโพสต์..."
               className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:bg-white focus:border-blue-600"
             />
@@ -376,7 +387,10 @@ export function NewCommentsView({
 
           <select
             value={groupId}
-            onChange={(e) => setGroupId(e.target.value)}
+            onChange={(e) => {
+              setGroupId(e.target.value);
+              setCurrentPage(1);
+            }}
             className="px-3 py-2 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:bg-white focus:border-blue-600"
           >
             <option value="">ทุกกลุ่มและเพจเป้าหมาย</option>
@@ -392,7 +406,10 @@ export function NewCommentsView({
               <input
                 type="checkbox"
                 checked={crisisOnly}
-                onChange={(e) => setCrisisOnly(e.target.checked)}
+                onChange={(e) => {
+                  setCrisisOnly(e.target.checked);
+                  setCurrentPage(1);
+                }}
                 className="w-4 h-4 rounded border-slate-300 text-red-600 focus:ring-red-500"
               />
               <span>เฉพาะโพสต์ที่มีคีย์เวิร์ดวิกฤต</span>
@@ -408,6 +425,7 @@ export function NewCommentsView({
                   setFromDate('');
                   setToDate('');
                   setRange('all');
+                  setCurrentPage(1);
                 }}
                 className="text-xs text-blue-700 hover:underline whitespace-nowrap cursor-pointer"
               >
@@ -425,6 +443,7 @@ export function NewCommentsView({
             onChange={(e) => {
               setFromDate(e.target.value);
               setRange('all');
+              setCurrentPage(1);
             }}
             aria-label="ตั้งแต่วันที่"
             className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg font-mono tabular-nums text-xs focus:outline-none focus:bg-white focus:border-blue-600"
@@ -436,6 +455,7 @@ export function NewCommentsView({
             onChange={(e) => {
               setToDate(e.target.value);
               setRange('all');
+              setCurrentPage(1);
             }}
             aria-label="ถึงวันที่"
             className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg font-mono tabular-nums text-xs focus:outline-none focus:bg-white focus:border-blue-600"
@@ -446,6 +466,7 @@ export function NewCommentsView({
               onClick={() => {
                 setFromDate('');
                 setToDate('');
+                setCurrentPage(1);
               }}
               className="px-2 py-1 text-xs text-slate-500 hover:text-slate-800 hover:underline cursor-pointer"
             >
@@ -462,9 +483,9 @@ export function NewCommentsView({
             รวมคอมเมนต์ล่าสุดจากทุกโพสต์ (ดึงครบทั้งคอมเมนต์หลักและคอมเมนต์ตอบกลับ เรียงจากใหม่สุดเสมอ)
           </h2>
           <span className="text-xs text-slate-500 font-mono tabular-nums">
-            {items.length === 0
+            {totalMatched === 0
               ? 'แสดง 0 รายการ'
-              : `แสดง ${pageRangeStart}–${pageRangeEnd} จากทั้งหมด ${items.length} รายการ (หน้า ${safePage}/${totalPages})`}
+              : `แสดง ${pageRangeStart}–${pageRangeEnd} จากทั้งหมด ${totalMatched} รายการ (หน้า ${safePage}/${totalPages})`}
           </span>
         </div>
 
@@ -653,7 +674,7 @@ export function NewCommentsView({
             {totalPages > 1 && (
               <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50/60 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <span className="text-slate-600 font-mono tabular-nums">
-                  แสดง {pageRangeStart}–{pageRangeEnd} จากทั้งหมด {items.length} รายการ
+                  แสดง {pageRangeStart}–{pageRangeEnd} จากทั้งหมด {totalMatched} รายการ
                 </span>
                 <div className="flex items-center gap-1">
                   <button

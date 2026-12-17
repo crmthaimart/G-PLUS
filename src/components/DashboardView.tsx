@@ -39,7 +39,7 @@ import type {
 } from '../types';
 import { exportPostsToCsv, exportPostsToExcel } from '../utils/exportData';
 import { filterDisplayMediaUrls, parseMediaDisplayUrl } from '../utils/mediaDisplay';
-import { compareCommentsTimelineDesc, comparePostsTimelineDesc } from '../utils/timelineSort';
+import { compareCommentsTimelineDesc } from '../utils/timelineSort';
 
 interface DashboardViewProps {
   canEdit: boolean;
@@ -162,6 +162,8 @@ function MediaThumbnail({
           <img
             src={display.cleanUrl}
             alt={alt}
+            loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setFailed(true)}
             className={`max-w-none block ${display.wClass} ${display.hClass} object-fill`}
@@ -171,6 +173,8 @@ function MediaThumbnail({
         <img
           src={display.cleanUrl}
           alt={alt}
+          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
           className={`w-full h-full ${isSticker ? 'object-contain' : 'object-cover'}`}
@@ -280,20 +284,24 @@ export function DashboardView({
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
 
+  const [totalPostsCount, setTotalPostsCount] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
   const [busyPostId, setBusyPostId] = useState<string | null>(null);
   const [batchAnalyzing, setBatchAnalyzing] = useState(false);
   const [editingMetricsId, setEditingMetricsId] = useState<string | null>(null);
   const [metricsForm, setMetricsForm] = useState({ likes: 0, comments: 0, shares: 0 });
   const [expandedComments, setExpandedComments] = useState<Record<string, boolean>>({});
+  const [showAllCommentsMap, setShowAllCommentsMap] = useState<Record<string, boolean>>({});
   const [currentPage, setCurrentPage] = useState(1);
   const feedTopRef = useRef<HTMLDivElement | null>(null);
+  const prevSearchRef = useRef(search);
   const [lightbox, setLightbox] = useState<{ items: LightboxItem[]; index: number } | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'info'; message: string } | null>(null);
 
   const PAGE_SIZE = 20;
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     try {
       const data = await fetchDashboard({
@@ -305,27 +313,41 @@ export function DashboardView({
         range,
         from: fromDate,
         to: toDate,
+        page: currentPage,
+        pageSize: PAGE_SIZE,
+        signal,
       });
       setPosts(data.posts);
+      setTotalPostsCount(typeof data.totalPosts === 'number' ? data.totalPosts : data.posts.length);
       setMetrics(data.metrics);
       setGroupOptions(data.groupOptions);
       setTagOptions(data.tagOptions);
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
       setFeedback({
         type: 'error',
         message: err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูล Dashboard ได้',
       });
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
-  }, [search, groupId, groupType, sentiment, tag, range, fromDate, toDate]);
+  }, [search, groupId, groupType, sentiment, tag, range, fromDate, toDate, currentPage]);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      loadData();
-    }, 150);
-    return () => clearTimeout(timer);
-  }, [loadData, syncCompletedTick]);
+    const searchChanged = prevSearchRef.current !== search;
+    prevSearchRef.current = search;
+    const ac = new AbortController();
+    const delayMs = searchChanged ? 280 : 0;
+    const timer = window.setTimeout(() => {
+      void loadData(ac.signal);
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timer);
+      ac.abort();
+    };
+  }, [loadData, syncCompletedTick, search]);
 
   useEffect(() => {
     onFilterChange?.({
@@ -421,17 +443,42 @@ export function DashboardView({
     }
   };
 
-  const openLightbox = (items: LightboxItem[], startIndex: number) => {
-    if (items.length === 0) return;
-    setLightbox({ items, index: Math.max(0, Math.min(startIndex, items.length - 1)) });
+  const handleExport = async (format: 'xlsx' | 'csv') => {
+    setExporting(true);
+    setFeedback(null);
+    try {
+      const fullData = await fetchDashboard({
+        search,
+        groupId,
+        groupType,
+        sentiment,
+        tag,
+        range,
+        from: fromDate,
+        to: toDate,
+      });
+      if (format === 'xlsx') {
+        exportPostsToExcel(fullData.posts);
+      } else {
+        exportPostsToCsv(fullData.posts);
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'ไม่สามารถส่งออกข้อมูลได้',
+      });
+    } finally {
+      setExporting(false);
+    }
   };
 
-  const totalPages = Math.max(1, Math.ceil(posts.length / PAGE_SIZE));
-  const safePage = Math.min(currentPage, totalPages);
+  const openLightbox = useCallback((items: LightboxItem[], startIndex: number) => {
+    if (items.length === 0) return;
+    setLightbox({ items, index: Math.max(0, Math.min(startIndex, items.length - 1)) });
+  }, []);
 
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [search, groupId, groupType, sentiment, tag, range, fromDate, toDate]);
+  const totalPages = Math.max(1, Math.ceil(totalPostsCount / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
 
   useEffect(() => {
     if (currentPage > totalPages) {
@@ -439,17 +486,10 @@ export function DashboardView({
     }
   }, [currentPage, totalPages]);
 
-  const sortedPosts = useMemo(() => {
-    return [...posts].sort(comparePostsTimelineDesc);
-  }, [posts]);
+  const paginatedPosts = posts;
 
-  const paginatedPosts = useMemo(() => {
-    const startIdx = (safePage - 1) * PAGE_SIZE;
-    return sortedPosts.slice(startIdx, startIdx + PAGE_SIZE);
-  }, [sortedPosts, safePage]);
-
-  const pageRangeStart = posts.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1;
-  const pageRangeEnd = Math.min(posts.length, safePage * PAGE_SIZE);
+  const pageRangeStart = totalPostsCount === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1;
+  const pageRangeEnd = Math.min(totalPostsCount, safePage * PAGE_SIZE);
 
   const pageNumbers = useMemo(() => {
     const pages: Array<number | 'ellipsis'> = [];
@@ -497,6 +537,7 @@ export function DashboardView({
                 setRange(item.id);
                 setFromDate('');
                 setToDate('');
+                setCurrentPage(1);
               }}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 range === item.id && !fromDate && !toDate
@@ -552,23 +593,23 @@ export function DashboardView({
             </button>
           )}
           <button
-            onClick={() => exportPostsToExcel(posts)}
-            disabled={posts.length === 0}
+            onClick={() => void handleExport('xlsx')}
+            disabled={totalPostsCount === 0 || exporting}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-            <span>ส่งออก Excel (.xlsx)</span>
+            <span>{exporting ? 'กำลังส่งออก...' : 'ส่งออก Excel (.xlsx)'}</span>
           </button>
           <button
-            onClick={() => exportPostsToCsv(posts)}
-            disabled={posts.length === 0}
+            onClick={() => void handleExport('csv')}
+            disabled={totalPostsCount === 0 || exporting}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5 text-slate-700" />
             <span>ส่งออก CSV</span>
           </button>
           <button
-            onClick={loadData}
+            onClick={() => void loadData()}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -655,7 +696,10 @@ export function DashboardView({
             <h2 className="text-sm font-semibold text-slate-900">กลุ่ม/เพจที่มีความเคลื่อนไหวสูงสุด</h2>
             {groupId && (
               <button
-                onClick={() => setGroupId('')}
+                onClick={() => {
+                  setGroupId('');
+                  setCurrentPage(1);
+                }}
                 className="text-xs text-blue-700 hover:underline cursor-pointer"
               >
                 ล้างตัวกรองกลุ่ม
@@ -669,7 +713,10 @@ export function DashboardView({
               {metrics.topGroups.map((g) => (
                 <button
                   key={g.groupId}
-                  onClick={() => setGroupId(groupId === g.groupId ? '' : g.groupId)}
+                  onClick={() => {
+                    setGroupId(groupId === g.groupId ? '' : g.groupId);
+                    setCurrentPage(1);
+                  }}
                   className={`w-full py-2.5 px-2 flex items-center justify-between gap-4 text-left hover:bg-slate-50 rounded-md transition-colors cursor-pointer ${
                     groupId === g.groupId ? 'bg-blue-50/70' : ''
                   }`}
@@ -698,7 +745,10 @@ export function DashboardView({
             <h2 className="text-sm font-semibold text-slate-900">แท็กคำสำคัญที่พบบ่อย</h2>
             {tag && (
               <button
-                onClick={() => setTag('')}
+                onClick={() => {
+                  setTag('');
+                  setCurrentPage(1);
+                }}
                 className="text-xs text-blue-700 hover:underline cursor-pointer"
               >
                 ล้างแท็ก
@@ -712,7 +762,10 @@ export function DashboardView({
               {metrics.topTags.map((t) => (
                 <button
                   key={t.tag}
-                  onClick={() => setTag(tag === t.tag ? '' : t.tag)}
+                  onClick={() => {
+                    setTag(tag === t.tag ? '' : t.tag);
+                    setCurrentPage(1);
+                  }}
                   className={`w-full py-2 px-2 flex items-center justify-between text-xs hover:bg-slate-50 rounded-md transition-colors cursor-pointer ${
                     tag === t.tag ? 'bg-blue-50/70 font-semibold text-blue-800' : 'text-slate-700'
                   }`}
@@ -734,7 +787,10 @@ export function DashboardView({
             <input
               type="text"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setCurrentPage(1);
+              }}
               placeholder="ค้นหาข้อความโพสต์, คอมเมนต์, ชื่อผู้โพสต์, Post ID..."
               className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:bg-white focus:border-blue-600"
             />
@@ -742,7 +798,10 @@ export function DashboardView({
 
           <select
             value={groupId}
-            onChange={(e) => setGroupId(e.target.value)}
+            onChange={(e) => {
+              setGroupId(e.target.value);
+              setCurrentPage(1);
+            }}
             className="px-3 py-2 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:bg-white focus:border-blue-600"
           >
             <option value="">ทุกกลุ่มและเพจเป้าหมาย</option>
@@ -755,7 +814,10 @@ export function DashboardView({
 
           <select
             value={groupType}
-            onChange={(e) => setGroupType(e.target.value)}
+            onChange={(e) => {
+              setGroupType(e.target.value);
+              setCurrentPage(1);
+            }}
             className="px-3 py-2 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:bg-white focus:border-blue-600"
           >
             <option value="">ทุกประเภทกลุ่ม</option>
@@ -766,7 +828,10 @@ export function DashboardView({
 
           <select
             value={tag}
-            onChange={(e) => setTag(e.target.value)}
+            onChange={(e) => {
+              setTag(e.target.value);
+              setCurrentPage(1);
+            }}
             className="px-3 py-2 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:bg-white focus:border-blue-600"
           >
             <option value="">ทุก Tag คำสำคัญ</option>
@@ -789,7 +854,10 @@ export function DashboardView({
             ].map((s) => (
               <button
                 key={s.id || 'all'}
-                onClick={() => setSentiment(s.id)}
+                onClick={() => {
+                  setSentiment(s.id);
+                  setCurrentPage(1);
+                }}
                 className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   sentiment === s.id
                     ? 'bg-white text-slate-900 shadow-xs'
@@ -809,6 +877,7 @@ export function DashboardView({
               onChange={(e) => {
                 setFromDate(e.target.value);
                 setRange('all');
+                setCurrentPage(1);
               }}
               className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg font-mono text-xs"
             />
@@ -819,6 +888,7 @@ export function DashboardView({
               onChange={(e) => {
                 setToDate(e.target.value);
                 setRange('all');
+                setCurrentPage(1);
               }}
               className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg font-mono text-xs"
             />
@@ -833,6 +903,7 @@ export function DashboardView({
                   setFromDate('');
                   setToDate('');
                   setRange('all');
+                  setCurrentPage(1);
                 }}
                 className="px-2.5 py-1.5 text-xs text-blue-700 hover:underline cursor-pointer"
               >
@@ -850,9 +921,9 @@ export function DashboardView({
             Live Feed โพสต์ คอมเมนต์ รูปภาพ และสติกเกอร์จากกลุ่ม/เพจเป้าหมาย
           </h2>
           <span className="text-xs text-slate-500 font-mono tabular-nums">
-            {posts.length === 0
+            {totalPostsCount === 0
               ? 'แสดง 0 รายการ'
-              : `แสดง ${pageRangeStart}–${pageRangeEnd} จากทั้งหมด ${posts.length} รายการ (หน้า ${safePage}/${totalPages})`}
+              : `แสดง ${pageRangeStart}–${pageRangeEnd} จากทั้งหมด ${totalPostsCount} รายการ (หน้า ${safePage}/${totalPages})`}
           </span>
         </div>
 
@@ -881,9 +952,14 @@ export function DashboardView({
               const within24h = ageHours <= 24;
               const postMedia = filterDisplayMediaUrls(post.mediaUrls);
               const postStickers = filterDisplayMediaUrls(post.stickerUrls);
-              const postComments = [...(post.comments || [])].sort(compareCommentsTimelineDesc);
+              const postComments = post.comments || [];
               const isCommentsExpanded =
                 expandedComments[post.id] ?? postComments.length <= 2;
+              const showAllComments = Boolean(showAllCommentsMap[post.id]);
+              const visibleComments =
+                !showAllComments && postComments.length > 25
+                  ? postComments.slice(0, 25)
+                  : postComments;
 
               const postAssets: LightboxItem[] = [
                 ...postMedia.map((url, idx) => ({
@@ -1016,13 +1092,24 @@ export function DashboardView({
 
                       {isCommentsExpanded && (
                         <div className="space-y-2 pl-1">
-                          {postComments.map((cmt) => (
+                          {visibleComments.map((cmt) => (
                             <CommentItemRow
                               key={cmt.commentId}
                               comment={cmt}
                               onOpenLightbox={openLightbox}
                             />
                           ))}
+                          {!showAllComments && postComments.length > 25 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setShowAllCommentsMap((prev) => ({ ...prev, [post.id]: true }))
+                              }
+                              className="w-full py-2 text-xs font-medium text-blue-700 bg-blue-50/70 hover:bg-blue-100/80 border border-blue-200 rounded-lg transition-colors cursor-pointer"
+                            >
+                              แสดงความคิดเห็นเพิ่มเติม (อีก {postComments.length - 25} รายการ · ทั้งหมด {postComments.length})
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1167,7 +1254,7 @@ export function DashboardView({
           {totalPages > 1 && (
             <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50/60 flex flex-wrap items-center justify-between gap-3">
               <div className="text-xs text-slate-600 font-mono tabular-nums">
-                แสดง {pageRangeStart}–{pageRangeEnd} จากทั้งหมด {posts.length} โพสต์ (หน้าละ {PAGE_SIZE} โพสต์)
+                แสดง {pageRangeStart}–{pageRangeEnd} จากทั้งหมด {totalPostsCount} โพสต์ (หน้าละ {PAGE_SIZE} โพสต์)
               </div>
 
               <div className="flex items-center gap-1.5">
