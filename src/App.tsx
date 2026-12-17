@@ -134,6 +134,10 @@ export default function App() {
       if (status.authenticated && status.user && status.permissions) {
         setUser(status.user);
         setPermissions(status.permissions);
+      } else {
+        setAuthToken(null);
+        setUser(null);
+        setPermissions(null);
       }
     } catch (err) {
       setNeedsSetup(false);

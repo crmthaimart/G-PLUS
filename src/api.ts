@@ -22,12 +22,55 @@ import type {
   UserRole,
 } from './types';
 
-let inMemoryToken: string | null = null;
+const AUTH_TOKEN_STORAGE_KEY = 'gplus_auth_token';
+
+function readStoredAuthToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const ls = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+    if (ls && ls.trim()) return ls.trim();
+  } catch {
+    // ignore restricted storage access in sandboxed frames
+  }
+  try {
+    const ss = window.sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+    if (ss && ss.trim()) return ss.trim();
+  } catch {
+    // ignore restricted storage access
+  }
+  return null;
+}
+
+function writeStoredAuthToken(token: string | null) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (token) {
+      window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+    } else {
+      window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore restricted storage access
+  }
+  try {
+    if (token) {
+      window.sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore restricted storage access
+  }
+}
+
+let inMemoryToken: string | null = readStoredAuthToken();
 type UnauthorizedHandler = (message: string) => void;
 let onUnauthorizedHandler: UnauthorizedHandler | null = null;
 
 export function setAuthToken(token: string | null) {
-  inMemoryToken = token;
+  const clean = token && token.trim() ? token.trim() : null;
+  inMemoryToken = clean;
+  writeStoredAuthToken(clean);
 }
 
 export function getAuthToken(): string | null {
@@ -93,7 +136,7 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
           path.startsWith('/api/auth/setup') ||
           path.startsWith('/api/auth/status');
         if (res.status === 401 && !isAuthRoute && inMemoryToken) {
-          inMemoryToken = null;
+          setAuthToken(null);
           onUnauthorizedHandler?.(errMsg);
         }
         throw new Error(errMsg);
