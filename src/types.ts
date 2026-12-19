@@ -171,6 +171,7 @@ export interface WatchlistPostItem {
   dueNow: boolean;
   nextCheckAt: string | null;
   watchHistory: WatchlistSnapshotPoint[];
+  comments?: PostComment[];
   latestComment?: {
     authorName: string;
     content: string;

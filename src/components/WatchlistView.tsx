@@ -180,7 +180,7 @@ function WatchlistCommentsPanel({
   const [onlyNewSincePin, setOnlyNewSincePin] = useState(false);
   const [showAll, setShowAll] = useState(false);
 
-  const comments = entry?.comments ?? [];
+  const comments = entry?.comments ?? item.comments ?? [];
   const watchStartedMs = item.isWatchlisted && item.watchStartedAt ? Date.parse(item.watchStartedAt) : 0;
 
   const isCommentNew = useCallback(
@@ -217,9 +217,8 @@ function WatchlistCommentsPanel({
           <span className="font-semibold text-slate-800 inline-flex items-center gap-1.5">
             <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
             <span>
-              ความคิดเห็นทั้งหมด ({entry ? entry.capturedComments : item.capturedComments}
-              {(entry?.expectedComments ?? item.engagementMetrics.comments) >
-              (entry ? entry.capturedComments : item.capturedComments)
+              ความคิดเห็นที่ดึงได้ ({comments.length}
+              {(entry?.expectedComments ?? item.engagementMetrics.comments) > comments.length
                 ? ` / ต้นทาง ${entry?.expectedComments ?? item.engagementMetrics.comments}`
                 : ''}{' '}
               รายการ)
@@ -452,12 +451,14 @@ export function WatchlistView({
   }, []);
 
   const toggleComments = useCallback(
-    (postDbId: string) => {
-      const nextOpen = !expandedIdsRef.current[postDbId];
-      expandedIdsRef.current = { ...expandedIdsRef.current, [postDbId]: nextOpen };
-      setExpandedCommentIds((prev) => ({ ...prev, [postDbId]: nextOpen }));
-      if (nextOpen && !commentsCache[postDbId] && !commentsLoading[postDbId]) {
-        void loadCommentsForPost(postDbId);
+    (item: WatchlistPostItem) => {
+      const currentComments = commentsCache[item.id]?.comments ?? item.comments ?? [];
+      const currentlyOpen = expandedIdsRef.current[item.id] ?? currentComments.length <= 2;
+      const nextOpen = !currentlyOpen;
+      expandedIdsRef.current = { ...expandedIdsRef.current, [item.id]: nextOpen };
+      setExpandedCommentIds((prev) => ({ ...prev, [item.id]: nextOpen }));
+      if (nextOpen && !commentsCache[item.id] && !item.comments && !commentsLoading[item.id]) {
+        void loadCommentsForPost(item.id);
       }
     },
     [commentsCache, commentsLoading, loadCommentsForPost]
@@ -710,7 +711,11 @@ export function WatchlistView({
           </div>
         ) : (
           <div className="divide-y divide-slate-200">
-            {watchlisted.map((item) => (
+            {watchlisted.map((item) => {
+              const itemComments = commentsCache[item.id]?.comments ?? item.comments ?? [];
+              const itemCommentCount = itemComments.length || item.capturedComments;
+              const isExpanded = expandedCommentIds[item.id] ?? itemComments.length <= 2;
+              return (
               <article key={item.id} className="p-5 space-y-3 hover:bg-slate-50/40 transition-colors">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
@@ -821,10 +826,10 @@ export function WatchlistView({
                 </div>
 
                 {/* Latest comment preview */}
-                {item.latestComment && !expandedCommentIds[item.id] && (
+                {item.latestComment && !isExpanded && (
                   <button
                     type="button"
-                    onClick={() => toggleComments(item.id)}
+                    onClick={() => toggleComments(item)}
                     className="w-full text-left bg-slate-50/80 hover:bg-slate-100/80 border border-slate-200/80 rounded-lg px-3 py-2 text-xs transition-colors cursor-pointer"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-0.5">
@@ -844,6 +849,39 @@ export function WatchlistView({
                   </button>
                 )}
 
+                {/* Inline comments toggle & thread (same as Dashboard) */}
+                {(itemCommentCount > 0 || isExpanded) && (
+                  <div className="pt-2 border-t border-slate-100 space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => toggleComments(item)}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 cursor-pointer"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
+                      <span>ความคิดเห็นที่ดึงได้ ({itemCommentCount} รายการ)</span>
+                      {isExpanded ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+
+                    {isExpanded && (
+                      <WatchlistCommentsPanel
+                        item={item}
+                        entry={commentsCache[item.id]}
+                        loading={Boolean(commentsLoading[item.id])}
+                        error={commentsError[item.id]}
+                        canEdit={canEdit}
+                        isSyncTriggering={isSyncTriggering}
+                        onReload={() => void loadCommentsForPost(item.id)}
+                        onTriggerSync={onTriggerWatchlistSync}
+                        onOpenLightbox={openLightbox}
+                      />
+                    )}
+                  </div>
+                )}
+
                 {/* Metrics + Sparkline + Actions */}
                 <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
                   <div className="flex flex-wrap items-center gap-5">
@@ -857,13 +895,13 @@ export function WatchlistView({
                       </span>
                       <button
                         type="button"
-                        onClick={() => toggleComments(item.id)}
+                        onClick={() => toggleComments(item)}
                         className="inline-flex items-center gap-1 hover:text-blue-700 cursor-pointer"
-                        title="คลิกเพื่ออ่านความคิดเห็นทั้งหมด"
+                        title="คลิกเพื่อเปิด/ปิดความคิดเห็นทั้งหมด"
                       >
                         <MessageSquare className="w-3.5 h-3.5 text-slate-400" />
                         <span className="underline decoration-slate-300 underline-offset-2">
-                          {item.capturedComments}/{item.engagementMetrics.comments}
+                          {itemCommentCount}/{item.engagementMetrics.comments}
                         </span>
                         {item.deltaComments > 0 && (
                           <span className="text-emerald-700 font-semibold">(+{item.deltaComments})</span>
@@ -881,23 +919,6 @@ export function WatchlistView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-3 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => toggleComments(item.id)}
-                      className="inline-flex items-center gap-1 text-blue-700 hover:text-blue-900 font-medium cursor-pointer"
-                    >
-                      <MessageSquare className="w-3.5 h-3.5" />
-                      <span>
-                        {expandedCommentIds[item.id]
-                          ? 'ซ่อนคอมเมนต์'
-                          : `อ่านคอมเมนต์ (${item.capturedComments})`}
-                      </span>
-                      {expandedCommentIds[item.id] ? (
-                        <ChevronUp className="w-3.5 h-3.5" />
-                      ) : (
-                        <ChevronDown className="w-3.5 h-3.5" />
-                      )}
-                    </button>
                     {item.watchLastCheckedAt && (
                       <span className="text-slate-400 font-mono">
                         ตรวจล่าสุด{' '}
@@ -940,22 +961,9 @@ export function WatchlistView({
                     )}
                   </div>
                 </div>
-
-                {expandedCommentIds[item.id] && (
-                  <WatchlistCommentsPanel
-                    item={item}
-                    entry={commentsCache[item.id]}
-                    loading={Boolean(commentsLoading[item.id])}
-                    error={commentsError[item.id]}
-                    canEdit={canEdit}
-                    isSyncTriggering={isSyncTriggering}
-                    onReload={() => void loadCommentsForPost(item.id)}
-                    onTriggerSync={onTriggerWatchlistSync}
-                    onOpenLightbox={openLightbox}
-                  />
-                )}
               </article>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>
@@ -978,7 +986,11 @@ export function WatchlistView({
           <div className="p-8 text-center text-sm text-slate-500">ไม่พบโพสต์แนะนำเพิ่มเติมในขณะนี้</div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {trending.map((item) => (
+            {trending.map((item) => {
+              const itemComments = commentsCache[item.id]?.comments ?? item.comments ?? [];
+              const itemCommentCount = itemComments.length || item.capturedComments;
+              const isExpanded = expandedCommentIds[item.id] ?? itemComments.length <= 2;
+              return (
               <div
                 key={item.id}
                 className="p-4 space-y-3 hover:bg-slate-50/50 transition-colors"
@@ -1011,10 +1023,10 @@ export function WatchlistView({
                       <span>{item.engagementMetrics.likes} ไลก์</span>
                       <button
                         type="button"
-                        onClick={() => toggleComments(item.id)}
+                        onClick={() => toggleComments(item)}
                         className="text-blue-700 hover:text-blue-900 underline decoration-blue-200 underline-offset-2 cursor-pointer"
                       >
-                        {item.capturedComments}/{item.engagementMetrics.comments} คอมเมนต์
+                        {itemCommentCount}/{item.engagementMetrics.comments} คอมเมนต์
                       </button>
                       <span>{item.engagementMetrics.shares} แชร์</span>
                     </div>
@@ -1023,14 +1035,14 @@ export function WatchlistView({
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() => toggleComments(item.id)}
+                      onClick={() => toggleComments(item)}
                       className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg cursor-pointer whitespace-nowrap"
                     >
                       <MessageSquare className="w-3.5 h-3.5" />
                       <span>
-                        {expandedCommentIds[item.id]
+                        {isExpanded
                           ? 'ซ่อนคอมเมนต์'
-                          : `อ่านคอมเมนต์ (${item.capturedComments})`}
+                          : `ความคิดเห็น (${itemCommentCount})`}
                       </span>
                     </button>
                     <a
@@ -1060,7 +1072,7 @@ export function WatchlistView({
                   </div>
                 </div>
 
-                {expandedCommentIds[item.id] && (
+                {isExpanded && (
                   <WatchlistCommentsPanel
                     item={item}
                     entry={commentsCache[item.id]}
@@ -1074,7 +1086,8 @@ export function WatchlistView({
                   />
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

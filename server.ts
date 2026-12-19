@@ -2019,6 +2019,7 @@ function toWatchlistPostItem(post: FbPost, nowMs: number) {
     dueNow,
     nextCheckAt: isWatchlisted ? new Date(nextCheckMs).toISOString() : null,
     watchHistory: Array.isArray(post.watchHistory) ? post.watchHistory : [],
+    comments: sortedComments,
     latestComment: newestComment
       ? {
           authorName: newestComment.authorName,
