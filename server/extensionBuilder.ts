@@ -1354,6 +1354,49 @@ function reconcilePostAndCommentTimestamps(post) {
   };
 }
 
+const lastDeepPostDiagnostics = new Map();
+
+function recordDeepPostDiagnostic(postId, diag) {
+  const key = String(postId || '').trim();
+  if (!key || !diag) return;
+  if (lastDeepPostDiagnostics.size >= 50) {
+    const firstKey = lastDeepPostDiagnostics.keys().next().value;
+    if (firstKey !== undefined) lastDeepPostDiagnostics.delete(firstKey);
+  }
+  lastDeepPostDiagnostics.set(key, diag);
+}
+
+function formatDeepPostDiagnostic(diag) {
+  if (!diag) return '';
+  const cap = Number(diag.capturedCount) || 0;
+  const exp = Number(diag.expectedCount) || 0;
+  const domCnt = Number(diag.domCommentsCount) || 0;
+  const remBtn = Number(diag.remainingExpandButtons) || 0;
+  const base = exp > 0 ? 'ดึงได้ ' + cap + '/' + exp + ' คอมเมนต์' : 'ดึงได้ ' + cap + ' คอมเมนต์';
+  if (exp > 0 && cap >= exp && remBtn === 0 && !diag.activeNonAllFilter) {
+    return base + ' · ครบถ้วน';
+  }
+  if (diag.activeNonAllFilter) {
+    const filterName = diag.activeFilterLabel || 'ไม่ใช่ความคิดเห็นทั้งหมด';
+    return base + ' · ตัวกรองยังเป็น "' + filterName + '"';
+  }
+  if (remBtn > 0) {
+    return base + ' · พบปุ่มขยายคอมเมนต์/การตอบกลับค้าง ' + remBtn + ' ปุ่ม';
+  }
+  if (exp > cap && domCnt > cap) {
+    return base + ' · พบในหน้าโพสต์ ' + domCnt + ' รายการแต่ซ้ำ/อ่านไม่ครบ ' + (domCnt - cap) + ' รายการ';
+  }
+  if (exp > cap) {
+    return (
+      base +
+      ' · Facebook แสดงในหน้าโพสต์จริงเพียง ' +
+      domCnt +
+      ' รายการ (ส่วนที่เหลืออาจเป็นสแปม/ถูกซ่อน/ลบ/รออนุมัติ)'
+    );
+  }
+  return base;
+}
+
 async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
   throwIfAborted(shouldAbort);
   if (!isDeepFetchablePostUrl(post.postUrl)) return null;
@@ -1731,6 +1774,15 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
     ((finalExpected > 0 && bestCommentsMap.size >= finalExpected) ||
       (finalExpected === 0 && bestCommentsMap.size === 0 && noNewScrollSteps >= 2) ||
       (finalExpected === 0 && bestCommentsMap.size > 0 && noNewScrollSteps >= 3));
+
+  recordDeepPostDiagnostic(post.postId, {
+    expectedCount: finalExpected,
+    capturedCount: bestCommentsMap.size,
+    domCommentsCount: verifyInfo ? Number(verifyInfo.domCommentsCount) || 0 : bestCommentsMap.size,
+    remainingExpandButtons: verifyInfo ? Number(verifyInfo.remainingExpandButtons) || 0 : 0,
+    activeNonAllFilter: Boolean(verifyInfo && verifyInfo.activeNonAllFilter),
+    activeFilterLabel: verifyInfo && verifyInfo.activeFilterLabel ? String(verifyInfo.activeFilterLabel) : ''
+  });
 
   return reconcilePostAndCommentTimestamps({
     ...bestPost,
@@ -3576,25 +3628,32 @@ async function runWatchlistSync(forceAll = false, targetPostId = null, overrideW
 
       const poolRes = await runDeepCommentPool(cfg, tasks, scraperSession, shouldAbort, winCount);
       throwIfAborted(shouldAbort);
+      const singleDiag =
+        watchPosts.length === 1 ? lastDeepPostDiagnostics.get(String(watchPosts[0].postId || '').trim()) || null : null;
+      const singleDiagText = singleDiag ? formatDeepPostDiagnostic(singleDiag) : '';
+      const summaryText =
+        watchPosts.length === 1 && singleDiagText
+          ? 'อัปเดตโพสต์ ' + (watchPosts[0].groupName || 'Facebook') + ' · ' + singleDiagText
+          : 'อัปเดตโพสต์ที่ติดตาม ' +
+            watchPosts.length +
+            ' โพสต์ (อัปเดต ' +
+            (poolRes.updated || 0) +
+            ' / +ใหม่ ' +
+            (poolRes.inserted || 0) +
+            ')';
       await chrome.storage.local.set({
         syncState: 'idle',
         syncProgress: '',
         lastSyncAt: new Date().toISOString(),
-        lastSyncSummary:
-          'อัปเดตโพสต์ที่ติดตาม ' +
-          watchPosts.length +
-          ' โพสต์ (อัปเดต ' +
-          (poolRes.updated || 0) +
-          ' / +ใหม่ ' +
-          (poolRes.inserted || 0) +
-          ')',
+        lastSyncSummary: summaryText,
         lastError: ''
       });
       return {
         ok: true,
         syncedCount: watchPosts.length,
         inserted: poolRes.inserted || 0,
-        updated: poolRes.updated || 0
+        updated: poolRes.updated || 0,
+        diagnostic: singleDiagText || undefined
       };
     } catch (err) {
       if (err && err.isSyncAborted) {
@@ -6011,35 +6070,37 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const COMMENT_ONLY_NOUN =
     '(?:ความคิดเห็น|ความเห็น|comments?)';
   const COMMENT_EXPANDER_SUFFIX =
-    '(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|ทั้งหมด|ทั้ง\\\\s*\\\\d+|ที่ซ่อนอยู่|ที่ถูกซ่อน|ที่เหลือ|ที่อาจเป็นสแปม|ของ\\\\s+.+|จาก\\\\s+.+|อีก\\\\s*\\\\d*(?:\\\\s*(?:รายการ|ข้อความ|ครั้ง))?|\\\\(\\\\d+\\\\))';
+    '(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|อื่น(?:\\\\s*ๆ)?(?:\\\\s*อีก)?(?:\\\\s*\\\\d+(?:\\\\s*(?:รายการ|ข้อความ|ครั้ง))?)?|ทั้งหมด|ทั้ง\\\\s*\\\\d+|ที่ซ่อนอยู่|ที่ถูกซ่อน|ที่เหลือ|ที่อาจเป็นสแปม|ที่น่าจะเป็นสแปม|อาจเป็นสแปม|ที่เกี่ยวข้องน้อยที่สุด|ที่ถูกกรอง(?:ออก)?|ที่ถูกจำกัด|ของ\\\\s+.+|จาก\\\\s+.+|อีก\\\\s*\\\\d*(?:\\\\s*(?:รายการ|ข้อความ|ครั้ง))?|\\\\(\\\\d+\\\\))';
 
   const EXPAND_CONTROL_RE = new RegExp(
     '(?:' +
-      '(?:ดู|แสดง|โหลด)(?:อีก\\\\s*)?\\\\d*\\\\s*(?:รายการ|ข้อความ|ครั้ง|ทั้งหมด|ทั้ง)?\\\\s*' + REPLY_ONLY_NOUN + '(?:\\\\s*(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|ทั้งหมด|ทั้ง|ของ|จาก|อีก|รายการ|ข้อความ|ครั้ง|ที่ซ่อนอยู่|\\\\d+|\\\\(\\\\d+\\\\)))*' +
+      '(?:ดู|แสดง|โหลด)(?:อีก\\\\s*)?\\\\d*\\\\s*(?:รายการ|ข้อความ|ครั้ง|ทั้งหมด|ทั้ง)?\\\\s*' + REPLY_ONLY_NOUN + '(?:\\\\s*(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|อื่น(?:\\\\s*ๆ)?|ทั้งหมด|ทั้ง|ของ|จาก|อีก|รายการ|ข้อความ|ครั้ง|ที่ซ่อนอยู่|ที่ถูกซ่อน|\\\\d+|\\\\(\\\\d+\\\\)))*' +
       '|' +
       '(?:ดู|แสดง|โหลด)(?:อีก\\\\s*)?\\\\d+\\\\s*(?:รายการ|ข้อความ|ครั้ง)?\\\\s*' + COMMENT_ONLY_NOUN + '(?:\\\\s*' + COMMENT_EXPANDER_SUFFIX + ')*' +
       '|' +
-      '(?:ดู|แสดง|โหลด)(?:อีก\\\\s*)?(?:ทั้งหมด\\\\s*)?' + COMMENT_ONLY_NOUN + '(?:\\\\s*(?:อีก|ทั้งหมด|ทั้ง))?\\\\s*\\\\d+\\\\s*(?:รายการ|ข้อความ|ครั้ง|\\\\(\\\\d+\\\\))?' +
+      '(?:ดู|แสดง|โหลด)(?:อีก\\\\s*)?(?:ทั้งหมด\\\\s*)?' + COMMENT_ONLY_NOUN + '(?:\\\\s*(?:อีก|อื่น(?:\\\\s*ๆ)?|ทั้งหมด|ทั้ง))*\\\\s*\\\\d+\\\\s*(?:รายการ|ข้อความ|ครั้ง|\\\\(\\\\d+\\\\))?' +
       '|' +
       '(?:ดู|แสดง|โหลด)(?:อีก\\\\s*)?(?:ทั้งหมด|ทั้ง)\\\\s*\\\\d*\\\\s*(?:รายการ|ข้อความ)?\\\\s*' + COMMENT_ONLY_NOUN +
       '|' +
+      '(?:ดู|แสดง|โหลด)(?:ทั้งหมด|ทั้ง)\\\\s*(?:\\\\(\\\\d+\\\\)|\\\\d+\\\\s*(?:รายการ|ข้อความ|ครั้ง))' +
+      '|' +
       '(?:ดู|แสดง|โหลด)(?:อีก\\\\s*)?\\\\d*\\\\s*(?:ทั้งหมด\\\\s*\\\\d*\\\\s*|ทั้ง\\\\s*\\\\d*\\\\s*)?' + COMMENT_ONLY_NOUN + '\\\\s*' + COMMENT_EXPANDER_SUFFIX +
       '|' +
-      '\\\\d+\\\\s*(?:รายการ|ข้อความ)?\\\\s*' + COMMENT_ONLY_NOUN + '\\\\s*(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|ที่ถูกซ่อน|ที่ซ่อนอยู่|ที่เหลือ|ที่อาจเป็นสแปม)' +
+      '\\\\d+\\\\s*(?:รายการ|ข้อความ)?\\\\s*' + COMMENT_ONLY_NOUN + '\\\\s*(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|อื่น(?:\\\\s*ๆ)?(?:\\\\s*อีก)?|ที่ถูกซ่อน|ที่ซ่อนอยู่|ที่เหลือ|ที่อาจเป็นสแปม|ที่น่าจะเป็นสแปม|ที่ถูกกรอง(?:ออก)?|ที่เกี่ยวข้องน้อยที่สุด)' +
       '|' +
-      '(?:ดู|แสดง)(?:อีก\\\\s*)?\\\\d+\\\\s*(?:รายการ|ข้อความ|ครั้ง)?(?:\\\\s*(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|ทั้งหมด))?' +
+      '(?:ดู|แสดง)(?:อีก\\\\s*)?\\\\d+\\\\s*(?:รายการ|ข้อความ|ครั้ง)?(?:\\\\s*(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|อื่น(?:\\\\s*ๆ)?|ทั้งหมด))?' +
       '|' +
-      '\\\\d+\\\\s*(?:รายการตอบกลับ|การตอบกลับ|ข้อความตอบกลับ|คำตอบ|ตอบกลับ|more\\\\s+comments?|more\\\\s+repl(?:y|ies)|repl(?:y|ies))(?:\\\\s*(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|ทั้งหมด))?' +
+      '\\\\d+\\\\s*(?:รายการตอบกลับ|การตอบกลับ|ข้อความตอบกลับ|คำตอบ|ตอบกลับ|more\\\\s+comments?|other\\\\s+comments?|more\\\\s+repl(?:y|ies)|other\\\\s+repl(?:y|ies)|repl(?:y|ies))(?:\\\\s*(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|อื่น(?:\\\\s*ๆ)?|ทั้งหมด))?' +
       '|' +
       '(?:ตอบกลับ|ได้ตอบกลับ)(?:แล้ว|ความคิดเห็นนี้)?\\\\s*(?:[·•]\\\\s*)?(?:\\\\d+\\\\s*(?:รายการตอบกลับ|การตอบกลับ|ข้อความตอบกลับ|คำตอบ|ข้อความ|รายการ|ตอบกลับ)|(?:ดู|แสดง)\\\\s*(?:รายการตอบกลับ|การตอบกลับ|ข้อความตอบกลับ|คำตอบ|ตอบกลับ))' +
       '|' +
       '.+\\\\s+(?:ได้ตอบกลับ|ตอบกลับแล้ว)(?:\\\\s*[·•]\\\\s*\\\\d+.*)?$' +
       '|' +
-      '(?:(?:ความคิดเห็น|ความเห็น)(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|ที่ถูกซ่อน|ที่ซ่อนอยู่|ที่อาจเป็นสแปม)(?:\\\\s*\\\\d+(?:\\\\s*รายการ)?)?|(?:การตอบกลับ|รายการตอบกลับ|ข้อความตอบกลับ|คำตอบ)(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|ทั้งหมด|ที่ถูกซ่อน|ที่ซ่อนอยู่|ที่อาจเป็นสแปม)(?:\\\\s*\\\\d+(?:\\\\s*รายการ)?)?)' +
+      '(?:(?:ความคิดเห็น|ความเห็น)(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|อื่น(?:\\\\s*ๆ)?(?:\\\\s*อีก)?|ที่ถูกซ่อน|ที่ซ่อนอยู่|ที่อาจเป็นสแปม|ที่น่าจะเป็นสแปม|ที่ถูกกรอง(?:ออก)?|ที่เกี่ยวข้องน้อยที่สุด)(?:\\\\s*\\\\d+(?:\\\\s*รายการ)?)?|(?:การตอบกลับ|รายการตอบกลับ|ข้อความตอบกลับ|คำตอบ)(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|อื่น(?:\\\\s*ๆ)?(?:\\\\s*อีก)?|ทั้งหมด|ที่ถูกซ่อน|ที่ซ่อนอยู่|ที่อาจเป็นสแปม|ที่น่าจะเป็นสแปม)(?:\\\\s*\\\\d+(?:\\\\s*รายการ)?)?)' +
       '|' +
-      '(?:View|See|Show|Load)\\\\s+(?:(?:previous|all(?:\\\\s+\\\\d+)?|more|hidden|spam|\\\\d+(?:\\\\s+(?:more|previous|hidden|of\\\\s+\\\\d+))?)\\\\s*)?(?:more\\\\s+)?(?:comments?|repl(?:y|ies))(?:\\\\s+to\\\\s+.+|\\\\s*\\\\(\\\\d+\\\\))?' +
+      '(?:View|See|Show|Load)\\\\s+(?:(?:previous|all(?:\\\\s+\\\\d+)?|more|other|hidden|filtered|potentially\\\\s+spam|spam|\\\\d+(?:\\\\s+(?:more|other|previous|hidden|of\\\\s+\\\\d+))?)\\\\s*)?(?:(?:more|other)\\\\s+)?(?:comments?|repl(?:y|ies))(?:\\\\s+to\\\\s+.+|\\\\s*\\\\(\\\\d+\\\\))?' +
       '|' +
-      '(?:\\\\d+\\\\s+)?(?:More|Previous|Hidden|Spam)\\\\s+(?:comments?|repl(?:y|ies))' +
+      '(?:\\\\d+\\\\s+)?(?:More|Other|Previous|Hidden|Filtered|Spam|Potentially\\\\s+spam)\\\\s+(?:comments?|repl(?:y|ies))' +
       '|' +
       '(?:คลิกเพื่อดู|กดดู)\\\\s*(?:ความคิดเห็น|ความเห็น|การตอบกลับ|รายการตอบกลับ|คำตอบ).*?' +
       '|' +
@@ -7710,6 +7771,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     );
     let remainingExpandButtons = 0;
     let activeNonAllFilter = false;
+    let activeFilterLabel = '';
 
     for (const btn of controls) {
       if (!isElementVisible(btn)) continue;
@@ -7720,10 +7782,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       if (COMMENT_FILTER_BTN_RE.test(eff) && !/^(?:ความคิดเห็นทั้งหมด|ความเห็นทั้งหมด|All comments)$/i.test(eff)) {
         activeNonAllFilter = true;
+        if (!activeFilterLabel) activeFilterLabel = eff.replace(/[▾▼]/g, '').trim().slice(0, 60);
         continue;
       }
       if (/^(?:ใหม่ล่าสุด|ล่าสุด|Newest|Most recent)(?:\\s*[▾▼])?(?:\\s*(?:แสดง|ระบบ|ค่าเริ่มต้น|โดย|Including).*)?$/i.test(eff) && exp > cap) {
         activeNonAllFilter = true;
+        if (!activeFilterLabel) activeFilterLabel = eff.replace(/[▾▼]/g, '').trim().slice(0, 60);
         continue;
       }
       if (isActiveFilterDropdownControl(btn, txt, aria)) continue;
@@ -7749,6 +7813,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       complete,
       remainingExpandButtons,
       activeNonAllFilter,
+      activeFilterLabel,
       domCommentsCount,
       expectedCount: exp,
       capturedCount: cap
