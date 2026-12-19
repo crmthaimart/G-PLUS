@@ -1,20 +1,34 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   Clock,
   ExternalLink,
   Flame,
+  Image as ImageIcon,
   MessageSquare,
   Pin,
   PinOff,
   RefreshCw,
   Search,
   Share2,
+  Smile,
   ThumbsUp,
+  X,
 } from 'lucide-react';
-import { fetchWatchlist, updatePostWatchlist } from '../api';
-import type { GroupType, WatchlistPostItem, WatchlistResponse } from '../types';
+import { fetchPostComments, fetchWatchlist, updatePostWatchlist } from '../api';
+import type {
+  GroupType,
+  PostComment,
+  PostCommentsResponse,
+  WatchlistPostItem,
+  WatchlistResponse,
+} from '../types';
+import { filterDisplayMediaUrls, parseMediaDisplayUrl } from '../utils/mediaDisplay';
 
 interface WatchlistViewProps {
   canEdit: boolean;
@@ -70,6 +84,326 @@ function CommentSparkline({ points }: { points: WatchlistPostItem['watchHistory'
   );
 }
 
+interface LightboxItem {
+  url: string;
+  kind: 'รูปภาพคอมเมนต์' | 'สติกเกอร์';
+  caption: string;
+}
+
+function CommentMediaThumb({
+  url,
+  alt,
+  isSticker = false,
+  sizeClass = 'w-20 h-16',
+  onOpen,
+}: {
+  url: string;
+  alt: string;
+  isSticker?: boolean;
+  sizeClass?: string;
+  onOpen: () => void;
+}) {
+  const [failed, setFailed] = useState(false);
+  const display = useMemo(() => parseMediaDisplayUrl(url), [url]);
+
+  if (display.isJunk) return null;
+
+  if (failed) {
+    return (
+      <div
+        className={`${sizeClass} rounded-lg border border-slate-200 bg-slate-100 flex flex-col items-center justify-center text-slate-400 text-[10px] gap-1 shrink-0`}
+      >
+        {isSticker ? <Smile className="w-4 h-4" /> : <ImageIcon className="w-4 h-4" />}
+        <span>{isSticker ? 'สติกเกอร์' : 'รูปภาพ'}</span>
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className={`block ${sizeClass} rounded-lg overflow-hidden border border-slate-200 ${
+        isSticker ? 'bg-white p-1' : 'bg-slate-100'
+      } hover:border-blue-500 transition-colors shrink-0 cursor-pointer`}
+      title="คลิกเพื่อดูขนาดเต็ม"
+    >
+      {display.isSprite ? (
+        <div className="relative w-full h-full overflow-hidden">
+          <img
+            src={display.cleanUrl}
+            alt={alt}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            onError={() => setFailed(true)}
+            className={`max-w-none block ${display.wClass} ${display.hClass} object-fill`}
+          />
+        </div>
+      ) : (
+        <img
+          src={display.cleanUrl}
+          alt={alt}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          className={`w-full h-full ${isSticker ? 'object-contain' : 'object-cover'}`}
+        />
+      )}
+    </button>
+  );
+}
+
+function WatchlistCommentsPanel({
+  item,
+  entry,
+  loading,
+  error,
+  canEdit,
+  isSyncTriggering,
+  onReload,
+  onTriggerSync,
+  onOpenLightbox,
+}: {
+  item: WatchlistPostItem;
+  entry?: PostCommentsResponse;
+  loading: boolean;
+  error?: string;
+  canEdit: boolean;
+  isSyncTriggering: boolean;
+  onReload: () => void;
+  onTriggerSync?: (postId: string, label?: string) => Promise<void> | void;
+  onOpenLightbox: (items: LightboxItem[], startIndex: number) => void;
+}) {
+  const [commentQuery, setCommentQuery] = useState('');
+  const [onlyNewSincePin, setOnlyNewSincePin] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+
+  const comments = entry?.comments ?? [];
+  const watchStartedMs = item.isWatchlisted && item.watchStartedAt ? Date.parse(item.watchStartedAt) : 0;
+
+  const isCommentNew = useCallback(
+    (cmt: PostComment) => {
+      if (!watchStartedMs || Number.isNaN(watchStartedMs)) return false;
+      const seenMs = Date.parse(cmt.firstSeenAt || cmt.createdAt || '');
+      return !Number.isNaN(seenMs) && seenMs >= watchStartedMs;
+    },
+    [watchStartedMs]
+  );
+
+  const newSincePinCount = useMemo(
+    () => (watchStartedMs > 0 ? comments.filter(isCommentNew).length : 0),
+    [comments, isCommentNew, watchStartedMs]
+  );
+
+  const filteredComments = useMemo(() => {
+    const q = commentQuery.trim().toLowerCase();
+    return comments.filter((cmt) => {
+      if (onlyNewSincePin && !isCommentNew(cmt)) return false;
+      if (!q) return true;
+      return `${cmt.authorName} ${cmt.content || ''}`.toLowerCase().includes(q);
+    });
+  }, [comments, commentQuery, onlyNewSincePin, isCommentNew]);
+
+  const visibleComments = !showAll && filteredComments.length > 25
+    ? filteredComments.slice(0, 25)
+    : filteredComments;
+
+  return (
+    <div className="pt-3 border-t border-slate-200 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-semibold text-slate-800 inline-flex items-center gap-1.5">
+            <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
+            <span>
+              ความคิดเห็นทั้งหมด ({entry ? entry.capturedComments : item.capturedComments}
+              {(entry?.expectedComments ?? item.engagementMetrics.comments) >
+              (entry ? entry.capturedComments : item.capturedComments)
+                ? ` / ต้นทาง ${entry?.expectedComments ?? item.engagementMetrics.comments}`
+                : ''}{' '}
+              รายการ)
+            </span>
+          </span>
+          <span className="text-[11px] text-slate-400">เรียงจากล่าสุดก่อน</span>
+          {newSincePinCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setOnlyNewSincePin((v) => !v)}
+              className={`text-[11px] font-medium cursor-pointer transition-colors ${
+                onlyNewSincePin
+                  ? 'text-amber-900 underline'
+                  : 'text-amber-700 hover:text-amber-900'
+              }`}
+            >
+              {onlyNewSincePin
+                ? `แสดงเฉพาะใหม่หลังปักหมุด (${newSincePinCount}) · คลิกเพื่อดูทั้งหมด`
+                : `· ใหม่หลังปักหมุด ${newSincePinCount} รายการ`}
+            </button>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={onReload}
+          disabled={loading}
+          className="inline-flex items-center gap-1 text-xs text-slate-600 hover:text-slate-900 cursor-pointer disabled:opacity-50"
+        >
+          <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+          <span>รีโหลดคอมเมนต์</span>
+        </button>
+      </div>
+
+      {comments.length > 5 && (
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={commentQuery}
+            onChange={(e) => setCommentQuery(e.target.value)}
+            placeholder="กรองความคิดเห็นด้วยชื่อผู้โพสต์หรือข้อความ..."
+            className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:bg-white focus:border-blue-600"
+          />
+        </div>
+      )}
+
+      {loading && !entry ? (
+        <div className="py-5 text-center text-xs text-slate-500">กำลังโหลดความคิดเห็น...</div>
+      ) : error ? (
+        <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-700 flex items-center justify-between gap-2">
+          <span>ไม่สามารถโหลดความคิดเห็นได้: {error}</span>
+          <button
+            type="button"
+            onClick={onReload}
+            className="font-medium underline shrink-0 cursor-pointer"
+          >
+            ลองใหม่
+          </button>
+        </div>
+      ) : comments.length === 0 ? (
+        <div className="py-4 px-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            {item.engagementMetrics.comments > 0
+              ? `ยังไม่มีข้อความคอมเมนต์ที่ดึงเก็บไว้ (ยอดบน Facebook ${item.engagementMetrics.comments} รายการ)`
+              : 'โพสต์นี้ยังไม่มีความคิดเห็น'}
+          </span>
+          {canEdit && onTriggerSync && item.engagementMetrics.comments > 0 && (
+            <button
+              type="button"
+              disabled={isSyncTriggering}
+              onClick={() => void onTriggerSync(item.postId, item.groupName)}
+              className="inline-flex items-center gap-1 text-amber-700 hover:text-amber-900 font-medium cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>ดึงคอมเมนต์ทันที</span>
+            </button>
+          )}
+        </div>
+      ) : filteredComments.length === 0 ? (
+        <div className="py-4 text-center text-xs text-slate-500">
+          ไม่พบความคิดเห็นที่ตรงกับเงื่อนไขการกรอง
+        </div>
+      ) : (
+        <div className="space-y-2 max-h-[480px] overflow-y-auto pr-1">
+          {visibleComments.map((cmt) => {
+            const isNew = isCommentNew(cmt);
+            const cleanMedia = filterDisplayMediaUrls(cmt.mediaUrls);
+            const cleanStickers = filterDisplayMediaUrls(cmt.stickerUrls);
+            const commentAssets: LightboxItem[] = [
+              ...cleanMedia.map((url, idx) => ({
+                url,
+                kind: 'รูปภาพคอมเมนต์' as const,
+                caption: `${cmt.authorName} · รูปภาพที่ ${idx + 1}`,
+              })),
+              ...cleanStickers.map((url, idx) => ({
+                url,
+                kind: 'สติกเกอร์' as const,
+                caption: `${cmt.authorName} · ${cmt.stickerLabels?.[idx] || 'สติกเกอร์'}`,
+              })),
+            ];
+            return (
+              <div
+                key={cmt.commentId}
+                className={`py-2.5 px-3 rounded-lg border space-y-1.5 ${
+                  isNew
+                    ? 'bg-amber-50/60 border-amber-200'
+                    : 'bg-slate-50 border-slate-200/80'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={cmt.authorUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold text-slate-900 hover:text-blue-700 hover:underline"
+                    >
+                      {cmt.authorName}
+                    </a>
+                    {isNew && (
+                      <span className="text-[10px] font-semibold text-amber-800">
+                        ใหม่หลังปักหมุด
+                      </span>
+                    )}
+                  </div>
+                  <span className="font-mono tabular-nums text-[11px] text-slate-400">
+                    {new Date(cmt.createdAt).toLocaleString('th-TH')}
+                  </span>
+                </div>
+
+                {cmt.content && (
+                  <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line">
+                    {cmt.content}
+                  </p>
+                )}
+
+                {(cleanMedia.length > 0 || cleanStickers.length > 0) && (
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    {cleanMedia.map((url, idx) => (
+                      <CommentMediaThumb
+                        key={`${cmt.commentId}-img-${idx}`}
+                        url={url}
+                        alt={`รูปภาพคอมเมนต์ของ ${cmt.authorName}`}
+                        sizeClass="w-20 h-16"
+                        onOpen={() => onOpenLightbox(commentAssets, idx)}
+                      />
+                    ))}
+                    {cleanStickers.map((url, idx) => (
+                      <div key={`${cmt.commentId}-stk-${idx}`} className="flex flex-col items-center gap-1">
+                        <CommentMediaThumb
+                          url={url}
+                          alt={cmt.stickerLabels?.[idx] || `สติกเกอร์ของ ${cmt.authorName}`}
+                          isSticker
+                          sizeClass="w-16 h-16"
+                          onOpen={() => onOpenLightbox(commentAssets, cleanMedia.length + idx)}
+                        />
+                        <span className="text-[10px] text-slate-500">
+                          {cmt.stickerLabels?.[idx] || 'สติกเกอร์'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+          {!showAll && filteredComments.length > 25 && (
+            <button
+              type="button"
+              onClick={() => setShowAll(true)}
+              className="w-full py-2 text-xs font-medium text-blue-700 bg-blue-50/70 hover:bg-blue-100/80 border border-blue-200 rounded-lg transition-colors cursor-pointer"
+            >
+              แสดงความคิดเห็นเพิ่มเติม (อีก {filteredComments.length - 25} รายการ · ทั้งหมด{' '}
+              {filteredComments.length})
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function WatchlistView({
   canEdit,
   syncCompletedTick = 0,
@@ -85,6 +419,73 @@ export function WatchlistView({
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'info' | 'error'; message: string } | null>(null);
+  const [expandedCommentIds, setExpandedCommentIds] = useState<Record<string, boolean>>({});
+  const expandedIdsRef = useRef<Record<string, boolean>>({});
+  const [commentsCache, setCommentsCache] = useState<Record<string, PostCommentsResponse>>({});
+  const [commentsLoading, setCommentsLoading] = useState<Record<string, boolean>>({});
+  const [commentsError, setCommentsError] = useState<Record<string, string>>({});
+  const [lightbox, setLightbox] = useState<{ items: LightboxItem[]; index: number } | null>(null);
+
+  useEffect(() => {
+    expandedIdsRef.current = expandedCommentIds;
+  }, [expandedCommentIds]);
+
+  const loadCommentsForPost = useCallback(async (postDbId: string) => {
+    setCommentsLoading((prev) => ({ ...prev, [postDbId]: true }));
+    setCommentsError((prev) => {
+      if (!prev[postDbId]) return prev;
+      const next = { ...prev };
+      delete next[postDbId];
+      return next;
+    });
+    try {
+      const res = await fetchPostComments(postDbId);
+      setCommentsCache((prev) => ({ ...prev, [postDbId]: res }));
+    } catch (err) {
+      setCommentsError((prev) => ({
+        ...prev,
+        [postDbId]: err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการโหลดข้อมูล',
+      }));
+    } finally {
+      setCommentsLoading((prev) => ({ ...prev, [postDbId]: false }));
+    }
+  }, []);
+
+  const toggleComments = useCallback(
+    (postDbId: string) => {
+      const nextOpen = !expandedIdsRef.current[postDbId];
+      expandedIdsRef.current = { ...expandedIdsRef.current, [postDbId]: nextOpen };
+      setExpandedCommentIds((prev) => ({ ...prev, [postDbId]: nextOpen }));
+      if (nextOpen && !commentsCache[postDbId] && !commentsLoading[postDbId]) {
+        void loadCommentsForPost(postDbId);
+      }
+    },
+    [commentsCache, commentsLoading, loadCommentsForPost]
+  );
+
+  const openLightbox = useCallback((items: LightboxItem[], startIndex: number) => {
+    if (items.length === 0) return;
+    setLightbox({ items, index: Math.max(0, Math.min(startIndex, items.length - 1)) });
+  }, []);
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightbox(null);
+      if (e.key === 'ArrowRight') {
+        setLightbox((prev) =>
+          prev ? { ...prev, index: (prev.index + 1) % prev.items.length } : null
+        );
+      }
+      if (e.key === 'ArrowLeft') {
+        setLightbox((prev) =>
+          prev ? { ...prev, index: (prev.index - 1 + prev.items.length) % prev.items.length } : null
+        );
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightbox]);
 
   const loadData = useCallback(
     async (signal?: AbortSignal) => {
@@ -93,6 +494,12 @@ export function WatchlistView({
         const res = await fetchWatchlist(search, signal);
         setData(res);
         onWatchCountChange?.(res.summary.activeWatchCount);
+        const openIds = Object.keys(expandedIdsRef.current).filter((id) => expandedIdsRef.current[id]);
+        if (openIds.length > 0) {
+          for (const id of openIds) {
+            void loadCommentsForPost(id);
+          }
+        }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         setFeedback({
@@ -103,7 +510,7 @@ export function WatchlistView({
         setLoading(false);
       }
     },
-    [search, onWatchCountChange]
+    [search, onWatchCountChange, loadCommentsForPost]
   );
 
   useEffect(() => {
@@ -413,6 +820,30 @@ export function WatchlistView({
                   )}
                 </div>
 
+                {/* Latest comment preview */}
+                {item.latestComment && !expandedCommentIds[item.id] && (
+                  <button
+                    type="button"
+                    onClick={() => toggleComments(item.id)}
+                    className="w-full text-left bg-slate-50/80 hover:bg-slate-100/80 border border-slate-200/80 rounded-lg px-3 py-2 text-xs transition-colors cursor-pointer"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-0.5">
+                      <span className="font-medium text-slate-800">
+                        คอมเมนต์ล่าสุด · {item.latestComment.authorName}
+                      </span>
+                      <span className="font-mono tabular-nums text-[11px] text-slate-400">
+                        {new Date(item.latestComment.createdAt).toLocaleString('th-TH')}
+                      </span>
+                    </div>
+                    <p className="text-slate-600 line-clamp-2">
+                      {item.latestComment.content ||
+                        (item.latestComment.mediaCount > 0 || item.latestComment.stickerCount > 0
+                          ? `[แนบ ${item.latestComment.mediaCount} รูปภาพ · ${item.latestComment.stickerCount} สติกเกอร์]`
+                          : 'ไม่มีข้อความ')}
+                    </p>
+                  </button>
+                )}
+
                 {/* Metrics + Sparkline + Actions */}
                 <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
                   <div className="flex flex-wrap items-center gap-5">
@@ -424,15 +855,20 @@ export function WatchlistView({
                           <span className="text-emerald-700 font-semibold">(+{item.deltaLikes})</span>
                         )}
                       </span>
-                      <span className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => toggleComments(item.id)}
+                        className="inline-flex items-center gap-1 hover:text-blue-700 cursor-pointer"
+                        title="คลิกเพื่ออ่านความคิดเห็นทั้งหมด"
+                      >
                         <MessageSquare className="w-3.5 h-3.5 text-slate-400" />
-                        <span>
+                        <span className="underline decoration-slate-300 underline-offset-2">
                           {item.capturedComments}/{item.engagementMetrics.comments}
                         </span>
                         {item.deltaComments > 0 && (
                           <span className="text-emerald-700 font-semibold">(+{item.deltaComments})</span>
                         )}
-                      </span>
+                      </button>
                       <span className="inline-flex items-center gap-1">
                         <Share2 className="w-3.5 h-3.5 text-slate-400" />
                         <span>{item.engagementMetrics.shares}</span>
@@ -445,6 +881,23 @@ export function WatchlistView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => toggleComments(item.id)}
+                      className="inline-flex items-center gap-1 text-blue-700 hover:text-blue-900 font-medium cursor-pointer"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>
+                        {expandedCommentIds[item.id]
+                          ? 'ซ่อนคอมเมนต์'
+                          : `อ่านคอมเมนต์ (${item.capturedComments})`}
+                      </span>
+                      {expandedCommentIds[item.id] ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
                     {item.watchLastCheckedAt && (
                       <span className="text-slate-400 font-mono">
                         ตรวจล่าสุด{' '}
@@ -487,6 +940,20 @@ export function WatchlistView({
                     )}
                   </div>
                 </div>
+
+                {expandedCommentIds[item.id] && (
+                  <WatchlistCommentsPanel
+                    item={item}
+                    entry={commentsCache[item.id]}
+                    loading={Boolean(commentsLoading[item.id])}
+                    error={commentsError[item.id]}
+                    canEdit={canEdit}
+                    isSyncTriggering={isSyncTriggering}
+                    onReload={() => void loadCommentsForPost(item.id)}
+                    onTriggerSync={onTriggerWatchlistSync}
+                    onOpenLightbox={openLightbox}
+                  />
+                )}
               </article>
             ))}
           </div>
@@ -514,69 +981,170 @@ export function WatchlistView({
             {trending.map((item) => (
               <div
                 key={item.id}
-                className="p-4 flex flex-wrap items-center justify-between gap-4 hover:bg-slate-50/50 transition-colors"
+                className="p-4 space-y-3 hover:bg-slate-50/50 transition-colors"
               >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                    <span className="font-mono font-semibold text-amber-700">
-                      คะแนนร้อนแรง {item.trendingScore}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-semibold text-slate-800">{item.groupName}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{new Date(item.postedAt).toLocaleString('th-TH')}</span>
-                    {item.isCrisis && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-red-700 font-semibold">คีย์เวิร์ดวิกฤต</span>
-                      </>
-                    )}
-                    {!item.isCrisis && item.sentiment === 'Negative' && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-red-600 font-semibold">เชิงลบ</span>
-                      </>
-                    )}
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                      <span className="font-mono font-semibold text-amber-700">
+                        คะแนนร้อนแรง {item.trendingScore}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-semibold text-slate-800">{item.groupName}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{new Date(item.postedAt).toLocaleString('th-TH')}</span>
+                      {item.isCrisis && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-red-700 font-semibold">คีย์เวิร์ดวิกฤต</span>
+                        </>
+                      )}
+                      {!item.isCrisis && item.sentiment === 'Negative' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-red-600 font-semibold">เชิงลบ</span>
+                        </>
+                      )}
+                    </div>
+                    <p className="text-sm text-slate-800 line-clamp-2">{item.postContent}</p>
+                    <div className="flex flex-wrap items-center gap-4 text-xs font-mono tabular-nums text-slate-500">
+                      <span>{item.engagementMetrics.likes} ไลก์</span>
+                      <button
+                        type="button"
+                        onClick={() => toggleComments(item.id)}
+                        className="text-blue-700 hover:text-blue-900 underline decoration-blue-200 underline-offset-2 cursor-pointer"
+                      >
+                        {item.capturedComments}/{item.engagementMetrics.comments} คอมเมนต์
+                      </button>
+                      <span>{item.engagementMetrics.shares} แชร์</span>
+                    </div>
                   </div>
-                  <p className="text-sm text-slate-800 line-clamp-2">{item.postContent}</p>
-                  <div className="flex items-center gap-4 text-xs font-mono tabular-nums text-slate-500">
-                    <span>{item.engagementMetrics.likes} ไลก์</span>
-                    <span>{item.engagementMetrics.comments} คอมเมนต์</span>
-                    <span>{item.engagementMetrics.shares} แชร์</span>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => toggleComments(item.id)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg cursor-pointer whitespace-nowrap"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>
+                        {expandedCommentIds[item.id]
+                          ? 'ซ่อนคอมเมนต์'
+                          : `อ่านคอมเมนต์ (${item.capturedComments})`}
+                      </span>
+                    </button>
+                    <a
+                      href={item.postUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>ดูโพสต์</span>
+                    </a>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        disabled={busyId === item.id}
+                        onClick={() => void handleTogglePin(item, true, 5)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
+                      >
+                        {busyId === item.id ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <PinOff className="w-3.5 h-3.5 rotate-45" />
+                        )}
+                        <span>ปักหมุดทุก 5 นาที</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <a
-                    href={item.postUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>ดูโพสต์</span>
-                  </a>
-                  {canEdit && (
-                    <button
-                      type="button"
-                      disabled={busyId === item.id}
-                      onClick={() => void handleTogglePin(item, true, 5)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
-                    >
-                      {busyId === item.id ? (
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <PinOff className="w-3.5 h-3.5 rotate-45" />
-                      )}
-                      <span>ปักหมุดทุก 5 นาที</span>
-                    </button>
-                  )}
-                </div>
+                {expandedCommentIds[item.id] && (
+                  <WatchlistCommentsPanel
+                    item={item}
+                    entry={commentsCache[item.id]}
+                    loading={Boolean(commentsLoading[item.id])}
+                    error={commentsError[item.id]}
+                    canEdit={canEdit}
+                    isSyncTriggering={isSyncTriggering}
+                    onReload={() => void loadCommentsForPost(item.id)}
+                    onTriggerSync={onTriggerWatchlistSync}
+                    onOpenLightbox={openLightbox}
+                  />
+                )}
               </div>
             ))}
           </div>
         )}
       </section>
+
+      {lightbox && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/90 flex items-center justify-center p-4"
+          onClick={() => setLightbox(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setLightbox(null)}
+            className="absolute top-4 right-4 p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+            aria-label="ปิดภาพขนาดเต็ม"
+          >
+            <X className="w-5 h-5" />
+          </button>
+
+          {lightbox.items.length > 1 && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLightbox((prev) =>
+                    prev
+                      ? { ...prev, index: (prev.index - 1 + prev.items.length) % prev.items.length }
+                      : null
+                  );
+                }}
+                className="absolute left-4 p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                aria-label="ภาพก่อนหน้า"
+              >
+                <ChevronLeft className="w-6 h-6" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLightbox((prev) =>
+                    prev ? { ...prev, index: (prev.index + 1) % prev.items.length } : null
+                  );
+                }}
+                className="absolute right-4 p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                aria-label="ภาพถัดไป"
+              >
+                <ChevronRight className="w-6 h-6" />
+              </button>
+            </>
+          )}
+
+          <div
+            className="max-w-4xl w-full flex flex-col items-center gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={parseMediaDisplayUrl(lightbox.items[lightbox.index].url).cleanUrl}
+              alt={lightbox.items[lightbox.index].caption}
+              referrerPolicy="no-referrer"
+              className="max-h-[80vh] w-auto object-contain rounded-lg bg-white/5"
+            />
+            <div className="text-center text-xs text-slate-200 space-y-0.5">
+              <div className="font-medium">
+                {lightbox.items[lightbox.index].kind} ({lightbox.index + 1}/{lightbox.items.length})
+              </div>
+              <div className="text-slate-300">{lightbox.items[lightbox.index].caption}</div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

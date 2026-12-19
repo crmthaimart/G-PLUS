@@ -171,6 +171,21 @@ export interface WatchlistPostItem {
   dueNow: boolean;
   nextCheckAt: string | null;
   watchHistory: WatchlistSnapshotPoint[];
+  latestComment?: {
+    authorName: string;
+    content: string;
+    createdAt: string;
+    mediaCount: number;
+    stickerCount: number;
+  } | null;
+}
+
+export interface PostCommentsResponse {
+  id: string;
+  postId: string;
+  expectedComments: number;
+  capturedComments: number;
+  comments: PostComment[];
 }
 
 export interface WatchlistResponse {

@@ -1984,6 +1984,10 @@ function toWatchlistPostItem(post: FbPost, nowMs: number) {
   const nextCheckMs =
     isWatchlisted && lastCheckedMs > 0 ? lastCheckedMs + interval * 60 * 1000 : isWatchlisted ? nowMs : 0;
   const dueNow = isWatchlisted && (lastCheckedMs <= 0 || nowMs >= nextCheckMs);
+  const sortedComments = Array.isArray(post.comments)
+    ? [...post.comments].sort(compareCommentsTimelineDesc)
+    : [];
+  const newestComment = sortedComments[0] || null;
   return {
     id: post.id,
     postId: post.postId,
@@ -1996,7 +2000,7 @@ function toWatchlistPostItem(post: FbPost, nowMs: number) {
     postUrl: post.postUrl,
     postedAt: post.postedAt,
     mediaCount: Array.isArray(post.mediaUrls) ? post.mediaUrls.length : 0,
-    capturedComments: Array.isArray(post.comments) ? post.comments.length : 0,
+    capturedComments: sortedComments.length,
     engagementMetrics: { likes, comments, shares },
     sentiment: post.sentiment,
     isCrisis: Boolean(post.isCrisis),
@@ -2015,8 +2019,50 @@ function toWatchlistPostItem(post: FbPost, nowMs: number) {
     dueNow,
     nextCheckAt: isWatchlisted ? new Date(nextCheckMs).toISOString() : null,
     watchHistory: Array.isArray(post.watchHistory) ? post.watchHistory : [],
+    latestComment: newestComment
+      ? {
+          authorName: newestComment.authorName,
+          content: newestComment.content || '',
+          createdAt: newestComment.createdAt,
+          mediaCount: Array.isArray(newestComment.mediaUrls) ? newestComment.mediaUrls.length : 0,
+          stickerCount: Array.isArray(newestComment.stickerUrls) ? newestComment.stickerUrls.length : 0,
+        }
+      : null,
   };
 }
+
+app.get('/api/posts/:id/comments', (req: AuthenticatedRequest, res) => {
+  const resolved = resolveRequestUser(req);
+  if (!resolved) {
+    res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนใช้งาน (Unauthorized)' });
+    return;
+  }
+  const canViewAny =
+    resolved.permissions.watchlist !== 'hidden' ||
+    resolved.permissions.dashboard !== 'hidden' ||
+    resolved.permissions.new_comments !== 'hidden';
+  if (!canViewAny) {
+    res.status(403).json({ error: 'สิทธิ์ของคุณถูกปิดการเข้าถึงความคิดเห็น' });
+    return;
+  }
+
+  const db = loadDb();
+  const post = db.posts.find((p) => p.id === req.params.id || p.postId === req.params.id);
+  if (!post) {
+    res.status(404).json({ error: 'ไม่พบโพสต์' });
+    return;
+  }
+  const comments = Array.isArray(post.comments)
+    ? [...post.comments].sort(compareCommentsTimelineDesc)
+    : [];
+  res.json({
+    id: post.id,
+    postId: post.postId,
+    expectedComments: Math.max(0, Number(post.engagementMetrics?.comments) || 0, comments.length),
+    capturedComments: comments.length,
+    comments,
+  });
+});
 
 app.get('/api/watchlist/count', requirePermission('watchlist', 'view'), (_req, res) => {
   const db = loadDb();

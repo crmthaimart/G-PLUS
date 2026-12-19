@@ -15,6 +15,7 @@ import type {
   KeywordRule,
   NewCommentItem,
   PipelineSettings,
+  PostCommentsResponse,
   RolePermissionMap,
   SyncRangeFilter,
   UserAccount,
@@ -687,6 +688,16 @@ export function updatePostWatchlist(
     method: 'PATCH',
     body: JSON.stringify(payload),
   });
+}
+
+export function fetchPostComments(
+  postIdOrDbId: string,
+  signal?: AbortSignal
+): Promise<PostCommentsResponse> {
+  return apiRequest<PostCommentsResponse>(
+    `/api/posts/${encodeURIComponent(postIdOrDbId)}/comments`,
+    { signal }
+  );
 }
 
 export function forceWatchlistCheck(postId?: string): Promise<{
