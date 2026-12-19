@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Chrome,
+  Flame,
   FolderKanban,
   LayoutDashboard,
   LogOut,
@@ -21,6 +22,7 @@ import {
 import {
   fetchAuthStatus,
   fetchNewCommentsCount,
+  fetchWatchlistCount,
   setAuthToken,
   setOnUnauthorizedHandler,
 } from './api';
@@ -34,6 +36,7 @@ import { KeywordsView } from './components/KeywordsView';
 import { NewCommentsView } from './components/NewCommentsView';
 import { TrendsView } from './components/TrendsView';
 import { UsersPermissionsView } from './components/UsersPermissionsView';
+import { WatchlistView } from './components/WatchlistView';
 import { useExtensionSync } from './hooks/useExtensionSync';
 import type { MenuKey, RolePermissionMap, SyncRangeFilter, UserAccount, UserRole } from './types';
 
@@ -48,6 +51,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { key: 'new_comments', label: 'คอมเมนต์ใหม่', icon: MessageSquare },
+  { key: 'watchlist', label: 'Watchlist ร้อนแรง', icon: Flame },
   { key: 'trends', label: 'Trend Analytics', icon: TrendingUp },
   { key: 'groups', label: 'กลุ่มเป้าหมาย', icon: FolderKanban },
   { key: 'keywords', label: 'คำสำคัญ & AI', icon: Tag },
@@ -68,6 +72,7 @@ export default function App() {
   const [activeMenu, setActiveMenu] = useState<MenuKey>('dashboard');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [todayCommentCount, setTodayCommentCount] = useState(0);
+  const [watchlistCount, setWatchlistCount] = useState(0);
   const [activeViewFilter, setActiveViewFilter] = useState<SyncRangeFilter | undefined>(undefined);
   const [extPopoverOpen, setExtPopoverOpen] = useState(false);
   const [savingWindowCount, setSavingWindowCount] = useState(false);
@@ -83,6 +88,7 @@ export default function App() {
     syncCompletedTick,
     triggerAllSync,
     triggerSingleGroupSync,
+    triggerWatchlistSync,
     dismissNotice,
     recheckConnection,
   } = useExtensionSync({ canSyncConfig: canSyncBridgeConfig, enabled: Boolean(user) });
@@ -165,6 +171,16 @@ export default function App() {
       .catch(() => {});
   }, [user, permissions, syncCompletedTick]);
 
+  useEffect(() => {
+    if (!user || !permissions || permissions.watchlist === 'hidden') {
+      setWatchlistCount(0);
+      return;
+    }
+    fetchWatchlistCount()
+      .then((res) => setWatchlistCount(res.activeCount))
+      .catch(() => {});
+  }, [user, permissions, syncCompletedTick]);
+
   const visibleNavItems = useMemo(() => {
     if (!permissions) return [];
     return NAV_ITEMS.filter((item) => permissions[item.key] !== 'hidden');
@@ -225,6 +241,7 @@ export default function App() {
   const canEdit = currentPermission === 'edit';
   const canTriggerAnySync =
     permissions.dashboard === 'edit' ||
+    permissions.watchlist === 'edit' ||
     permissions.groups === 'edit' ||
     permissions.extension === 'edit';
   const isSyncRunning = triggering || bridge.syncState === 'running';
@@ -251,6 +268,7 @@ export default function App() {
             const Icon = item.icon;
             const active = activeMenu === item.key;
             const showTodayCount = item.key === 'new_comments' && todayCommentCount > 0;
+            const showWatchCount = item.key === 'watchlist' && watchlistCount > 0;
             return (
               <button
                 key={item.key}
@@ -270,6 +288,15 @@ export default function App() {
                     }`}
                   >
                     {todayCommentCount}
+                  </span>
+                )}
+                {showWatchCount && (
+                  <span
+                    className={`ml-auto px-1.5 py-0.5 rounded text-[11px] font-mono tabular-nums font-semibold shrink-0 ${
+                      active ? 'bg-white text-slate-900' : 'bg-amber-600 text-white'
+                    }`}
+                  >
+                    {watchlistCount}
                   </span>
                 )}
               </button>
@@ -323,6 +350,7 @@ export default function App() {
                 const Icon = item.icon;
                 const active = activeMenu === item.key;
                 const showTodayCount = item.key === 'new_comments' && todayCommentCount > 0;
+                const showWatchCount = item.key === 'watchlist' && watchlistCount > 0;
                 return (
                   <button
                     key={item.key}
@@ -343,6 +371,15 @@ export default function App() {
                         }`}
                       >
                         {todayCommentCount}
+                      </span>
+                    )}
+                    {showWatchCount && (
+                      <span
+                        className={`ml-auto px-1.5 py-0.5 rounded text-[11px] font-mono tabular-nums font-semibold shrink-0 ${
+                          active ? 'bg-white text-slate-900' : 'bg-amber-600 text-white'
+                        }`}
+                      >
+                        {watchlistCount}
                       </span>
                     )}
                   </button>
@@ -723,6 +760,11 @@ export default function App() {
                   isSyncRunning={isSyncRunning}
                   isSyncTriggering={triggering}
                   scraperWindowCount={configuredWindowCount}
+                  onWatchlistChanged={() => {
+                    fetchWatchlistCount()
+                      .then((res) => setWatchlistCount(res.activeCount))
+                      .catch(() => {});
+                  }}
                 />
               )}
               {activeMenu === 'new_comments' && (
@@ -735,6 +777,16 @@ export default function App() {
                   isSyncTriggering={triggering}
                   scraperWindowCount={configuredWindowCount}
                   onTodayCountChange={setTodayCommentCount}
+                />
+              )}
+              {activeMenu === 'watchlist' && (
+                <WatchlistView
+                  canEdit={canEdit}
+                  syncCompletedTick={syncCompletedTick}
+                  onTriggerWatchlistSync={canTriggerAnySync ? triggerWatchlistSync : undefined}
+                  isSyncRunning={isSyncRunning}
+                  isSyncTriggering={triggering}
+                  onWatchCountChange={setWatchlistCount}
                 />
               )}
               {activeMenu === 'trends' && <TrendsView syncCompletedTick={syncCompletedTick} />}

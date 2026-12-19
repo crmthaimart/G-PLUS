@@ -102,6 +102,7 @@ export interface PersistenceDiagnostics {
 const VALID_MENU_KEYS: MenuKey[] = [
   'dashboard',
   'new_comments',
+  'watchlist',
   'trends',
   'groups',
   'keywords',
@@ -690,6 +691,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, RolePermissionMap> = {
   admin: {
     dashboard: 'edit',
     new_comments: 'edit',
+    watchlist: 'edit',
     trends: 'edit',
     groups: 'edit',
     keywords: 'edit',
@@ -701,6 +703,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, RolePermissionMap> = {
   viewer: {
     dashboard: 'view',
     new_comments: 'view',
+    watchlist: 'view',
     trends: 'view',
     groups: 'view',
     keywords: 'view',

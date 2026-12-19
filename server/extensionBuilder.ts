@@ -440,7 +440,10 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === 'gplus-sync-alarm') {
     const cfg = await getConfig();
     if (cfg.autoEnabled) {
-      await runScheduledSync(false);
+      const watchRes = await runWatchlistSync(false, null, null, false).catch(() => ({ skipped: true }));
+      if (!watchRes || watchRes.skipped || (watchRes.syncedCount || 0) === 0) {
+        await runScheduledSync(false);
+      }
     }
   }
 });
@@ -3490,6 +3493,130 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
   return await runPromise;
 }
 
+async function runWatchlistSync(forceAll = false, targetPostId = null, overrideWindowCount = null, replaceExisting = false) {
+  if (!replaceExisting && isSyncRunning) {
+    if (syncStartedAtMs && Date.now() - syncStartedAtMs <= SYNC_STALE_MS) {
+      return { skipped: true };
+    }
+    isSyncRunning = false;
+  }
+
+  const prevPromise = activeSyncPromise;
+  const myRunId = ++activeSyncRunId;
+  isSyncRunning = true;
+  syncStartedAtMs = Date.now();
+
+  const runPromise = (async () => {
+    const shouldAbort = () => isRunAborted(myRunId);
+    let scraperSession = null;
+    try {
+      if (replaceExisting) {
+        await cleanupAllOwnedScraperSessions();
+        await Promise.race([
+          prevPromise.catch(() => {}),
+          new Promise((r) => setTimeout(r, 900))
+        ]);
+        if (shouldAbort()) return { ok: false, aborted: true };
+      }
+
+      const cfg = await getConfig();
+      const queryParams = [];
+      if (!forceAll) queryParams.push('dueOnly=1');
+      if (targetPostId) queryParams.push('postId=' + encodeURIComponent(String(targetPostId)));
+      const apiPath = '/api/extension/watchlist' + (queryParams.length > 0 ? '?' + queryParams.join('&') : '');
+      const data = await fetchWithRetry(cfg, apiPath, { method: 'GET' });
+      throwIfAborted(shouldAbort);
+
+      const watchPosts = Array.isArray(data && data.posts) ? data.posts : [];
+      if (watchPosts.length === 0) {
+        return { ok: true, skipped: true, syncedCount: 0 };
+      }
+
+      const winCount = normalizeScraperWindowCount(
+        overrideWindowCount || (data && data.scraperWindowCount),
+        cfg.scraperWindowCount || 3
+      );
+      cfg.scraperWindowCount = winCount;
+      await chrome.storage.local.set({
+        syncState: 'running',
+        syncProgress: 'กำลังติดตามโพสต์ร้อนแรง (' + watchPosts.length + ' โพสต์)...',
+        lastError: ''
+      });
+
+      scraperSession = await createScraperTabSession('https://www.facebook.com/', shouldAbort, winCount);
+      const tasks = watchPosts.map((p) => ({
+        groupId: p.groupId || '',
+        groupName: p.groupName || '',
+        post: {
+          postId: p.postId,
+          groupId: p.groupId || '',
+          groupName: p.groupName || '',
+          authorName: p.authorName || 'สมาชิกกลุ่ม/เพจ Facebook',
+          postContent: p.postContent || '',
+          postUrl: p.postUrl,
+          postedAt: p.postedAt || new Date().toISOString(),
+          hasParsedTimestamp: Boolean(p.postedAt),
+          timestampPrecision: Number(p.timestampPrecision) || 0,
+          hasUnexpandedComments: true,
+          comments: [],
+          mediaUrls: [],
+          stickerUrls: [],
+          stickerLabels: [],
+          engagementMetrics: p.engagementMetrics || { likes: 0, comments: 0, shares: 0 }
+        }
+      }));
+
+      const poolRes = await runDeepCommentPool(cfg, tasks, scraperSession, shouldAbort, winCount);
+      throwIfAborted(shouldAbort);
+      await chrome.storage.local.set({
+        syncState: 'idle',
+        syncProgress: '',
+        lastSyncAt: new Date().toISOString(),
+        lastSyncSummary:
+          'อัปเดตโพสต์ที่ติดตาม ' +
+          watchPosts.length +
+          ' โพสต์ (อัปเดต ' +
+          (poolRes.updated || 0) +
+          ' / +ใหม่ ' +
+          (poolRes.inserted || 0) +
+          ')',
+        lastError: ''
+      });
+      return {
+        ok: true,
+        syncedCount: watchPosts.length,
+        inserted: poolRes.inserted || 0,
+        updated: poolRes.updated || 0
+      };
+    } catch (err) {
+      if (err && err.isSyncAborted) {
+        return { ok: false, aborted: true };
+      }
+      if (!shouldAbort()) {
+        await chrome.storage.local.set({
+          syncState: 'idle',
+          syncProgress: '',
+          lastError: (err && err.message) || 'Watchlist sync error'
+        });
+      }
+      return { ok: false, error: (err && err.message) || 'Watchlist sync error' };
+    } finally {
+      if (myRunId === activeSyncRunId) {
+        if (scraperSession) {
+          await scraperSession.cleanup();
+        } else {
+          await cleanupAllOwnedScraperSessions();
+        }
+        isSyncRunning = false;
+        syncStartedAtMs = 0;
+      }
+    }
+  })();
+
+  activeSyncPromise = runPromise.catch(() => ({ ok: false }));
+  return await runPromise;
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (
     (msg.type === 'BRIDGE_SYNC_ORIGIN' || msg.type === 'BRIDGE_SYNC_CONFIG') &&
@@ -3559,6 +3686,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const overrideWin = msg.syncWindow || null;
     const winCount = msg.scraperWindowCount ? normalizeScraperWindowCount(msg.scraperWindowCount) : null;
     runScheduledSync(true, String(msg.groupId), overrideWin, true, winCount).catch(() => {});
+    sendResponse({ ok: true, started: true });
+    return false;
+  }
+  if (msg.type === 'START_SYNC_WATCHLIST') {
+    const targetPostId = msg.postId ? String(msg.postId) : null;
+    const winCount = msg.scraperWindowCount ? normalizeScraperWindowCount(msg.scraperWindowCount) : null;
+    runWatchlistSync(true, targetPostId, winCount, true).catch(() => {});
     sendResponse({ ok: true, started: true });
     return false;
   }
@@ -7971,7 +8105,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const msg = event.data;
     if (!isBridgeInstanceActive()) {
       teardownStaleListeners();
-      if (msg.type === 'CMD_SYNC_ALL' || msg.type === 'CMD_SYNC_GROUP') {
+      if (msg.type === 'CMD_SYNC_ALL' || msg.type === 'CMD_SYNC_GROUP' || msg.type === 'CMD_SYNC_WATCHLIST') {
         postCommandFailureIfNoNewBridge(msg.requestId);
       }
       return;
@@ -8041,6 +8175,37 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             type: 'START_SYNC_GROUP',
             groupId: String(msg.groupId),
             syncWindow: msg.syncWindow || null,
+            scraperWindowCount: msg.scraperWindowCount || null
+          },
+          (resp) => {
+            const errMsg = chrome.runtime.lastError
+              ? chrome.runtime.lastError.message
+              : (resp && resp.error) || null;
+            window.postMessage(
+              {
+                source: 'GPLUS_EXTENSION_BRIDGE',
+                type: 'CMD_ACK',
+                requestId: msg.requestId || null,
+                ok: Boolean(!chrome.runtime.lastError && resp && resp.started),
+                error: errMsg
+              },
+              window.location.origin
+            );
+            postBridgeState();
+          }
+        );
+      } catch (_e) {
+        teardownStaleListeners();
+        postCommandFailureIfNoNewBridge(msg.requestId);
+      }
+      return;
+    }
+    if (msg.type === 'CMD_SYNC_WATCHLIST') {
+      try {
+        chrome.runtime.sendMessage(
+          {
+            type: 'START_SYNC_WATCHLIST',
+            postId: msg.postId ? String(msg.postId) : null,
             scraperWindowCount: msg.scraperWindowCount || null
           },
           (resp) => {

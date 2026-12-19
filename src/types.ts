@@ -11,6 +11,7 @@ export type UserRole = 'admin' | 'viewer';
 export type MenuKey =
   | 'dashboard'
   | 'new_comments'
+  | 'watchlist'
   | 'trends'
   | 'groups'
   | 'keywords'
@@ -116,6 +117,71 @@ export interface FbPost {
   sentimentError: string | null;
   aiSummary: string | null;
   alertDispatched: boolean;
+  isWatchlisted?: boolean;
+  watchIntervalMinutes?: number;
+  watchNote?: string | null;
+  watchStartedAt?: string | null;
+  watchLastCheckedAt?: string | null;
+  watchResolvedAt?: string | null;
+  watchBaselineEngagement?: {
+    likes: number;
+    comments: number;
+    shares: number;
+    capturedAt: string;
+  } | null;
+  watchHistory?: WatchlistSnapshotPoint[];
+}
+
+export interface WatchlistSnapshotPoint {
+  recordedAt: string;
+  likes: number;
+  comments: number;
+  shares: number;
+  capturedComments: number;
+}
+
+export interface WatchlistPostItem {
+  id: string;
+  postId: string;
+  groupId: string;
+  groupName: string;
+  groupType: GroupType;
+  authorName: string;
+  authorUrl: string;
+  postContent: string;
+  postUrl: string;
+  postedAt: string;
+  mediaCount: number;
+  capturedComments: number;
+  engagementMetrics: EngagementMetrics;
+  sentiment: SentimentLabel | null;
+  isCrisis: boolean;
+  matchedTags: string[];
+  aiSummary: string | null;
+  isWatchlisted: boolean;
+  watchIntervalMinutes: number;
+  watchNote: string | null;
+  watchStartedAt: string | null;
+  watchLastCheckedAt: string | null;
+  watchResolvedAt: string | null;
+  deltaLikes: number;
+  deltaComments: number;
+  deltaShares: number;
+  trendingScore: number;
+  dueNow: boolean;
+  nextCheckAt: string | null;
+  watchHistory: WatchlistSnapshotPoint[];
+}
+
+export interface WatchlistResponse {
+  watchlisted: WatchlistPostItem[];
+  trending: WatchlistPostItem[];
+  summary: {
+    activeWatchCount: number;
+    dueNowCount: number;
+    totalNewCommentsSincePin: number;
+    crisisWatchCount: number;
+  };
 }
 
 export type KeywordCategory = 'brand' | 'product' | 'complaint' | 'crisis';

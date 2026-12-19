@@ -883,6 +883,31 @@ async function processIngestedBatch(
       }
       existing.commentCompleteness = computePostCompleteness(existing);
 
+      if (existing.isWatchlisted) {
+        const snapshot = {
+          recordedAt: nowIso,
+          likes: existing.engagementMetrics.likes,
+          comments: existing.engagementMetrics.comments,
+          shares: existing.engagementMetrics.shares,
+          capturedComments: postCapturedCmts,
+        };
+        const history = Array.isArray(existing.watchHistory) ? [...existing.watchHistory] : [];
+        const lastSnap = history[history.length - 1];
+        const elapsedMs = lastSnap ? Date.parse(nowIso) - Date.parse(lastSnap.recordedAt) : Infinity;
+        const metricsChangedSnap =
+          !lastSnap ||
+          lastSnap.likes !== snapshot.likes ||
+          lastSnap.comments !== snapshot.comments ||
+          lastSnap.shares !== snapshot.shares ||
+          lastSnap.capturedComments !== snapshot.capturedComments;
+        if (metricsChangedSnap || elapsedMs >= 60 * 1000) {
+          history.push(snapshot);
+          existing.watchHistory = history.length > 40 ? history.slice(history.length - 40) : history;
+        }
+        existing.watchLastCheckedAt = nowIso;
+        didUpdate = true;
+      }
+
       if (didUpdate) updated++;
       processedPosts.push(existing);
       continue;
@@ -1924,6 +1949,192 @@ app.delete('/api/posts/:id', requirePermission('dashboard', 'edit'), asyncHandle
   res.json({ ok: true });
 }));
 
+// ---------- Trending & Watchlist ----------
+const ALLOWED_WATCH_INTERVALS = [5, 10, 15, 30];
+
+function normalizeWatchInterval(raw: unknown): number {
+  const n = Math.round(Number(raw) || 5);
+  return ALLOWED_WATCH_INTERVALS.includes(n) ? n : 5;
+}
+
+function computePostTrendingScore(post: FbPost, nowMs: number): number {
+  const likes = Math.max(0, Number(post.engagementMetrics?.likes) || 0);
+  const comments = Math.max(0, Number(post.engagementMetrics?.comments) || 0);
+  const shares = Math.max(0, Number(post.engagementMetrics?.shares) || 0);
+  const ageHours = Math.max(0.25, (nowMs - (Date.parse(post.postedAt) || nowMs)) / 3600000);
+  const recencyBoost = ageHours <= 6 ? 2.6 : ageHours <= 24 ? 1.8 : ageHours <= 72 ? 1.2 : 0.6;
+  const riskBoost = post.isCrisis ? 1.6 : post.sentiment === 'Negative' ? 1.35 : 1;
+  const baseEngagement = likes + comments * 3 + shares * 4;
+  const deltaBoost = post.watchBaselineEngagement
+    ? Math.max(0, comments - post.watchBaselineEngagement.comments) * 6 +
+      Math.max(0, shares - post.watchBaselineEngagement.shares) * 5 +
+      Math.max(0, likes - post.watchBaselineEngagement.likes) * 1.5
+    : 0;
+  return Math.round(((baseEngagement * recencyBoost) / Math.pow(ageHours + 2, 0.55) + deltaBoost) * riskBoost);
+}
+
+function toWatchlistPostItem(post: FbPost, nowMs: number) {
+  const interval = normalizeWatchInterval(post.watchIntervalMinutes);
+  const base = post.watchBaselineEngagement;
+  const likes = Math.max(0, Number(post.engagementMetrics?.likes) || 0);
+  const comments = Math.max(0, Number(post.engagementMetrics?.comments) || 0);
+  const shares = Math.max(0, Number(post.engagementMetrics?.shares) || 0);
+  const lastCheckedMs = post.watchLastCheckedAt ? Date.parse(post.watchLastCheckedAt) : 0;
+  const isWatchlisted = Boolean(post.isWatchlisted);
+  const nextCheckMs =
+    isWatchlisted && lastCheckedMs > 0 ? lastCheckedMs + interval * 60 * 1000 : isWatchlisted ? nowMs : 0;
+  const dueNow = isWatchlisted && (lastCheckedMs <= 0 || nowMs >= nextCheckMs);
+  return {
+    id: post.id,
+    postId: post.postId,
+    groupId: post.groupId,
+    groupName: post.groupName,
+    groupType: post.groupType,
+    authorName: post.authorName,
+    authorUrl: post.authorUrl,
+    postContent: post.postContent,
+    postUrl: post.postUrl,
+    postedAt: post.postedAt,
+    mediaCount: Array.isArray(post.mediaUrls) ? post.mediaUrls.length : 0,
+    capturedComments: Array.isArray(post.comments) ? post.comments.length : 0,
+    engagementMetrics: { likes, comments, shares },
+    sentiment: post.sentiment,
+    isCrisis: Boolean(post.isCrisis),
+    matchedTags: Array.isArray(post.matchedTags) ? post.matchedTags : [],
+    aiSummary: post.aiSummary || null,
+    isWatchlisted,
+    watchIntervalMinutes: interval,
+    watchNote: post.watchNote || null,
+    watchStartedAt: post.watchStartedAt || null,
+    watchLastCheckedAt: post.watchLastCheckedAt || null,
+    watchResolvedAt: post.watchResolvedAt || null,
+    deltaLikes: base ? Math.max(0, likes - base.likes) : 0,
+    deltaComments: base ? Math.max(0, comments - base.comments) : 0,
+    deltaShares: base ? Math.max(0, shares - base.shares) : 0,
+    trendingScore: computePostTrendingScore(post, nowMs),
+    dueNow,
+    nextCheckAt: isWatchlisted ? new Date(nextCheckMs).toISOString() : null,
+    watchHistory: Array.isArray(post.watchHistory) ? post.watchHistory : [],
+  };
+}
+
+app.get('/api/watchlist/count', requirePermission('watchlist', 'view'), (_req, res) => {
+  const db = loadDb();
+  const activeCount = db.posts.filter((p) => Boolean(p.isWatchlisted)).length;
+  res.json({ activeCount });
+});
+
+app.get('/api/watchlist', requirePermission('watchlist', 'view'), (req, res) => {
+  const db = loadDb();
+  const search = String(req.query.search || '').trim().toLowerCase();
+  const nowMs = Date.now();
+
+  const matchesSearch = (p: FbPost) => {
+    if (!search) return true;
+    const hay = `${p.postContent} ${p.authorName} ${p.groupName} ${p.postId} ${p.watchNote || ''} ${(p.matchedTags || []).join(' ')}`.toLowerCase();
+    return hay.includes(search);
+  };
+
+  const watchlisted = db.posts
+    .filter((p) => Boolean(p.isWatchlisted) && matchesSearch(p))
+    .map((p) => toWatchlistPostItem(p, nowMs))
+    .sort((a, b) => {
+      if (a.isCrisis !== b.isCrisis) return a.isCrisis ? -1 : 1;
+      if (b.deltaComments !== a.deltaComments) return b.deltaComments - a.deltaComments;
+      return b.trendingScore - a.trendingScore;
+    });
+
+  const trending = db.posts
+    .filter((p) => !p.isWatchlisted && matchesSearch(p))
+    .map((p) => toWatchlistPostItem(p, nowMs))
+    .filter((item) => item.trendingScore > 0 || item.isCrisis || item.sentiment === 'Negative')
+    .sort((a, b) => b.trendingScore - a.trendingScore)
+    .slice(0, 20);
+
+  const allWatchlisted = db.posts.filter((p) => Boolean(p.isWatchlisted)).map((p) => toWatchlistPostItem(p, nowMs));
+  res.json({
+    watchlisted,
+    trending,
+    summary: {
+      activeWatchCount: allWatchlisted.length,
+      dueNowCount: allWatchlisted.filter((i) => i.dueNow).length,
+      totalNewCommentsSincePin: allWatchlisted.reduce((sum, i) => sum + i.deltaComments, 0),
+      crisisWatchCount: allWatchlisted.filter((i) => i.isCrisis || i.sentiment === 'Negative').length,
+    },
+  });
+});
+
+app.patch('/api/posts/:id/watchlist', requireAnyEdit(['dashboard', 'watchlist']), asyncHandler(async (req, res) => {
+  const db = loadDb();
+  const post = db.posts.find((p) => p.id === req.params.id || p.postId === req.params.id);
+  if (!post) {
+    res.status(404).json({ error: 'ไม่พบโพสต์' });
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextWatch =
+    typeof req.body?.isWatchlisted === 'boolean' ? req.body.isWatchlisted : Boolean(post.isWatchlisted);
+  const interval =
+    req.body?.watchIntervalMinutes !== undefined
+      ? normalizeWatchInterval(req.body.watchIntervalMinutes)
+      : normalizeWatchInterval(post.watchIntervalMinutes);
+  const watchNote =
+    req.body?.watchNote !== undefined
+      ? String(req.body.watchNote || '').trim().slice(0, 300) || null
+      : post.watchNote ?? null;
+
+  const wasWatchlisted = Boolean(post.isWatchlisted);
+  post.isWatchlisted = nextWatch;
+  post.watchIntervalMinutes = interval;
+  post.watchNote = watchNote;
+
+  if (nextWatch && !wasWatchlisted) {
+    const base = {
+      likes: Math.max(0, Number(post.engagementMetrics?.likes) || 0),
+      comments: Math.max(0, Number(post.engagementMetrics?.comments) || 0),
+      shares: Math.max(0, Number(post.engagementMetrics?.shares) || 0),
+      capturedAt: nowIso,
+    };
+    post.watchStartedAt = nowIso;
+    post.watchLastCheckedAt = null;
+    post.watchResolvedAt = null;
+    post.watchBaselineEngagement = base;
+    post.watchHistory = [
+      {
+        recordedAt: nowIso,
+        likes: base.likes,
+        comments: base.comments,
+        shares: base.shares,
+        capturedComments: Array.isArray(post.comments) ? post.comments.length : 0,
+      },
+    ];
+  } else if (!nextWatch && wasWatchlisted) {
+    post.watchResolvedAt = nowIso;
+  }
+
+  await saveDbAsync(db);
+  res.json({ item: toWatchlistPostItem(post, Date.now()) });
+}));
+
+app.post('/api/watchlist/force-check', requireAnyEdit(['dashboard', 'watchlist']), asyncHandler(async (req, res) => {
+  const db = loadDb();
+  const targetPostId = typeof req.body?.postId === 'string' ? req.body.postId.trim() : '';
+  let queuedCount = 0;
+  for (const post of db.posts) {
+    if (!post.isWatchlisted) continue;
+    if (targetPostId && post.id !== targetPostId && post.postId !== targetPostId) continue;
+    post.watchLastCheckedAt = null;
+    queuedCount++;
+  }
+  await saveDbAsync(db);
+  res.json({
+    queuedCount,
+    scraperWindowCount: db.settings.scraperWindowCount ?? 3,
+    targetPostId: targetPostId || undefined,
+  });
+}));
+
 // ---------- Group Management (2.1) ----------
 app.get('/api/groups', requirePermission('groups', 'view'), (_req, res) => {
   const db = loadDb();
@@ -2476,6 +2687,44 @@ app.get('/api/extension/groups', extensionCors, requireExtensionToken, (_req, re
       syncAllRequestedAt: db.settings.syncAllRequestedAt ?? null,
       activeSyncWindow: db.settings.activeSyncWindow ?? null,
     },
+  });
+});
+
+app.options('/api/extension/watchlist', extensionCors);
+app.get('/api/extension/watchlist', extensionCors, requireExtensionToken, (req, res) => {
+  const db = loadDb();
+  const dueOnly = req.query.dueOnly === '1' || req.query.dueOnly === 'true';
+  const targetPostId = String(req.query.postId || '').trim();
+  const nowMs = Date.now();
+  const posts = db.posts
+    .filter((p) => {
+      if (!p.isWatchlisted || !p.postUrl) return false;
+      if (targetPostId && p.postId !== targetPostId && p.id !== targetPostId) return false;
+      if (dueOnly) {
+        const intervalMs = normalizeWatchInterval(p.watchIntervalMinutes) * 60 * 1000;
+        const lastMs = p.watchLastCheckedAt ? Date.parse(p.watchLastCheckedAt) : 0;
+        if (lastMs > 0 && nowMs - lastMs < intervalMs) return false;
+      }
+      return true;
+    })
+    .map((p) => ({
+      postId: p.postId,
+      groupId: p.groupId,
+      groupName: p.groupName,
+      authorName: p.authorName,
+      postContent: p.postContent,
+      postUrl: p.postUrl,
+      postedAt: p.postedAt,
+      timestampPrecision: p.timestampPrecision || 0,
+      watchIntervalMinutes: normalizeWatchInterval(p.watchIntervalMinutes),
+      watchLastCheckedAt: p.watchLastCheckedAt || null,
+      engagementMetrics: p.engagementMetrics,
+      capturedComments: Array.isArray(p.comments) ? p.comments.length : 0,
+    }));
+  res.json({
+    posts,
+    scraperWindowCount: db.settings.scraperWindowCount ?? 3,
+    serverTime: new Date(nowMs).toISOString(),
   });
 });
 

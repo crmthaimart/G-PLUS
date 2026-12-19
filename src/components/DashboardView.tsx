@@ -9,6 +9,7 @@ import {
   Download,
   ExternalLink,
   FileSpreadsheet,
+  Flame,
   Image as ImageIcon,
   MessageSquare,
   MinusCircle,
@@ -28,6 +29,7 @@ import {
   deletePost,
   fetchDashboard,
   updatePostMetrics,
+  updatePostWatchlist,
 } from '../api';
 import type {
   DashboardMetrics,
@@ -49,6 +51,7 @@ interface DashboardViewProps {
   isSyncRunning?: boolean;
   isSyncTriggering?: boolean;
   scraperWindowCount?: number;
+  onWatchlistChanged?: () => void;
 }
 
 const GROUP_TYPE_LABEL: Record<GroupType, string> = {
@@ -267,6 +270,7 @@ export function DashboardView({
   isSyncRunning = false,
   isSyncTriggering = false,
   scraperWindowCount = 3,
+  onWatchlistChanged,
 }: DashboardViewProps) {
   const [posts, setPosts] = useState<FbPost[]>([]);
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
@@ -288,6 +292,7 @@ export function DashboardView({
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [busyPostId, setBusyPostId] = useState<string | null>(null);
+  const [togglingWatchId, setTogglingWatchId] = useState<string | null>(null);
   const [batchAnalyzing, setBatchAnalyzing] = useState(false);
   const [editingMetricsId, setEditingMetricsId] = useState<string | null>(null);
   const [metricsForm, setMetricsForm] = useState({ likes: 0, comments: 0, shares: 0 });
@@ -435,11 +440,55 @@ export function DashboardView({
     try {
       await deletePost(id);
       await loadData();
+      onWatchlistChanged?.();
     } catch (err) {
       setFeedback({
         type: 'error',
         message: err instanceof Error ? err.message : 'ไม่สามารถลบโพสต์ได้',
       });
+    }
+  };
+
+  const handleToggleWatchlist = async (post: FbPost) => {
+    const nextState = !post.isWatchlisted;
+    const nextInterval = post.watchIntervalMinutes || 5;
+    setTogglingWatchId(post.id);
+    setFeedback(null);
+    try {
+      const res = await updatePostWatchlist(post.id, {
+        isWatchlisted: nextState,
+        watchIntervalMinutes: nextInterval,
+      });
+      setPosts((prev) =>
+        prev.map((p) =>
+          p.id === post.id
+            ? {
+                ...p,
+                isWatchlisted: res.item.isWatchlisted,
+                watchIntervalMinutes: res.item.watchIntervalMinutes,
+                watchNote: res.item.watchNote,
+                watchStartedAt: res.item.watchStartedAt,
+                watchLastCheckedAt: res.item.watchLastCheckedAt,
+                watchResolvedAt: res.item.watchResolvedAt,
+                watchHistory: res.item.watchHistory,
+              }
+            : p
+        )
+      );
+      onWatchlistChanged?.();
+      setFeedback({
+        type: 'info',
+        message: nextState
+          ? `ปักหมุดติดตามโพสต์เรียบร้อยแล้ว (ระบบจะอัปเดตทุก ${nextInterval} นาที)`
+          : 'ถอดหมุดออกจาก Watchlist แล้ว',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'ไม่สามารถอัปเดตสถานะ Watchlist ได้',
+      });
+    } finally {
+      setTogglingWatchId(null);
     }
   };
 
@@ -1214,6 +1263,32 @@ export function DashboardView({
                           className="text-slate-600 hover:text-slate-900 font-medium whitespace-nowrap cursor-pointer"
                         >
                           อัปเดตยอด (24h)
+                        </button>
+                      )}
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleWatchlist(post)}
+                          disabled={togglingWatchId === post.id}
+                          className={`inline-flex items-center gap-1 font-medium whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                            post.isWatchlisted
+                              ? 'text-amber-700 hover:text-amber-900'
+                              : 'text-slate-600 hover:text-amber-700'
+                          }`}
+                          title={
+                            post.isWatchlisted
+                              ? 'คลิกเพื่อถอดหมุดออกจาก Watchlist'
+                              : 'ปักหมุดให้ระบบติดตามคอมเมนต์และยอดอัปเดตทุก 5 นาที'
+                          }
+                        >
+                          <Flame className="w-3.5 h-3.5" />
+                          <span>
+                            {togglingWatchId === post.id
+                              ? 'กำลังบันทึก...'
+                              : post.isWatchlisted
+                                ? `ติดตาม (${post.watchIntervalMinutes || 5}น.)`
+                                : 'ปักหมุดติดตาม'}
+                          </span>
                         </button>
                       )}
                       {canEdit && (

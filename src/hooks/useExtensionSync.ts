@@ -3,6 +3,7 @@ import {
   type ExtensionStatusResponse,
   fetchExtensionConfig,
   fetchExtensionStatus,
+  forceWatchlistCheck,
   triggerAllGroupsSync,
   triggerGroupSync,
   updateExtensionSettings,
@@ -393,6 +394,11 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
             syncWindow?: ActiveSyncWindow;
             scraperWindowCount?: number;
           }
+        | {
+            type: 'CMD_SYNC_WATCHLIST';
+            postId?: string;
+            scraperWindowCount?: number;
+          }
     ) => {
       return new Promise<{ delivered: boolean; ok: boolean; error: string | null }>((resolve) => {
         const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -529,6 +535,54 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
     [sendBridgeCommand, pushConfigToBridge, configuredWindowCount, serverStatus?.expectedVersion]
   );
 
+  const triggerWatchlistSync = useCallback(
+    async (postId?: string, label?: string) => {
+      setTriggering(true);
+      setActionNotice(null);
+      try {
+        await pushConfigToBridge(true);
+        const serverRes = await forceWatchlistCheck(postId);
+        if (serverRes.queuedCount === 0) {
+          setActionNotice({
+            type: 'warning',
+            message: 'ไม่มีโพสต์ที่กำลังปักหมุดติดตามอยู่',
+          });
+          return;
+        }
+        const usedWindowCount = Math.max(
+          1,
+          Math.min(15, Math.round(Number(serverRes.scraperWindowCount) || configuredWindowCount))
+        );
+        const cmdRes = await sendBridgeCommand({
+          type: 'CMD_SYNC_WATCHLIST',
+          postId,
+          scraperWindowCount: usedWindowCount,
+        });
+        const targetText = label ? `"${label}"` : `${serverRes.queuedCount} โพสต์ที่ปักหมุด`;
+        if (cmdRes.delivered && cmdRes.ok) {
+          setActionNotice({
+            type: 'info',
+            message: `สั่ง Chrome Extension ดึงอัปเดตคอมเมนต์และยอด Engagement ของ ${targetText} ทันทีแล้ว...`,
+          });
+        } else {
+          setActionNotice({
+            type: 'warning',
+            message: `ตั้งคิวอัปเดต ${targetText} ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v${serverStatus?.expectedVersion || '2.2.7'} แล้วกด Reload + รีเฟรชหน้าเว็บ)`,
+          });
+        }
+        setSyncCompletedTick((t) => t + 1);
+      } catch (err) {
+        setActionNotice({
+          type: 'error',
+          message: err instanceof Error ? err.message : 'สั่งอัปเดตโพสต์ที่ติดตามไม่สำเร็จ',
+        });
+      } finally {
+        setTriggering(false);
+      }
+    },
+    [sendBridgeCommand, pushConfigToBridge, configuredWindowCount, serverStatus?.expectedVersion]
+  );
+
   const dismissNotice = useCallback(() => setActionNotice(null), []);
 
   return {
@@ -541,6 +595,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
     syncCompletedTick,
     triggerAllSync,
     triggerSingleGroupSync,
+    triggerWatchlistSync,
     dismissNotice,
     pingBridge,
     recheckConnection,

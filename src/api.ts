@@ -20,6 +20,8 @@ import type {
   UserAccount,
   UserPersistenceDiagnostics,
   UserRole,
+  WatchlistPostItem,
+  WatchlistResponse,
 } from './types';
 
 const AUTH_TOKEN_STORAGE_KEY = 'gplus_auth_token';
@@ -661,5 +663,43 @@ export function saveRolePermissions(
   return apiRequest<{ rolePermissions: Record<UserRole, RolePermissionMap> }>('/api/permissions', {
     method: 'PUT',
     body: JSON.stringify({ rolePermissions }),
+  });
+}
+
+export function fetchWatchlistCount(): Promise<{ activeCount: number }> {
+  return apiRequest<{ activeCount: number }>('/api/watchlist/count');
+}
+
+export function fetchWatchlist(search?: string, signal?: AbortSignal): Promise<WatchlistResponse> {
+  const qs = search && search.trim() ? `?search=${encodeURIComponent(search.trim())}` : '';
+  return apiRequest<WatchlistResponse>(`/api/watchlist${qs}`, { signal });
+}
+
+export function updatePostWatchlist(
+  postIdOrDbId: string,
+  payload: {
+    isWatchlisted?: boolean;
+    watchIntervalMinutes?: number;
+    watchNote?: string | null;
+  }
+): Promise<{ item: WatchlistPostItem }> {
+  return apiRequest<{ item: WatchlistPostItem }>(`/api/posts/${postIdOrDbId}/watchlist`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function forceWatchlistCheck(postId?: string): Promise<{
+  queuedCount: number;
+  scraperWindowCount: number;
+  targetPostId?: string;
+}> {
+  return apiRequest<{
+    queuedCount: number;
+    scraperWindowCount: number;
+    targetPostId?: string;
+  }>('/api/watchlist/force-check', {
+    method: 'POST',
+    body: JSON.stringify(postId ? { postId } : {}),
   });
 }
