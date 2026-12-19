@@ -214,17 +214,12 @@ function WatchlistCommentsPanel({
     <div className="pt-3 border-t border-slate-200 space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-semibold text-slate-800 inline-flex items-center gap-1.5">
-            <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
-            <span>
-              ความคิดเห็นที่ดึงได้ ({comments.length}
-              {(entry?.expectedComments ?? item.engagementMetrics.comments) > comments.length
-                ? ` / ต้นทาง ${entry?.expectedComments ?? item.engagementMetrics.comments}`
-                : ''}{' '}
-              รายการ)
+          <span className="text-[11px] text-slate-500">เรียงจากล่าสุดก่อน</span>
+          {(entry?.expectedComments ?? item.engagementMetrics.comments) > comments.length && (
+            <span className="text-[11px] text-slate-400">
+              · ต้นทาง {entry?.expectedComments ?? item.engagementMetrics.comments} รายการ
             </span>
-          </span>
-          <span className="text-[11px] text-slate-400">เรียงจากล่าสุดก่อน</span>
+          )}
           {newSincePinCount > 0 && (
             <button
               type="button"
