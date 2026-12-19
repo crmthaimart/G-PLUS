@@ -4096,15 +4096,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     if (/^(?:วันนี้|today)/i.test(text)) {
-      const d = new Date(now);
       const t = parseTimePart(text);
+      if (/^วันนี้/.test(text) && t.found) {
+        const bkkNow = new Date(now + 7 * 3600 * 1000);
+        return {
+          iso: new Date(Date.UTC(bkkNow.getUTCFullYear(), bkkNow.getUTCMonth(), bkkNow.getUTCDate(), t.h - 7, t.min, 0, 0)).toISOString(),
+          precision: 3
+        };
+      }
+      const d = new Date(now);
       if (t.found) d.setHours(t.h, t.min, 0, 0);
       return { iso: d.toISOString(), precision: t.found ? 3 : 1 };
     }
 
     if (/^(?:เมื่อวาน(?:นี้)?|yesterday)/i.test(text)) {
-      const d = new Date(now - 86400 * 1000);
       const t = parseTimePart(text);
+      if (/^เมื่อวาน/.test(text) && t.found) {
+        const bkkYesterday = new Date(now - 86400 * 1000 + 7 * 3600 * 1000);
+        return {
+          iso: new Date(Date.UTC(bkkYesterday.getUTCFullYear(), bkkYesterday.getUTCMonth(), bkkYesterday.getUTCDate(), t.h - 7, t.min, 0, 0)).toISOString(),
+          precision: 3
+        };
+      }
+      const d = new Date(now - 86400 * 1000);
       if (t.found) d.setHours(t.h, t.min, 0, 0);
       return { iso: d.toISOString(), precision: t.found ? 3 : 2 };
     }
@@ -6360,11 +6374,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (btn.dataset && btn.dataset.gplusToggleComments === '1') continue;
           if (btn.closest('a[href]') && !btn.closest('[role="dialog"]')) continue;
           const txt = readSpacedDomText(btn);
-          const aria = cleanTimeText(btn.getAttribute('aria-label') || '');
+          let aria = cleanTimeText(btn.getAttribute('aria-label') || '');
+          if (!aria && btn.querySelectorAll) {
+            for (const ch of btn.querySelectorAll('[aria-label]')) {
+              const ca = cleanTimeText(ch.getAttribute('aria-label') || '');
+              if (/(?:ความคิดเห็น|ความเห็น|comments?|แสดงความคิดเห็น|ฝากความคิดเห็น)/i.test(ca)) {
+                aria = ca;
+                break;
+              }
+            }
+          }
           if (
             !(
               /^\\d+(?:[.,]\\d+)?(?:[KkMm](?![A-Za-z])|\\s*(?:พัน|หมื่น|แสน|ล้าน))?\\s*(?:ความคิดเห็น|ความเห็น|Comments?)$/i.test(txt) ||
-              /^(?:แสดงความคิดเห็น|ดูความคิดเห็น|ความคิดเห็น|Comments?)$|^\\d+\\s*(?:ความคิดเห็น|Comments?)/i.test(aria) ||
+              /^(?:แสดงความคิดเห็น|ดูความคิดเห็น|ความคิดเห็น|Comments?)$|^\\d+(?:[.,]\\d+)?(?:[KkMm](?![A-Za-z])|\\s*(?:พัน|หมื่น|แสน|ล้าน))?\\s*(?:ความคิดเห็น|Comments?)/i.test(aria) ||
               (/(?:ความคิดเห็น|ความเห็น|comments?|แสดงความคิดเห็น|ฝากความคิดเห็น)/i.test(aria) &&
                 /^\\d+(?:[.,]\\d+)?(?:[KkMm](?![A-Za-z])|\\s*(?:พัน|หมื่น|แสน|ล้าน))?$/.test(txt))
             )
@@ -6821,7 +6844,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const isUfiAnchor =
         hasReactionHint(aria) ||
         el.getAttribute('role') === 'toolbar' ||
-        /\\d+\\s*(?:ความคิดเห็น|ความเห็น|comments?|การแชร์|แชร์|shares?)|(?:ความคิดเห็น|ความเห็น|แชร์).*\\d+/i.test(aria + ' ' + txt);
+        /\\d+(?:[.,]\\d+)?(?:[KkMm](?![A-Za-z])|\\s*(?:พัน|หมื่น|แสน|ล้าน))?\\s*(?:ความคิดเห็น|ความเห็น|comments?|การแชร์|แชร์|shares?)|(?:ความคิดเห็น|ความเห็น|แชร์|comments?|shares?).*\\d+/i.test(aria + ' ' + txt) ||
+        (/(?:ความคิดเห็น|ความเห็น|comments?|การแชร์|แชร์|shares?|แสดงความคิดเห็น|ฝากความคิดเห็น|ส่งให้เพื่อน)/i.test(aria) && /\\d/.test(txt));
       if (!isUfiAnchor) continue;
       let bestRow = null;
       let cur = el.parentElement;
