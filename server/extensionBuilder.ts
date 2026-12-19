@@ -1398,9 +1398,9 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
 
   const targetPidForPage = extractPostIdFromUrl(post.postUrl) || post.postId || '';
 
-  for (let scrollStep = 0; scrollStep < 90; scrollStep++) {
+  for (let scrollStep = 0; scrollStep < 140; scrollStep++) {
     throwIfAborted(shouldAbort);
-    const expandClicked = await runExpandRounds(tabId, 75, true, true, shouldAbort);
+    const expandClicked = await runExpandRounds(tabId, 100, true, true, shouldAbort);
 
     const hoverRes = await chrome.scripting.executeScript({
       target: { tabId },
@@ -1408,7 +1408,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
     });
     const hoveredCount = Number(hoverRes && hoverRes[0] && hoverRes[0].result) || 0;
     if (hoveredCount > 0) {
-      await new Promise((r) => setTimeout(r, 120));
+      await new Promise((r) => setTimeout(r, 150));
     }
 
     const prevCmtSize = bestCommentsMap.size;
@@ -1479,6 +1479,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
         timestampPrecision: Math.max(prevPrec, nextPrec),
         mediaUrls: Array.from(new Set([...(bestPost.mediaUrls || []), ...(found.mediaUrls || [])])).slice(0, 30),
         stickerUrls: Array.from(new Set([...(bestPost.stickerUrls || []), ...(found.stickerUrls || [])])).slice(0, 12),
+        stickerLabels: Array.from(new Set([...(bestPost.stickerLabels || []), ...(found.stickerLabels || [])])).slice(0, 12),
         metricsVerified: true,
         engagementMetrics: {
           likes: deepLikes !== null ? deepLikes : (bestPost.engagementMetrics?.likes || 0),
@@ -1514,8 +1515,8 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
     }
 
     const shouldTryJiggle =
-      (missingComments && noNewScrollSteps >= 2 && jiggleRetryCount < 3) ||
-      (!missingComments && expectedTotal === 0 && noNewScrollSteps >= 2 && jiggleRetryCount < 1);
+      (missingComments && noNewScrollSteps >= 2 && jiggleRetryCount < 5) ||
+      (!missingComments && expectedTotal === 0 && noNewScrollSteps >= 2 && jiggleRetryCount < 2);
     if (shouldTryJiggle) jiggleRetryCount++;
 
     const scrollRes = await chrome.scripting.executeScript({
@@ -1535,7 +1536,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
       !scrollBusy &&
       !latestStillHasExpandable &&
       expandClicked === 0 &&
-      (!missingComments ? noNewScrollSteps >= 3 : jiggleRetryCount >= 3 && noNewScrollSteps >= 6)
+      (!missingComments ? noNewScrollSteps >= 4 : jiggleRetryCount >= 5 && noNewScrollSteps >= 8)
     ) {
       break;
     }
@@ -1544,7 +1545,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
       !scrollBusy &&
       !latestStillHasExpandable &&
       expandClicked === 0 &&
-      (!missingComments ? noNewScrollSteps >= 4 : jiggleRetryCount >= 3 && noNewScrollSteps >= 8)
+      (!missingComments ? noNewScrollSteps >= 5 : jiggleRetryCount >= 5 && noNewScrollSteps >= 10)
     ) {
       break;
     }
@@ -1552,12 +1553,12 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
       setTimeout(
         r,
         jiggled
-          ? 750
+          ? 850
           : scrollBusy
-            ? 850
+            ? 900
             : moved
-              ? (missingComments ? 600 : 320)
-              : (missingComments ? 540 : 320)
+              ? (missingComments ? 650 : 340)
+              : (missingComments ? 580 : 340)
       )
     );
   }
@@ -1588,19 +1589,42 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
           try {
             window.__gplusSnapshots = {};
             window.scrollTo(0, 0);
+            const resetSelectors = document.querySelectorAll('[role="dialog"], [role="complementary"], [role="main"]');
+            for (const container of resetSelectors) {
+              if (container.scrollHeight > container.clientHeight + 20) {
+                container.scrollTop = 0;
+              }
+              const innerScrolls = container.querySelectorAll('div');
+              let resetCount = 0;
+              for (const el of innerScrolls) {
+                if (resetCount >= 12) break;
+                if (el.scrollTop > 0 && el.scrollHeight > el.clientHeight + 20) {
+                  el.scrollTop = 0;
+                  resetCount++;
+                }
+              }
+            }
+            for (const el of document.querySelectorAll('[data-gplus-filter-clicks]')) {
+              if (el.dataset) delete el.dataset.gplusFilterClicks;
+            }
+            for (const el of document.querySelectorAll('[data-gplus-expand-clicks]')) {
+              if (el.dataset && Number(el.dataset.gplusExpandClicks || '0') < 220) {
+                delete el.dataset.gplusExpandClicks;
+              }
+            }
           } catch (_e) {}
         }
       }).catch(() => {});
-      await new Promise((r) => setTimeout(r, 320));
+      await new Promise((r) => setTimeout(r, 400));
 
-      for (let recPass = 0; recPass < 6; recPass++) {
+      for (let recPass = 0; recPass < 10; recPass++) {
         throwIfAborted(shouldAbort);
-        const recExp = await runExpandRounds(tabId, 45, true, true, shouldAbort);
+        const recExp = await runExpandRounds(tabId, 60, true, true, shouldAbort);
         await chrome.scripting.executeScript({
           target: { tabId },
           func: () => (window.__gplusHoverHydrate ? window.__gplusHoverHydrate() : 0)
         }).catch(() => {});
-        await new Promise((r) => setTimeout(r, 150));
+        await new Promise((r) => setTimeout(r, 180));
 
         const recExtract = await chrome.scripting.executeScript({
           target: { tabId },
@@ -1619,9 +1643,39 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
             if (merged[0]) bestCommentsMap.set(c.commentId, merged[0]);
           }
           if (recFound.engagementMetrics) {
+            const rl = Number(recFound.engagementMetrics.likes) || 0;
             const rc = Number(recFound.engagementMetrics.comments) || 0;
+            const rs = Number(recFound.engagementMetrics.shares) || 0;
+            deepLikes = deepLikes === null ? rl : Math.max(deepLikes, rl);
             deepComments = deepComments === null ? rc : Math.max(deepComments, rc);
+            deepShares = deepShares === null ? rs : Math.max(deepShares, rs);
           }
+          const prevPrec = Number(bestPost.timestampPrecision) || (bestPost.hasParsedTimestamp ? 2 : 0);
+          const nextPrec = Number(recFound.timestampPrecision) || (recFound.hasParsedTimestamp ? 2 : 0);
+          const useRecTs =
+            (recFound.hasParsedTimestamp && !bestPost.hasParsedTimestamp) ||
+            nextPrec > prevPrec ||
+            (nextPrec === prevPrec && recFound.hasParsedTimestamp && nextPrec >= 2);
+          bestPost = {
+            ...bestPost,
+            postContent:
+              recFound.postContent && recFound.postContent.length > (bestPost.postContent || '').length
+                ? recFound.postContent
+                : bestPost.postContent,
+            authorName: !isPlaceholderAuthor(recFound.authorName) ? recFound.authorName : bestPost.authorName,
+            authorUrl: recFound.authorUrl || bestPost.authorUrl,
+            postedAt: useRecTs ? recFound.postedAt : bestPost.postedAt,
+            hasParsedTimestamp: Boolean(recFound.hasParsedTimestamp || bestPost.hasParsedTimestamp),
+            timestampPrecision: Math.max(prevPrec, nextPrec),
+            mediaUrls: Array.from(new Set([...(bestPost.mediaUrls || []), ...(recFound.mediaUrls || [])])).slice(0, 30),
+            stickerUrls: Array.from(new Set([...(bestPost.stickerUrls || []), ...(recFound.stickerUrls || [])])).slice(0, 12),
+            stickerLabels: Array.from(new Set([...(bestPost.stickerLabels || []), ...(recFound.stickerLabels || [])])).slice(0, 12),
+            engagementMetrics: {
+              likes: deepLikes !== null ? deepLikes : (bestPost.engagementMetrics?.likes || 0),
+              comments: Math.max(deepComments !== null ? deepComments : 0, bestCommentsMap.size),
+              shares: deepShares !== null ? deepShares : (bestPost.engagementMetrics?.shares || 0)
+            }
+          };
           latestStillHasExpandable = Boolean(recFound.hasUnexpandedComments);
         }
 
@@ -1647,7 +1701,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
           func: () => (window.__gplusScrollStep ? window.__gplusScrollStep(true, true) : { moved: false })
         });
         const recMoved = Boolean(recScroll && recScroll[0] && recScroll[0].result && recScroll[0].result.moved);
-        await new Promise((r) => setTimeout(r, recExp > 0 || recMoved ? 450 : 280));
+        await new Promise((r) => setTimeout(r, recExp > 0 || recMoved ? 500 : 320));
         if (!recMoved && recExp === 0 && (!verifyInfo || verifyInfo.remainingExpandButtons === 0)) {
           break;
         }
@@ -1924,13 +1978,13 @@ async function scrapeTabHistory(
         func: () => document.querySelectorAll('[role="dialog"]').length > 0
       });
       const hasAnyDialog = Boolean(dialogRes && dialogRes[0] && dialogRes[0].result);
-      await runExpandRounds(tabId, 20, hasAnyDialog, false, shouldAbort);
+      await runExpandRounds(tabId, 28, hasAnyDialog, false, shouldAbort);
       const hov = await chrome.scripting.executeScript({
         target: { tabId },
         func: () => (window.__gplusHoverHydrate ? window.__gplusHoverHydrate() : 0)
       });
       if (Number(hov && hov[0] && hov[0].result) > 0) {
-        await new Promise((r) => setTimeout(r, 120));
+        await new Promise((r) => setTimeout(r, 150));
       }
     }
 
@@ -1976,9 +2030,13 @@ async function scrapeTabHistory(
     // Immediate visible-card completeness check: if visible DOM cards exist that were NOT yet extracted, expand & re-scan before scrolling past them!
     if (
       extracted.audit &&
-      Number(extracted.audit.uncapturedCards) > 0 &&
-      (batch.length === 0 || Number(extracted.audit.uncapturedCards) > 0)
+      Number(extracted.audit.uncapturedCards) > 0
     ) {
+      const prevUncaptured = Number(extracted.audit.uncapturedCards) || 0;
+      const prevBatchComments = batch.reduce(
+        (sum, p) => sum + (Array.isArray(p && p.comments) ? p.comments.length : 0),
+        0
+      );
       await chrome.scripting.executeScript({
         target: { tabId },
         func: () => {
@@ -1989,11 +2047,23 @@ async function scrapeTabHistory(
           } catch (_e) {}
         }
       }).catch(() => {});
-      await new Promise((r) => setTimeout(r, 280));
+      await new Promise((r) => setTimeout(r, 340));
       const retryExtract = await extractPass(Array.from(collectedMap.keys()));
-      if ((retryExtract.posts || []).length > batch.length) {
+      const retryPosts = retryExtract.posts || [];
+      const retryUncaptured = retryExtract.audit
+        ? Number(retryExtract.audit.uncapturedCards) || 0
+        : prevUncaptured;
+      const retryComments = retryPosts.reduce(
+        (sum, p) => sum + (Array.isArray(p && p.comments) ? p.comments.length : 0),
+        0
+      );
+      if (
+        retryPosts.length > batch.length ||
+        retryUncaptured < prevUncaptured ||
+        retryComments > prevBatchComments
+      ) {
         extracted = retryExtract;
-        batch = retryExtract.posts || [];
+        batch = retryPosts;
         inspect = retryExtract.inspect || inspect;
         if (retryExtract.audit) {
           lastPostAudit = retryExtract.audit;
@@ -2149,10 +2219,12 @@ async function scrapeTabHistory(
     }
 
     const discoveredNewPosts = collectedMap.size > prevSize;
-    const cutoffGraceMs = cutoffMs > 0 ? Math.max(0, cutoffMs - 12 * 3600 * 1000) : 0;
+    const cutoffGraceMs = cutoffMs > 0 ? Math.max(0, cutoffMs - (switchedSort ? 18 : 24) * 3600 * 1000) : 0;
+    const hasUncapturedVisible = Boolean(lastPostAudit && Number(lastPostAudit.uncapturedCards) > 0);
     const stepMeetsCutoff =
       cutoffGraceMs > 0 &&
       !discoveredNewPosts &&
+      !hasUncapturedVisible &&
       step >= 6 &&
       domOrderedNonPinned.length >= tailWindowSize &&
       tailSlice.length >= tailWindowSize &&
@@ -2165,7 +2237,7 @@ async function scrapeTabHistory(
     } else {
       consecutiveCutoffSteps = 0;
     }
-    if (consecutiveCutoffSteps >= 2) {
+    if (consecutiveCutoffSteps >= 3) {
       break;
     }
 
@@ -2241,8 +2313,8 @@ async function scrapeTabHistory(
     const zeroPostMode = collectedMap.size === 0;
     const sparseNeedMorePatience =
       collectedMap.size <= 3 && (cutoffMs === 0 || !bottomOldestMs || bottomOldestMs > cutoffMs);
-    const maxNoMoveSteps = zeroPostMode ? 14 : sparseNeedMorePatience ? 10 : 8;
-    const maxMoveNoDataSteps = zeroPostMode ? 16 : sparseNeedMorePatience ? 12 : 10;
+    const maxNoMoveSteps = zeroPostMode ? 16 : sparseNeedMorePatience ? 12 : 9;
+    const maxMoveNoDataSteps = zeroPostMode ? 18 : sparseNeedMorePatience ? 14 : 11;
     if (!scrollBusy && (noDataNoMove >= maxNoMoveSteps || noDataWithMove >= maxMoveNoDataSteps)) {
       break;
     }
@@ -2358,7 +2430,7 @@ async function scrapeTabHistory(
     inWindowTargets.sort(sortBacklog);
     olderBacklogTargets.sort(sortBacklog);
 
-    return [...inWindowTargets, ...olderBacklogTargets.slice(0, 30)].map(({ _missingGap, ...rest }) => rest);
+    return [...inWindowTargets, ...olderBacklogTargets.slice(0, 60)].map(({ _missingGap, ...rest }) => rest);
   };
 
   // Final DOM post-completeness inspection when 0 posts were extracted
@@ -2955,7 +3027,7 @@ async function runDeepCommentPool(cfg, deepTasks, scraperSession, shouldAbort = 
       try {
         const enriched = await withTimeout(
           fetchPostDeepComments(curTabId, task.post, shouldAbort),
-          180000,
+          240000,
           'Deep comment timeout'
         );
         if (enriched) {
@@ -5807,6 +5879,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       '|' +
       '(?:\\\\d+\\\\s+)?(?:More|Previous|Hidden|Spam)\\\\s+(?:comments?|repl(?:y|ies))' +
       '|' +
+      '(?:คลิกเพื่อดู|กดดู)\\\\s*(?:ความคิดเห็น|ความเห็น|การตอบกลับ|รายการตอบกลับ|คำตอบ).*?' +
+      '|' +
       'replied\\\\s*(?:[·•]\\\\s*)?(?:\\\\d+\\\\s*(?:more\\\\s+)?repl(?:y|ies)|(?:view|see|show)\\\\s+repl(?:y|ies))' +
     ')',
     'i'
@@ -6092,7 +6166,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return !wrapsHigherSpecChild;
     });
 
-    const roundClickLimit = scrollToButtons ? 35 : 80;
+    const roundClickLimit = scrollToButtons ? 45 : 80;
     for (const item of buttons) {
       if (clicked >= roundClickLimit) break;
       const btn = item.el;
@@ -6127,7 +6201,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       if (item.isExp) {
-        if (expandClicks >= 120) continue;
+        if (expandClicks >= 220) continue;
         if (btn.dataset) {
           btn.dataset.gplusExpandClicks = String(expandClicks + 1);
         }
