@@ -47,6 +47,7 @@ interface DashboardViewProps {
   canEdit: boolean;
   syncCompletedTick?: number;
   onTriggerAllSync?: (filter?: SyncRangeFilter) => void;
+  onTriggerPostSync?: (postId: string, label?: string) => Promise<void> | void;
   onFilterChange?: (filter: SyncRangeFilter) => void;
   isSyncRunning?: boolean;
   isSyncTriggering?: boolean;
@@ -266,6 +267,7 @@ export function DashboardView({
   canEdit,
   syncCompletedTick = 0,
   onTriggerAllSync,
+  onTriggerPostSync,
   onFilterChange,
   isSyncRunning = false,
   isSyncTriggering = false,
@@ -292,6 +294,7 @@ export function DashboardView({
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [busyPostId, setBusyPostId] = useState<string | null>(null);
+  const [syncingPostId, setSyncingPostId] = useState<string | null>(null);
   const [togglingWatchId, setTogglingWatchId] = useState<string | null>(null);
   const [batchAnalyzing, setBatchAnalyzing] = useState(false);
   const [editingMetricsId, setEditingMetricsId] = useState<string | null>(null);
@@ -1118,26 +1121,62 @@ export function DashboardView({
                   )}
 
                   {/* Comments Thread (Text + Images + Stickers) */}
-                  {postComments.length > 0 && (
+                  {(postComments.length > 0 || post.engagementMetrics.comments > 0) && (
                     <div className="pt-2 border-t border-slate-100 space-y-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedComments((prev) => ({
-                            ...prev,
-                            [post.id]: !isCommentsExpanded,
-                          }))
-                        }
-                        className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 cursor-pointer"
-                      >
-                        <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
-                        <span>ความคิดเห็นที่ดึงได้ ({postComments.length} รายการ)</span>
-                        {isCommentsExpanded ? (
-                          <ChevronUp className="w-3.5 h-3.5" />
-                        ) : (
-                          <ChevronDown className="w-3.5 h-3.5" />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {postComments.length > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedComments((prev) => ({
+                                  ...prev,
+                                  [post.id]: !isCommentsExpanded,
+                                }))
+                              }
+                              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 cursor-pointer"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
+                              <span>ความคิดเห็นที่ดึงได้ ({postComments.length} รายการ)</span>
+                              {isCommentsExpanded ? (
+                                <ChevronUp className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
+                              <MessageSquare className="w-3.5 h-3.5 text-slate-400" />
+                              <span>ยังไม่ได้ดึงความคิดเห็น</span>
+                            </span>
+                          )}
+                          {post.engagementMetrics.comments > postComments.length && (
+                            <span className="text-[11px] font-medium text-amber-700 font-mono tabular-nums">
+                              · ต้นทาง {post.engagementMetrics.comments} รายการ
+                            </span>
+                          )}
+                        </div>
+                        {canEdit && onTriggerPostSync && post.engagementMetrics.comments > postComments.length && (
+                          <button
+                            type="button"
+                            disabled={syncingPostId === post.id || isSyncTriggering}
+                            onClick={async () => {
+                              setSyncingPostId(post.id);
+                              try {
+                                await onTriggerPostSync(post.id, post.groupName);
+                              } finally {
+                                setSyncingPostId((cur) => (cur === post.id ? null : cur));
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 hover:text-amber-900 cursor-pointer disabled:opacity-50"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 ${syncingPostId === post.id ? 'animate-spin' : ''}`}
+                            />
+                            <span>{syncingPostId === post.id ? 'กำลังสั่งดึง...' : 'ดึงคอมเมนต์ให้ครบ'}</span>
+                          </button>
                         )}
-                      </button>
+                      </div>
 
                       {isCommentsExpanded && (
                         <div className="space-y-2 pl-1">
@@ -1225,9 +1264,20 @@ export function DashboardView({
                         <ThumbsUp className="w-3.5 h-3.5 text-slate-400" />
                         {post.engagementMetrics.likes}
                       </span>
-                      <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                      <span
+                        className={`inline-flex items-center gap-1 font-mono tabular-nums ${
+                          post.engagementMetrics.comments > postComments.length ? 'text-amber-700 font-medium' : ''
+                        }`}
+                        title={
+                          post.engagementMetrics.comments > postComments.length
+                            ? `ดึงได้ ${postComments.length} จากต้นทาง ${post.engagementMetrics.comments} รายการ`
+                            : 'จำนวนความคิดเห็น'
+                        }
+                      >
                         <MessageSquare className="w-3.5 h-3.5 text-slate-400" />
-                        {post.engagementMetrics.comments}
+                        {post.engagementMetrics.comments > postComments.length
+                          ? `${postComments.length}/${post.engagementMetrics.comments}`
+                          : post.engagementMetrics.comments}
                       </span>
                       <span className="inline-flex items-center gap-1 font-mono tabular-nums">
                         <Share2 className="w-3.5 h-3.5 text-slate-400" />
@@ -1263,6 +1313,27 @@ export function DashboardView({
                           className="text-slate-600 hover:text-slate-900 font-medium whitespace-nowrap cursor-pointer"
                         >
                           อัปเดตยอด (24h)
+                        </button>
+                      )}
+                      {canEdit && onTriggerPostSync && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setSyncingPostId(post.id);
+                            try {
+                              await onTriggerPostSync(post.id, post.groupName);
+                            } finally {
+                              setSyncingPostId((cur) => (cur === post.id ? null : cur));
+                            }
+                          }}
+                          disabled={syncingPostId === post.id || isSyncTriggering}
+                          className="inline-flex items-center gap-1 text-slate-700 hover:text-blue-700 font-medium whitespace-nowrap cursor-pointer disabled:opacity-50"
+                          title="สั่งดึงคอมเมนต์และอัปเดตยอดจริงของโพสต์นี้ใหม่จาก Facebook"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${syncingPostId === post.id ? 'animate-spin' : ''}`}
+                          />
+                          <span>{syncingPostId === post.id ? 'กำลังดึง...' : 'ดึงคอมเมนต์'}</span>
                         </button>
                       )}
                       {canEdit && (

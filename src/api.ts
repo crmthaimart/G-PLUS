@@ -714,3 +714,23 @@ export function forceWatchlistCheck(postId?: string): Promise<{
     body: JSON.stringify(postId ? { postId } : {}),
   });
 }
+
+export function triggerSinglePostSync(postIdOrDbId: string): Promise<{
+  ok: boolean;
+  id: string;
+  postId: string;
+  groupName: string;
+  postUrl: string;
+  scraperWindowCount: number;
+}> {
+  return apiRequest<{
+    ok: boolean;
+    id: string;
+    postId: string;
+    groupName: string;
+    postUrl: string;
+    scraperWindowCount: number;
+  }>(`/api/posts/${encodeURIComponent(postIdOrDbId)}/sync`, {
+    method: 'POST',
+  });
+}

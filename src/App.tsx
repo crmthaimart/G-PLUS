@@ -89,6 +89,7 @@ export default function App() {
     triggerAllSync,
     triggerSingleGroupSync,
     triggerWatchlistSync,
+    triggerPostSync,
     dismissNotice,
     recheckConnection,
   } = useExtensionSync({ canSyncConfig: canSyncBridgeConfig, enabled: Boolean(user) });
@@ -756,6 +757,7 @@ export default function App() {
                   canEdit={canEdit}
                   syncCompletedTick={syncCompletedTick}
                   onTriggerAllSync={canTriggerAnySync ? triggerAllSync : undefined}
+                  onTriggerPostSync={canTriggerAnySync ? triggerPostSync : undefined}
                   onFilterChange={setActiveViewFilter}
                   isSyncRunning={isSyncRunning}
                   isSyncTriggering={triggering}

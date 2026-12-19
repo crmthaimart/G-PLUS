@@ -6,6 +6,7 @@ import {
   forceWatchlistCheck,
   triggerAllGroupsSync,
   triggerGroupSync,
+  triggerSinglePostSync,
   updateExtensionSettings,
 } from '../api';
 import type { ActiveSyncWindow, SyncRangeFilter } from '../types';
@@ -397,6 +398,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         | {
             type: 'CMD_SYNC_WATCHLIST';
             postId?: string;
+            includeAny?: boolean;
             scraperWindowCount?: number;
           }
     ) => {
@@ -583,6 +585,49 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
     [sendBridgeCommand, pushConfigToBridge, configuredWindowCount, serverStatus?.expectedVersion]
   );
 
+  const triggerPostSync = useCallback(
+    async (postIdOrDbId: string, label?: string) => {
+      setTriggering(true);
+      setActionNotice(null);
+      try {
+        await pushConfigToBridge(true);
+        const serverRes = await triggerSinglePostSync(postIdOrDbId);
+        const cmdRes = await sendBridgeCommand({
+          type: 'CMD_SYNC_WATCHLIST',
+          postId: serverRes.postId,
+          includeAny: true,
+          scraperWindowCount: 1,
+        });
+        const targetText = label ? `"${label}"` : `"${serverRes.groupName}"`;
+        if (cmdRes.delivered && cmdRes.ok) {
+          setActionNotice({
+            type: 'info',
+            message: `สั่ง Chrome Extension ดึงคอมเมนต์และยอดจริงของโพสต์ ${targetText} ทันทีแล้ว...`,
+          });
+        } else if (cmdRes.delivered && !cmdRes.ok) {
+          setActionNotice({
+            type: 'error',
+            message: `ไม่สามารถสั่ง Chrome Extension ดึงโพสต์นี้ได้: ${cmdRes.error || 'กรุณา Reload Extension แล้วรีเฟรชหน้าเว็บ 1 ครั้ง'}`,
+          });
+        } else {
+          setActionNotice({
+            type: 'warning',
+            message: `เตรียมโพสต์ ${targetText} สำหรับดึงใหม่แล้ว แต่ยังไม่พบ Extension Bridge — กรุณาดาวน์โหลด Chrome Extension v${serverStatus?.expectedVersion || '2.2.7'} กด Reload ใน chrome://extensions แล้วรีเฟรชหน้าเว็บ (F5)`,
+          });
+        }
+        setSyncCompletedTick((t) => t + 1);
+      } catch (err) {
+        setActionNotice({
+          type: 'error',
+          message: err instanceof Error ? err.message : 'สั่งดึงคอมเมนต์โพสต์นี้ไม่สำเร็จ',
+        });
+      } finally {
+        setTriggering(false);
+      }
+    },
+    [sendBridgeCommand, pushConfigToBridge, serverStatus?.expectedVersion]
+  );
+
   const dismissNotice = useCallback(() => setActionNotice(null), []);
 
   return {
@@ -596,6 +641,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
     triggerAllSync,
     triggerSingleGroupSync,
     triggerWatchlistSync,
+    triggerPostSync,
     dismissNotice,
     pingBridge,
     recheckConnection,

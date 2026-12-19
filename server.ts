@@ -2182,6 +2182,31 @@ app.post('/api/watchlist/force-check', requireAnyEdit(['dashboard', 'watchlist']
   });
 }));
 
+app.post('/api/posts/:id/sync', requireAnyEdit(['dashboard', 'watchlist']), asyncHandler(async (req, res) => {
+  const db = loadDb();
+  const targetId = String(req.params.id || '').trim();
+  const post = db.posts.find((p) => p.id === targetId || p.postId === targetId);
+  if (!post) {
+    res.status(404).json({ error: 'ไม่พบโพสต์ที่ต้องการดึงคอมเมนต์' });
+    return;
+  }
+  if (!post.postUrl || !/^https?:\/\//i.test(post.postUrl)) {
+    res.status(400).json({ error: 'โพสต์นี้ไม่มีลิงก์ต้นทางสำหรับเปิดดึงคอมเมนต์' });
+    return;
+  }
+  post.deepSyncedVersion = null;
+  post.hasUnexpandedComments = true;
+  await saveDbAsync(db);
+  res.json({
+    ok: true,
+    id: post.id,
+    postId: post.postId,
+    groupName: post.groupName,
+    postUrl: post.postUrl,
+    scraperWindowCount: 1,
+  });
+}));
+
 // ---------- Group Management (2.1) ----------
 app.get('/api/groups', requirePermission('groups', 'view'), (_req, res) => {
   const db = loadDb();
@@ -2742,12 +2767,14 @@ app.get('/api/extension/watchlist', extensionCors, requireExtensionToken, (req, 
   const db = loadDb();
   const dueOnly = req.query.dueOnly === '1' || req.query.dueOnly === 'true';
   const targetPostId = String(req.query.postId || '').trim();
+  const includeAny = Boolean(targetPostId && (req.query.includeAny === '1' || req.query.includeAny === 'true'));
   const nowMs = Date.now();
   const posts = db.posts
     .filter((p) => {
-      if (!p.isWatchlisted || !p.postUrl) return false;
+      if (!p.postUrl) return false;
+      if (!includeAny && !p.isWatchlisted) return false;
       if (targetPostId && p.postId !== targetPostId && p.id !== targetPostId) return false;
-      if (dueOnly) {
+      if (dueOnly && !includeAny) {
         const intervalMs = normalizeWatchInterval(p.watchIntervalMinutes) * 60 * 1000;
         const lastMs = p.watchLastCheckedAt ? Date.parse(p.watchLastCheckedAt) : 0;
         if (lastMs > 0 && nowMs - lastMs < intervalMs) return false;

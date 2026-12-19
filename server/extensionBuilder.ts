@@ -1060,12 +1060,12 @@ async function runExpandRounds(tabId, maxRounds, allowModalToggle, scrollToButto
     totalClickedAny += clickedCount;
     if (sig && sig === lastProgressSig) {
       idleAfterClick++;
-      if (idleAfterClick >= 8) break;
+      if (idleAfterClick >= 12) break;
     } else {
       idleAfterClick = 0;
     }
     lastProgressSig = sig;
-    const delayMs = clickedExpand === 0 ? 150 : 380;
+    const delayMs = clickedExpand === 0 ? 150 : idleAfterClick >= 2 ? 750 : 380;
     await new Promise((r) => setTimeout(r, delayMs));
   }
   return totalClickedAny;
@@ -1614,6 +1614,9 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
               if (el.dataset && Number(el.dataset.gplusExpandClicks || '0') < 350) {
                 delete el.dataset.gplusExpandClicks;
               }
+            }
+            for (const el of document.querySelectorAll('[data-gplus-toggle-comments]')) {
+              if (el.dataset) delete el.dataset.gplusToggleComments;
             }
           } catch (_e) {}
         }
@@ -3493,7 +3496,7 @@ async function runScheduledSync(forceAll = false, targetGroupId = null, override
   return await runPromise;
 }
 
-async function runWatchlistSync(forceAll = false, targetPostId = null, overrideWindowCount = null, replaceExisting = false) {
+async function runWatchlistSync(forceAll = false, targetPostId = null, overrideWindowCount = null, replaceExisting = false, includeAny = false) {
   if (!replaceExisting && isSyncRunning) {
     if (syncStartedAtMs && Date.now() - syncStartedAtMs <= SYNC_STALE_MS) {
       return { skipped: true };
@@ -3523,6 +3526,7 @@ async function runWatchlistSync(forceAll = false, targetPostId = null, overrideW
       const queryParams = [];
       if (!forceAll) queryParams.push('dueOnly=1');
       if (targetPostId) queryParams.push('postId=' + encodeURIComponent(String(targetPostId)));
+      if (includeAny && targetPostId) queryParams.push('includeAny=1');
       const apiPath = '/api/extension/watchlist' + (queryParams.length > 0 ? '?' + queryParams.join('&') : '');
       const data = await fetchWithRetry(cfg, apiPath, { method: 'GET' });
       throwIfAborted(shouldAbort);
@@ -3532,14 +3536,18 @@ async function runWatchlistSync(forceAll = false, targetPostId = null, overrideW
         return { ok: true, skipped: true, syncedCount: 0 };
       }
 
-      const winCount = normalizeScraperWindowCount(
+      const rawWinCount = normalizeScraperWindowCount(
         overrideWindowCount || (data && data.scraperWindowCount),
         cfg.scraperWindowCount || 3
       );
-      cfg.scraperWindowCount = winCount;
+      const winCount = watchPosts.length === 1 ? 1 : rawWinCount;
+      cfg.scraperWindowCount = rawWinCount;
       await chrome.storage.local.set({
         syncState: 'running',
-        syncProgress: 'กำลังติดตามโพสต์ร้อนแรง (' + watchPosts.length + ' โพสต์)...',
+        syncProgress:
+          includeAny && watchPosts.length === 1
+            ? 'กำลังดึงคอมเมนต์และยอดโพสต์ "' + (watchPosts[0].groupName || 'Facebook') + '"...'
+            : 'กำลังติดตามโพสต์ร้อนแรง (' + watchPosts.length + ' โพสต์)...',
         lastError: ''
       });
 
@@ -3692,7 +3700,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'START_SYNC_WATCHLIST') {
     const targetPostId = msg.postId ? String(msg.postId) : null;
     const winCount = msg.scraperWindowCount ? normalizeScraperWindowCount(msg.scraperWindowCount) : null;
-    runWatchlistSync(true, targetPostId, winCount, true).catch(() => {});
+    const includeAny = Boolean(msg.includeAny && targetPostId);
+    runWatchlistSync(true, targetPostId, winCount, true, includeAny).catch(() => {});
     sendResponse({ ok: true, started: true });
     return false;
   }
@@ -5323,6 +5332,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   function getOpenPostDialogs() {
     return Array.from(document.querySelectorAll('[role="dialog"]')).filter((dlg) => {
+      if (dlg.closest && dlg.closest('nav, [role="navigation"]')) return false;
+      const dAria = String((dlg.getAttribute && dlg.getAttribute('aria-label')) || '');
+      if (/การแจ้งเตือน|Notifications?|แชท|Chats?|Messenger/i.test(dAria)) return false;
       const rect = dlg.getBoundingClientRect ? dlg.getBoundingClientRect() : { height: 0, width: 0 };
       if (rect.height < 320 || rect.width < 420) return false;
       return Boolean(
@@ -5679,7 +5691,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       if (root.querySelectorAll) {
         const divs = root.querySelectorAll('div');
-        const scanCap = Math.min(divs.length, 250);
+        const scanCap = Math.min(divs.length, 2500);
         for (let di = 0; di < scanCap; di++) {
           const d = divs[di];
           if (d && d.scrollHeight > d.clientHeight + 24) pushEl(d);
@@ -8378,6 +8390,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           {
             type: 'START_SYNC_WATCHLIST',
             postId: msg.postId ? String(msg.postId) : null,
+            includeAny: Boolean(msg.includeAny && msg.postId),
             scraperWindowCount: msg.scraperWindowCount || null
           },
           (resp) => {
