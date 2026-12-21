@@ -2513,12 +2513,16 @@ app.post('/api/alerts/channels', requirePermission('alerts', 'edit'), asyncHandl
     res.status(400).json({ error: 'กรุณาระบุชื่อช่องทางแจ้งเตือน' });
     return;
   }
-  if (!['line_oa', 'line_notify', 'slack', 'email_webhook'].includes(channelType)) {
+  if (!['line_oa', 'line_notify', 'slack', 'lark', 'email_webhook'].includes(channelType)) {
     res.status(400).json({ error: 'ประเภทช่องทางไม่ถูกต้อง' });
     return;
   }
 
   const effectiveUrl = channelType === 'line_oa' && !webhookUrl ? 'https://api.line.me/v2/bot/message/push' : webhookUrl;
+  if (channelType === 'lark' && !effectiveUrl) {
+    res.status(400).json({ error: 'กรุณาระบุ Lark Webhook URL' });
+    return;
+  }
   if (effectiveUrl) {
     try {
       validateExternalWebhookUrl(effectiveUrl);

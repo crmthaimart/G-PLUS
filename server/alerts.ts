@@ -116,6 +116,79 @@ async function sendToChannelWithRetry(
         body = JSON.stringify({
           text: formattedText,
         });
+      } else if (channel.channelType === 'lark') {
+        const triggerLabel =
+          payload.triggerType === 'pipeline_failure'
+            ? 'Pipeline Failure'
+            : payload.triggerType === 'crisis_keyword'
+              ? 'Crisis Keyword'
+              : payload.triggerType === 'negative_sentiment'
+                ? 'Negative Sentiment'
+                : 'Test Alert';
+        const headerTemplate =
+          payload.triggerType === 'crisis_keyword' || payload.triggerType === 'pipeline_failure'
+            ? 'red'
+            : payload.triggerType === 'negative_sentiment'
+              ? 'orange'
+              : 'blue';
+        const escMd = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const detailLines = [
+          `**กลุ่ม:** ${escMd(payload.groupName)}`,
+          `**ระดับ Sentiment:** ${escMd(payload.sentiment ?? 'N/A')}`,
+          payload.matchedTags && payload.matchedTags.length > 0
+            ? `**แท็ก:** ${escMd(payload.matchedTags.join(', '))}`
+            : null,
+          `**สรุปเนื้อหา:** ${escMd(payload.summary)}`,
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const cardElements: Array<Record<string, unknown>> = [
+          {
+            tag: 'div',
+            text: {
+              tag: 'lark_md',
+              content: detailLines,
+            },
+          },
+        ];
+
+        if (payload.postUrl && /^https?:\/\//i.test(payload.postUrl.trim())) {
+          cardElements.push({
+            tag: 'action',
+            actions: [
+              {
+                tag: 'button',
+                text: { tag: 'plain_text', content: 'ดูโพสต์ต้นทาง' },
+                type: 'primary',
+                url: payload.postUrl.trim(),
+              },
+            ],
+          });
+        }
+
+        const larkPayload: Record<string, unknown> = {
+          msg_type: 'interactive',
+          card: {
+            config: { wide_screen_mode: true },
+            header: {
+              title: { tag: 'plain_text', content: `G-PLUS Alert: ${triggerLabel}` },
+              template: headerTemplate,
+            },
+            elements: cardElements,
+          },
+        };
+
+        const signingSecret = channel.authToken.trim();
+        if (signingSecret) {
+          const timestamp = String(Math.floor(Date.now() / 1000));
+          const stringToSign = `${timestamp}\n${signingSecret}`;
+          const sign = crypto.createHmac('sha256', stringToSign).update('').digest('base64');
+          larkPayload.timestamp = timestamp;
+          larkPayload.sign = sign;
+        }
+
+        body = JSON.stringify(larkPayload);
       } else if (channel.channelType === 'line_notify') {
         if (channel.authToken.trim()) {
           headers = {
@@ -148,6 +221,35 @@ async function sendToChannelWithRetry(
 
       lastStatus = res.status;
       if (res.ok) {
+        if (channel.channelType === 'lark') {
+          const rawText = await res.text().catch(() => '');
+          if (rawText) {
+            try {
+              const json = JSON.parse(rawText) as {
+                code?: number;
+                msg?: string;
+                StatusCode?: number;
+                StatusMessage?: string;
+              };
+              const larkCode =
+                typeof json.code === 'number'
+                  ? json.code
+                  : typeof json.StatusCode === 'number'
+                    ? json.StatusCode
+                    : 0;
+              if (larkCode !== 0) {
+                lastError = `Lark Error ${larkCode}: ${json.msg || json.StatusMessage || rawText.slice(0, 140)}`;
+                if (attempt < maxRetries) {
+                  await new Promise((r) => setTimeout(r, 350 * attempt));
+                  continue;
+                }
+                return { ok: false, status: res.status, attempts: attempt, error: lastError };
+              }
+            } catch {
+              // ignore non-JSON 2xx response
+            }
+          }
+        }
         return { ok: true, status: res.status, attempts: attempt, error: null };
       }
       const errBody = await res.text().catch(() => '');

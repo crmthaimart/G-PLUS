@@ -18,6 +18,7 @@ const CHANNEL_LABEL: Record<AlertChannelConfig['channelType'], string> = {
   line_oa: 'LINE OA (Messaging API)',
   line_notify: 'LINE Notify / Webhook',
   slack: 'Slack Incoming Webhook',
+  lark: 'Lark (Custom Bot Webhook)',
   email_webhook: 'Email / Automation Webhook',
 };
 
@@ -142,7 +143,7 @@ export function AlertsView({ canEdit }: AlertsViewProps) {
           <div className="flex items-center gap-2">
             <Bell className="w-4 h-4 text-slate-800" />
             <h2 className="text-sm font-semibold text-slate-900">
-              เพิ่มช่องทางแจ้งเตือน Real-time Alert (LINE OA / LINE Notify / Slack / Email)
+              เพิ่มช่องทางแจ้งเตือน Real-time Alert (LINE OA / LINE Notify / Slack / Lark / Email)
             </h2>
           </div>
 
@@ -176,6 +177,7 @@ export function AlertsView({ canEdit }: AlertsViewProps) {
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
                 <option value="slack">Slack Incoming Webhook</option>
+                <option value="lark">Lark (Custom Bot Webhook)</option>
                 <option value="line_oa">LINE OA (Messaging API Push)</option>
                 <option value="line_notify">LINE Notify / Custom Webhook</option>
                 <option value="email_webhook">Email Relay Webhook</option>
@@ -191,20 +193,30 @@ export function AlertsView({ canEdit }: AlertsViewProps) {
                 required={form.channelType !== 'line_oa'}
                 value={form.webhookUrl}
                 onChange={(e) => setForm((f) => ({ ...f, webhookUrl: e.target.value }))}
-                placeholder="https://hooks.slack.com/services/..."
+                placeholder={
+                  form.channelType === 'lark'
+                    ? 'https://open.larksuite.com/open-apis/bot/v2/hook/...'
+                    : 'https://hooks.slack.com/services/...'
+                }
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono text-xs"
               />
             </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Bearer Token (สำหรับ LINE OA / LINE Notify)
+                {form.channelType === 'lark'
+                  ? 'Signing Secret (ไม่บังคับ · สำหรับ Lark)'
+                  : 'Bearer Token (สำหรับ LINE OA / LINE Notify)'}
               </label>
               <input
                 type="password"
                 value={form.authToken}
                 onChange={(e) => setForm((f) => ({ ...f, authToken: e.target.value }))}
-                placeholder="Channel Access Token"
+                placeholder={
+                  form.channelType === 'lark'
+                    ? 'ใส่เฉพาะกรณีเปิด Signature verification ใน Lark'
+                    : 'Channel Access Token'
+                }
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono text-xs"
               />
             </div>
@@ -215,10 +227,15 @@ export function AlertsView({ canEdit }: AlertsViewProps) {
               </label>
               <input
                 type="text"
+                disabled={form.channelType === 'lark'}
                 value={form.targetId}
                 onChange={(e) => setForm((f) => ({ ...f, targetId: e.target.value }))}
-                placeholder="LINE Group ID หรือ Email ปลายทาง"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono text-xs"
+                placeholder={
+                  form.channelType === 'lark'
+                    ? 'ไม่ต้องระบุสำหรับ Lark Webhook'
+                    : 'LINE Group ID หรือ Email ปลายทาง'
+                }
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono text-xs disabled:bg-slate-100 disabled:text-slate-400"
               />
             </div>
 
@@ -232,6 +249,12 @@ export function AlertsView({ canEdit }: AlertsViewProps) {
               </button>
             </div>
           </div>
+
+          {form.channelType === 'lark' && (
+            <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+              วิธีสร้าง Lark Webhook: เปิดกลุ่มใน Lark → Settings → Bots → Add Bot → Custom Bot → คัดลอก Webhook URL มาวาง (รองรับทั้ง Lark และ Feishu · หากตั้งค่า Custom Keyword ให้ใช้คำว่า <span className="font-mono font-medium text-slate-800">G-PLUS</span>)
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-6 pt-1 text-xs text-slate-700">
             <label className="inline-flex items-center gap-2 cursor-pointer">

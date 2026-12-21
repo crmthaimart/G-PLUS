@@ -93,7 +93,7 @@ CREATE TABLE post_tags (
 CREATE TABLE alert_channels (
   id VARCHAR(36) PRIMARY KEY,
   name VARCHAR(120) NOT NULL,
-  channel_type VARCHAR(24) NOT NULL CHECK (channel_type IN ('line_oa', 'line_notify', 'slack', 'email_webhook')),
+  channel_type VARCHAR(24) NOT NULL CHECK (channel_type IN ('line_oa', 'line_notify', 'slack', 'lark', 'email_webhook')),
   webhook_url TEXT NOT NULL,
   auth_token_encrypted TEXT,
   target_id VARCHAR(180),
@@ -261,7 +261,7 @@ export function DocsView() {
                 <rect width="240" height="28" rx="8" fill="#b91c1c" />
                 <text x="12" y="19" fill="#ffffff" fontSize="12" fontWeight="600">alert_channels &amp; alert_logs</text>
                 <text x="12" y="48" fill="#0f172a" fontSize="11" fontFamily="monospace">PK id, channel_type</text>
-                <text x="12" y="66" fill="#475569" fontSize="11">line_oa / line_notify / slack / email</text>
+                <text x="12" y="66" fill="#475569" fontSize="11">line_oa / line_notify / slack / lark / email</text>
                 <text x="12" y="84" fill="#475569" fontSize="11">trigger_negative, trigger_crisis</text>
                 <text x="12" y="102" fill="#475569" fontSize="11">trigger_pipeline_failure</text>
                 <text x="12" y="120" fill="#475569" fontSize="11">log: status, attempts, post_url</text>

@@ -212,7 +212,7 @@ export interface KeywordRule {
   createdAt: string;
 }
 
-export type AlertChannelType = 'line_oa' | 'line_notify' | 'slack' | 'email_webhook';
+export type AlertChannelType = 'line_oa' | 'line_notify' | 'slack' | 'lark' | 'email_webhook';
 
 export interface AlertChannelConfig {
   id: string;
