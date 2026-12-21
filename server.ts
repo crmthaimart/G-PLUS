@@ -367,6 +367,8 @@ interface IncomingPostPayload {
   timestampPrecision?: number;
   metricsVerified?: boolean;
   replaceAssets?: boolean;
+  replaceComments?: boolean;
+  replaceMediaVerified?: boolean;
   preservePostMeta?: boolean;
   hasUnexpandedComments?: boolean;
   deepSyncedVersion?: string | null;
@@ -395,7 +397,7 @@ function computePostCompleteness(post: Pick<FbPost, 'engagementMetrics' | 'comme
   if (expected === 0 && captured === 0) {
     return 'complete';
   }
-  if (captured >= expected && post.deepSyncedVersion === '2.2.11') {
+  if (captured >= expected && post.deepSyncedVersion === '2.2.12') {
     return 'complete';
   }
   return 'unverified';
@@ -756,11 +758,17 @@ async function processIngestedBatch(
         : likes > existing.engagementMetrics.likes ||
           commentsCount > existing.engagementMetrics.comments ||
           shares > existing.engagementMetrics.shares;
-      if (ageMs <= windowMs || metricsChanged) {
+      const replaceVerifiedComments =
+        item.replaceComments === true &&
+        (incomingComments.length > 0 || (commentsCount === 0 && !item.hasUnexpandedComments));
+      if (ageMs <= windowMs || metricsChanged || replaceVerifiedComments) {
         existing.engagementMetrics = metricsVerified
           ? {
               likes,
-              comments: Math.max(commentsCount, existing.comments?.length || 0),
+              comments: Math.max(
+                commentsCount,
+                replaceVerifiedComments ? incomingComments.length : (existing.comments?.length || 0)
+              ),
               shares,
             }
           : {
@@ -791,10 +799,23 @@ async function processIngestedBatch(
 
       const cleanExistingMedia = sanitizeHttpUrls(existing.mediaUrls, 30);
       const cleanExistingStickers = sanitizeHttpUrls(existing.stickerUrls, 12);
-      if (item.replaceAssets === true && !preservePostMeta) {
+      const shouldReplaceMedia =
+        (item.replaceAssets === true && !preservePostMeta) ||
+        (item.replaceMediaVerified === true && safeMediaUrls.length > 0);
+      if (shouldReplaceMedia) {
         const nextMedia = safeMediaUrls.length > 0 ? safeMediaUrls : cleanExistingMedia;
-        const nextStickers = safeStickerUrls.length > 0 ? safeStickerUrls : cleanExistingStickers;
-        const nextLabels = safeStickerLabels.length > 0 ? safeStickerLabels : (existing.stickerLabels || []);
+        const nextStickers =
+          !preservePostMeta && safeStickerUrls.length > 0
+            ? safeStickerUrls
+            : safeStickerUrls.length > 0
+              ? Array.from(new Set([...cleanExistingStickers, ...safeStickerUrls])).slice(0, 12)
+              : cleanExistingStickers;
+        const nextLabels =
+          !preservePostMeta && safeStickerLabels.length > 0
+            ? safeStickerLabels
+            : safeStickerLabels.length > 0
+              ? Array.from(new Set([...(existing.stickerLabels || []), ...safeStickerLabels])).slice(0, 12)
+              : (existing.stickerLabels || []);
         if (
           JSON.stringify(cleanExistingMedia) !== JSON.stringify(nextMedia) ||
           cleanExistingMedia.length !== (existing.mediaUrls || []).length
@@ -825,7 +846,33 @@ async function processIngestedBatch(
           ).slice(0, 12);
         }
       }
-      if (incomingComments.length > 0) {
+      if (item.replaceComments === true && (incomingComments.length > 0 || (commentsCount === 0 && !item.hasUnexpandedComments))) {
+        const prevComments = existing.comments || [];
+        const prevMap = new Map(prevComments.map((c) => [c.commentId, c]));
+        const nextComments = incomingComments
+          .map((c) => {
+            const prev = prevMap.get(c.commentId);
+            return {
+              ...c,
+              firstSeenAt: prev?.firstSeenAt || prev?.createdAt || nowIso,
+            };
+          })
+          .sort(compareCommentsTimelineDesc)
+          .slice(0, 2000);
+        const prevSig = JSON.stringify(prevComments.map((c) => [c.commentId, c.authorName, c.content, c.mediaUrls, c.stickerUrls]));
+        const nextSig = JSON.stringify(nextComments.map((c) => [c.commentId, c.authorName, c.content, c.mediaUrls, c.stickerUrls]));
+        existing.comments = nextComments;
+        existing.engagementMetrics.comments = Math.max(
+          metricsVerified ? commentsCount : existing.engagementMetrics.comments,
+          existing.comments.length
+        );
+        const kwReplaced = matchKeywords(existing.postContent, db.keywords, existing.comments);
+        existing.matchedTags = kwReplaced.matchedTags;
+        existing.isCrisis = kwReplaced.isCrisis;
+        if (prevSig !== nextSig) {
+          didUpdate = true;
+        }
+      } else if (incomingComments.length > 0) {
         const existingComments = existing.comments || [];
         const commentMap = new Map(existingComments.map((c) => [c.commentId, c]));
         let commentsChanged = false;
@@ -915,7 +962,7 @@ async function processIngestedBatch(
       if (postExpectedCmts > postCapturedCmts || existing.hasUnexpandedComments) {
         const syncedCnt = typeof existing.deepSyncedCommentCount === 'number' ? existing.deepSyncedCommentCount : -1;
         // Clear stale deepSyncedVersion whenever new comments arrive beyond deepSyncedCommentCount or on older versions
-        if (existing.deepSyncedVersion !== '2.2.11' || postExpectedCmts > syncedCnt || existing.hasUnexpandedComments) {
+        if (existing.deepSyncedVersion !== '2.2.12' || postExpectedCmts > syncedCnt || existing.hasUnexpandedComments) {
           existing.deepSyncedVersion = null;
         }
       }
@@ -2796,7 +2843,7 @@ app.get('/api/extension/status', requireAuth, (req, res) => {
   const tokenTail = token ? token.slice(-4) : '';
   const latestRun = db.ingestionRuns[0] ?? null;
   res.json({
-    expectedVersion: '2.2.11',
+    expectedVersion: '2.2.12',
     minCompatibleVersion: '2.1.0',
     serverOrigin: origin,
     tokenFingerprint,
@@ -2813,7 +2860,7 @@ app.options('/api/extension/verify', extensionCors);
 app.get('/api/extension/verify', extensionCors, requireExtensionToken, (_req, res) => {
   res.json({
     ok: true,
-    version: '2.2.11',
+    version: '2.2.12',
     serverTime: new Date().toISOString(),
   });
 });

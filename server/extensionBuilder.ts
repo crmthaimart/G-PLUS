@@ -52,7 +52,7 @@ export function getExtensionFiles(
     {
       manifest_version: 3,
       name: 'G-PLUS Facebook Group Collector',
-      version: '2.2.11',
+      version: '2.2.12',
       description:
         'ดึงโพสต์ โพสต์ขาย คอมเมนต์ รูปภาพจริง สติกเกอร์จริง และคำตอบย่อยครบทุกกลุ่มและเพจ พร้อมระบบตรวจสอบความครบถ้วนของโพสต์และคอมเมนต์อัตโนมัติ',
       permissions: ['storage', 'alarms', 'tabs', 'scripting', 'windows'],
@@ -62,7 +62,7 @@ export function getExtensionFiles(
       },
       action: {
         default_popup: 'popup.html',
-        default_title: 'G-PLUS Collector v2.2.11',
+        default_title: 'G-PLUS Collector v2.2.12',
       },
       content_scripts: [
         {
@@ -86,7 +86,7 @@ export function getExtensionFiles(
     2
   );
 
-  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.11)
+  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.12)
 const DEFAULT_CONFIG = {
   serverUrl: ${JSON.stringify(cleanOrigin)},
   extensionToken: ${JSON.stringify(extensionToken)},
@@ -836,7 +836,7 @@ async function fetchViaOpenTabFrame(cfg, apiPath, options) {
   }
   if (sawTokenMismatch) {
     const tokenErr = new Error(
-      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.11 ใหม่'
+      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.12 ใหม่'
     );
     tokenErr.isHttpClientError = true;
     throw tokenErr;
@@ -936,7 +936,7 @@ async function isTabAlive(tabId) {
 async function ensureContentScript(tabId) {
   const check = await chrome.scripting.executeScript({
     target: { tabId },
-    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.11'
+    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.12'
   });
   const ready = check && check[0] && check[0].result;
   if (!ready) {
@@ -1275,12 +1275,17 @@ function urlMatchesNavigationTarget(curUrl, prevUrl, targetUrl, expectedIds, for
   if (isTargetSinglePost) {
     const targetPid = extractPostIdFromUrl(targetUrl);
     const curPid = extractPostIdFromUrl(curUrl);
-    const prevPid = extractPostIdFromUrl(prevUrl);
+    const expList = Array.isArray(expectedIds) ? expectedIds.filter(Boolean).map(String) : [];
     if (!sawLoading && prevUrl && curUrl === prevUrl) return false;
     if (targetPid && (curPid === targetPid || curUrl.includes(targetPid))) return true;
-    const expList = Array.isArray(expectedIds) ? expectedIds.filter(Boolean) : [];
-    if (expList.some((eid) => curUrl.includes(String(eid)))) return true;
-    return Boolean(sawLoading && curUrl !== prevUrl && isDeepFetchablePostUrl(curUrl) && curPid && curPid !== prevPid);
+    if (expList.some((eid) => curUrl.includes(eid))) return true;
+    // Never treat a redirect to a different post ID as a valid navigation to the target post
+    if (targetPid && curPid && curPid !== targetPid) {
+      const bothNum = /^\\d{6,}$/.test(targetPid) && /^\\d{6,}$/.test(curPid);
+      const bothPfbid = /^pfbid/i.test(targetPid) && /^pfbid/i.test(curPid);
+      if (bothNum || bothPfbid) return false;
+    }
+    return Boolean(!targetPid && sawLoading && curUrl !== prevUrl && isDeepFetchablePostUrl(curUrl));
   }
 
   const targetIdent = extractTargetIdentityFromUrl(targetUrl);
@@ -1560,6 +1565,66 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
       .slice(0, 36);
   }
 
+  const isIdConflict = (idA, idB) => {
+    const a = String(idA || '').trim();
+    const b = String(idB || '').trim();
+    if (!a || !b || a.startsWith('fb_') || b.startsWith('fb_')) return false;
+    if (a === b) return false;
+    if (/^\\d{6,}$/.test(a) && /^\\d{6,}$/.test(b)) return true;
+    if (/^pfbid/i.test(a) && /^pfbid/i.test(b)) return true;
+    return false;
+  };
+  const pickVerifiedTargetPost = (extPosts, tPid, isRightPageUrl) => {
+    if (!Array.isArray(extPosts) || extPosts.length === 0) return null;
+    const rawPostId = String(post.postId || '').trim();
+    const realTargetPid = tPid && !String(tPid).startsWith('fb_') ? String(tPid).trim() : '';
+
+    // 1. Strict ID match on postId or explicit permalink postId extracted from postUrl
+    const byId = extPosts.find((x) => {
+      const xPid = String((x && x.postId) || '').trim();
+      const xUrlPid = extractPostIdFromUrl((x && x.postUrl) || '');
+      if (rawPostId && !rawPostId.startsWith('fb_') && (xPid === rawPostId || xUrlPid === rawPostId)) return true;
+      if (realTargetPid && (xPid === realTargetPid || xUrlPid === realTargetPid)) return true;
+      return false;
+    });
+    if (byId) return byId;
+
+    // 2. Strong content match ONLY if candidate has NO conflicting real postId
+    if (contentSig.length >= 16) {
+      const byText = extPosts.find((x) => {
+        if (realTargetPid && isIdConflict(x && x.postId, realTargetPid)) return false;
+        const xUrlPid = extractPostIdFromUrl((x && x.postUrl) || '');
+        if (realTargetPid && isIdConflict(xUrlPid, realTargetPid)) return false;
+        const xSig = cleanSnippetForMatch((x && x.postContent) || '');
+        return xSig.length >= 16 && (xSig.startsWith(contentSig.slice(0, 20)) || contentSig.startsWith(xSig.slice(0, 20)));
+      });
+      if (byText) return byText;
+    }
+
+    // 3. Only allow single-container match on a verified single-post page when there is ZERO conflicting ID AND no conflicting text
+    if (isRightPageUrl && extPosts.length === 1) {
+      const sole = extPosts[0];
+      const soleUrlPid = extractPostIdFromUrl((sole && sole.postUrl) || '');
+      if (realTargetPid && (isIdConflict(sole && sole.postId, realTargetPid) || isIdConflict(soleUrlPid, realTargetPid))) {
+        return null;
+      }
+      if (contentSig.length >= 12) {
+        const soleSig = cleanSnippetForMatch((sole && sole.postContent) || '');
+        if (soleSig && soleSig !== '(โพสต์รูปภาพ/สื่อ)' && !soleSig.includes(contentSig.slice(0, 12)) && !contentSig.includes(soleSig.slice(0, 12))) {
+          return null;
+        }
+      }
+      return sole;
+    }
+
+    // NEVER blindly fall back to extPosts[0] when multiple posts exist or ID/text don't match
+    return null;
+  };
+  let verifiedMediaSet = new Set();
+  let verifiedStickerSet = new Set();
+  let verifiedStickerLabelSet = new Set();
+  const verifiedCommentsMap = new Map();
+
   const targetPidForPage = (gmMatch && gmMatch[1]) || extractPostIdFromUrl(post.postUrl) || post.postId || '';
 
   for (let scrollStep = 0; scrollStep < 220; scrollStep++) {
@@ -1598,20 +1663,19 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
       [],
       true
     );
-    const exactFound =
-      extPosts.find((x) => x.postId === post.postId) ||
-      extPosts.find((x) => targetPid && (x.postId === targetPid || (x.postUrl && x.postUrl.includes(targetPid)))) ||
-      (contentSig.length >= 16
-        ? extPosts.find((x) => cleanSnippetForMatch(x.postContent || '').startsWith(contentSig.slice(0, 20)))
-        : null);
-    const found = exactFound || (isRightPage && extPosts.length >= 1 ? extPosts[0] : null);
-    if (exactFound) matchedExactPost = true;
+    const found = pickVerifiedTargetPost(extPosts, targetPid, isRightPage);
+    if (found) matchedExactPost = true;
 
     if (found) {
       for (const c of found.comments || []) {
         const merged = mergeScrapedComments([bestCommentsMap.get(c.commentId)].filter(Boolean), [c]);
         if (merged[0]) bestCommentsMap.set(c.commentId, merged[0]);
+        const vMerged = mergeScrapedComments([verifiedCommentsMap.get(c.commentId)].filter(Boolean), [c]);
+        if (vMerged[0]) verifiedCommentsMap.set(c.commentId, vMerged[0]);
       }
+      for (const mu of found.mediaUrls || []) verifiedMediaSet.add(mu);
+      for (const su of found.stickerUrls || []) verifiedStickerSet.add(su);
+      for (const sl of found.stickerLabels || []) verifiedStickerLabelSet.add(sl);
 
       if (found.engagementMetrics) {
         const fLikes = Number(found.engagementMetrics.likes) || 0;
@@ -1636,7 +1700,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
         (!Number.isNaN(foundMs) && Math.abs(foundMs - prevMs) <= 30 * 86400 * 1000);
       const useFoundTs =
         !preservePostMeta &&
-        Boolean(exactFound) &&
+        Boolean(found) &&
         tsJumpOk &&
         ((found.hasParsedTimestamp && !bestPost.hasParsedTimestamp) ||
           nextPrec > prevPrec ||
@@ -1657,15 +1721,15 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
         postedAt: useFoundTs ? found.postedAt : bestPost.postedAt,
         hasParsedTimestamp: useFoundTs ? Boolean(found.hasParsedTimestamp || bestPost.hasParsedTimestamp) : bestPost.hasParsedTimestamp,
         timestampPrecision: useFoundTs ? Math.max(prevPrec, nextPrec) : bestPost.timestampPrecision,
-        mediaUrls: Array.from(new Set([...(bestPost.mediaUrls || []), ...(found.mediaUrls || [])])).slice(0, 30),
-        stickerUrls: Array.from(new Set([...(bestPost.stickerUrls || []), ...(found.stickerUrls || [])])).slice(0, 12),
-        stickerLabels: Array.from(new Set([...(bestPost.stickerLabels || []), ...(found.stickerLabels || [])])).slice(0, 12),
+        mediaUrls: Array.from(verifiedMediaSet).slice(0, 30),
+        stickerUrls: Array.from(verifiedStickerSet).slice(0, 12),
+        stickerLabels: Array.from(verifiedStickerLabelSet).slice(0, 12),
         metricsVerified: true,
         engagementMetrics: {
           likes: deepLikes !== null ? deepLikes : (bestPost.engagementMetrics?.likes || 0),
           comments: Math.max(
             deepComments !== null ? deepComments : fallbackKnownCmt,
-            bestCommentsMap.size
+            verifiedCommentsMap.size
           ),
           shares: deepShares !== null ? deepShares : (bestPost.engagementMetrics?.shares || 0)
         }
@@ -1830,19 +1894,18 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
           true
         );
         const targetPid2 = (gmMatch && gmMatch[1]) || extractPostIdFromUrl(post.postUrl) || post.postId;
-        const exactRecFound =
-          recPosts.find((x) => x.postId === post.postId) ||
-          recPosts.find((x) => targetPid2 && (x.postId === targetPid2 || (x.postUrl && x.postUrl.includes(targetPid2)))) ||
-          (contentSig.length >= 16
-            ? recPosts.find((x) => cleanSnippetForMatch(x.postContent || '').startsWith(contentSig.slice(0, 20)))
-            : null);
-        const recFound = exactRecFound || (isRightPageRec && recPosts.length >= 1 ? recPosts[0] : null);
-        if (exactRecFound) matchedExactPost = true;
+        const recFound = pickVerifiedTargetPost(recPosts, targetPid2, isRightPageRec);
+        if (recFound) matchedExactPost = true;
         if (recFound) {
           for (const c of recFound.comments || []) {
             const merged = mergeScrapedComments([bestCommentsMap.get(c.commentId)].filter(Boolean), [c]);
             if (merged[0]) bestCommentsMap.set(c.commentId, merged[0]);
+            const vMerged = mergeScrapedComments([verifiedCommentsMap.get(c.commentId)].filter(Boolean), [c]);
+            if (vMerged[0]) verifiedCommentsMap.set(c.commentId, vMerged[0]);
           }
+          for (const mu of recFound.mediaUrls || []) verifiedMediaSet.add(mu);
+          for (const su of recFound.stickerUrls || []) verifiedStickerSet.add(su);
+          for (const sl of recFound.stickerLabels || []) verifiedStickerLabelSet.add(sl);
           if (recFound.engagementMetrics) {
             const rl = Number(recFound.engagementMetrics.likes) || 0;
             const rc = Number(recFound.engagementMetrics.comments) || 0;
@@ -1862,7 +1925,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
             (!Number.isNaN(recMs) && Math.abs(recMs - prevMs) <= 30 * 86400 * 1000);
           const useRecTs =
             !preservePostMeta &&
-            Boolean(exactRecFound) &&
+            Boolean(recFound) &&
             recTsJumpOk &&
             ((recFound.hasParsedTimestamp && !bestPost.hasParsedTimestamp) ||
               nextPrec > prevPrec ||
@@ -1881,12 +1944,12 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
             postedAt: useRecTs ? recFound.postedAt : bestPost.postedAt,
             hasParsedTimestamp: useRecTs ? Boolean(recFound.hasParsedTimestamp || bestPost.hasParsedTimestamp) : bestPost.hasParsedTimestamp,
             timestampPrecision: useRecTs ? Math.max(prevPrec, nextPrec) : bestPost.timestampPrecision,
-            mediaUrls: Array.from(new Set([...(bestPost.mediaUrls || []), ...(recFound.mediaUrls || [])])).slice(0, 30),
-            stickerUrls: Array.from(new Set([...(bestPost.stickerUrls || []), ...(recFound.stickerUrls || [])])).slice(0, 12),
-            stickerLabels: Array.from(new Set([...(bestPost.stickerLabels || []), ...(recFound.stickerLabels || [])])).slice(0, 12),
+            mediaUrls: Array.from(verifiedMediaSet).slice(0, 30),
+            stickerUrls: Array.from(verifiedStickerSet).slice(0, 12),
+            stickerLabels: Array.from(verifiedStickerLabelSet).slice(0, 12),
             engagementMetrics: {
               likes: deepLikes !== null ? deepLikes : (bestPost.engagementMetrics?.likes || 0),
-              comments: Math.max(deepComments !== null ? deepComments : 0, bestCommentsMap.size),
+              comments: Math.max(deepComments !== null ? deepComments : 0, verifiedCommentsMap.size),
               shares: deepShares !== null ? deepShares : (bestPost.engagementMetrics?.shares || 0)
             }
           };
@@ -1953,6 +2016,23 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
     activeFilterLabel: verifyInfo && verifyInfo.activeFilterLabel ? String(verifyInfo.activeFilterLabel) : ''
   });
 
+  if (!matchedExactPost) {
+    // Never overwrite or contaminate a post if we could not strictly verify the target post on Facebook!
+    return null;
+  }
+
+  const finalCommentsList = Array.from(verifiedCommentsMap.values());
+  const finalVerifiedExpected = Math.max(
+    deepComments !== null ? deepComments : 0,
+    finalCommentsList.length
+  );
+  const finalReturnedExpected = matchedExactPost && deepComments !== null ? finalVerifiedExpected : finalExpected;
+  const finalIsExhausted =
+    !stillHasUnexpanded &&
+    ((finalReturnedExpected > 0 && finalCommentsList.length >= finalReturnedExpected) ||
+      (finalReturnedExpected === 0 && finalCommentsList.length === 0 && noNewScrollSteps >= 2) ||
+      (finalReturnedExpected === 0 && finalCommentsList.length > 0 && noNewScrollSteps >= 3));
+
   return reconcilePostAndCommentTimestamps({
     ...bestPost,
     postId: post.postId,
@@ -1960,19 +2040,21 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
     groupName: post.groupName,
     preservePostMeta,
     replaceAssets:
-      !preservePostMeta &&
       matchedExactPost &&
-      ((bestPost.mediaUrls && bestPost.mediaUrls.length > 0) ||
-        (bestPost.stickerUrls && bestPost.stickerUrls.length > 0)),
-    hasUnexpandedComments: stillHasUnexpanded || (finalExpected > 0 && bestCommentsMap.size < finalExpected),
-    deepSyncedVersion: isExhausted ? '2.2.11' : null,
-    deepSyncedCommentCount: isExhausted ? finalExpected : null,
+      (verifiedMediaSet.size > 0 || verifiedStickerSet.size > 0),
+    replaceComments:
+      matchedExactPost &&
+      (finalCommentsList.length > 0 || (finalReturnedExpected === 0 && !stillHasUnexpanded)),
+    replaceMediaVerified: matchedExactPost && verifiedMediaSet.size > 0,
+    hasUnexpandedComments: stillHasUnexpanded || (finalReturnedExpected > 0 && finalCommentsList.length < finalReturnedExpected),
+    deepSyncedVersion: finalIsExhausted ? '2.2.12' : null,
+    deepSyncedCommentCount: finalIsExhausted ? finalReturnedExpected : null,
     metricsVerified: true,
     engagementMetrics: {
       ...(bestPost.engagementMetrics || { likes: 0, comments: 0, shares: 0 }),
-      comments: finalExpected
+      comments: finalReturnedExpected
     },
-    comments: Array.from(bestCommentsMap.values())
+    comments: finalCommentsList
   });
 }
 
@@ -2581,7 +2663,7 @@ async function scrapeTabHistory(
           return true;
         });
       if (expected > 0 && expected <= 3 && captured >= expected && !reconciled.hasUnexpandedComments && allRealIds) {
-        reconciled.deepSyncedVersion = '2.2.11';
+        reconciled.deepSyncedVersion = '2.2.12';
         reconciled.deepSyncedCommentCount = expected;
       } else if (expected > 0 || reconciled.hasUnexpandedComments || !allRealIds) {
         reconciled.deepSyncedVersion = null;
@@ -2594,7 +2676,7 @@ async function scrapeTabHistory(
   const isServerPostAlreadyDeepSynced = (srv, srvCommentsCount, srvCaptured, feedHasUnexpanded = false) => {
     if (!srv || feedHasUnexpanded || srv.hasUnexpandedComments) return false;
     const ver = srv.deepSyncedVersion;
-    if (ver === '2.2.11') {
+    if (ver === '2.2.12') {
       if (srvCaptured >= srvCommentsCount) return true;
       if (
         srvCaptured > 0 &&
@@ -2701,7 +2783,7 @@ async function scrapeTabHistory(
       throw new Error(
         'ตรวจพบโพสต์บนหน้า Facebook (' +
           visibleDomPosts +
-          ' รายการ) แต่ระบบดึงโพสต์ไม่สำเร็จ กรุณารีโหลด Extension v2.2.11 และลองใหม่'
+          ' รายการ) แต่ระบบดึงโพสต์ไม่สำเร็จ กรุณารีโหลด Extension v2.2.12 และลองใหม่'
       );
     }
 
@@ -3334,7 +3416,7 @@ async function runDeepCommentPool(
             });
           }
           const entry = groupBuffers.get(bufKey);
-          if (reconciled.deepSyncedVersion === '2.2.11' && !reconciled.hasUnexpandedComments) {
+          if (reconciled.deepSyncedVersion === '2.2.12' && !reconciled.hasUnexpandedComments) {
             verifiedCompleteCount++;
             entry.verifiedCount++;
           } else {
@@ -4379,7 +4461,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         sendResponse({
           ok: true,
-          version: '2.2.11',
+          version: '2.2.12',
           serverUrl: cfg.serverUrl || '',
           hasToken: Boolean(tokenStr),
           tokenTail,
@@ -4425,7 +4507,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.11
+  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.12
 (function () {
   function hashId(str) {
     let h1 = 0xdeadbeef ^ str.length;
@@ -5602,11 +5684,39 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
 
-  function extractCommentsFromPost(postRoot, groupId, commentRoots) {
+  function extractOwningPostIdFromHref(rawHref) {
+    let href = String(rawHref || '');
+    try {
+      if (href.includes('%2F') || href.includes('%3D') || href.includes('%26')) {
+        href = decodeURIComponent(href);
+      }
+    } catch (_e) {}
+    const grpM = href.match(/\\/groups\\/[^/]+\\/(?:posts|permalink)\\/(\\d{6,}|pfbid[A-Za-z0-9]+)/i);
+    if (grpM && grpM[1]) return grpM[1];
+    const pageM = href.match(/\\/(?:posts|videos|reel)\\/(\\d{6,}|pfbid[A-Za-z0-9]+)/i);
+    if (pageM && pageM[1]) return pageM[1];
+    const storyM = href.match(/[?&](?:story_fbid|multi_permalinks|fbid|v)=(\\d{6,}|pfbid[A-Za-z0-9]+)/i);
+    if (storyM && storyM[1]) return storyM[1];
+    const setM = href.match(/[?&]set=(?:pcb|gm)\\.(\\d{6,})/i);
+    if (setM && setM[1]) return setM[1];
+    return '';
+  }
+
+  function isConflictingPostId(idA, idB) {
+    const a = String(idA || '').trim();
+    const b = String(idB || '').trim();
+    if (!a || !b || a.startsWith('fb_') || b.startsWith('fb_') || a === b) return false;
+    if (/^\\d{6,}$/.test(a) && /^\\d{6,}$/.test(b)) return true;
+    if (/^pfbid/i.test(a) && /^pfbid/i.test(b)) return true;
+    return false;
+  }
+
+  function extractCommentsFromPost(postRoot, groupId, commentRoots, expectedPostId = '') {
     const seenRecords = new Map();
     const comments = [];
     const commentRootSet = new Set(commentRoots);
     const rootPrimaryIdMap = new Map();
+    const expectedOwnerId = String(expectedPostId || '').trim();
 
     for (let domOrder = 0; domOrder < commentRoots.length; domOrder++) {
       const commentEl = commentRoots[domOrder];
@@ -5620,14 +5730,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       let commentId = '';
       let authorName = '';
       let authorUrl = '';
+      let belongsToOtherPost = false;
 
-      // Pass 1: find commentId + replyId across all links, and pick clean profile link (not avatar/follow button/timestamp)
+      // Pass 1: find commentId + replyId across all links, reject comments explicitly owned by another post ID, and pick clean profile link
       let fallbackAuthorCandidate = null;
       for (const a of links) {
         let href = a.href || '';
         try {
           if (href.includes('%3D') || href.includes('%26')) href = decodeURIComponent(href);
         } catch (_e) {}
+        if (expectedOwnerId && !expectedOwnerId.startsWith('fb_') && (href.includes('comment_id=') || href.includes('reply_comment_id='))) {
+          const ownerPid = extractOwningPostIdFromHref(href);
+          if (ownerPid && isConflictingPostId(ownerPid, expectedOwnerId)) {
+            belongsToOtherPost = true;
+            break;
+          }
+        }
         const replyMatch = href.match(/[?&]reply_comment_id=([^&#]+)/);
         const cidMatch = href.match(/[?&]comment_id=([^&#]+)/);
         if (replyMatch && (!commentId || !commentId.startsWith('r_'))) {
@@ -5669,6 +5787,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
         }
       }
+      if (belongsToOtherPost) {
+        continue;
+      }
+
       if (!authorName && fallbackAuthorCandidate) {
         authorName = fallbackAuthorCandidate.name;
         authorUrl = fallbackAuthorCandidate.url;
@@ -6073,15 +6195,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         let lca = primary.parentElement;
         let expandedPrimary = null;
         while (lca && lca !== document.body && scope.contains(lca)) {
+          if (lca === scope) break;
           const swallowsOtherPost = otherStoryContainers.some((other) => lca.contains(other));
           const swallowsDistinctStory = distinctOtherStories.some((sNode) => lca.contains(sNode));
-          if (swallowsOtherPost || swallowsDistinctStory) break;
+          const tooManyLikes = countNonCommentLikeButtons(lca) > 1;
+          if (swallowsOtherPost || swallowsDistinctStory || tooManyLikes) break;
           const coversAllExternal = externalCommentNodes.every((n) => lca.contains(n));
           if (coversAllExternal) {
-            expandedPrimary = lca;
-            break;
-          }
-          if (lca === scope) {
             expandedPrimary = lca;
             break;
           }
@@ -7692,39 +7812,47 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     const postContainers = findPostContainers();
     const normTargetPid = targetPostId ? String(targetPostId).trim() : '';
-    const containerMatchesTargetPid = (c, idx) => {
+    const containerMatchesTargetPid = (c) => {
       if (!normTargetPid) return false;
-      if (idx === 0 && window.location.href.includes(normTargetPid)) return true;
-      return Array.from(c.querySelectorAll('a[href]')).some((a) => (a.href || '').includes(normTargetPid));
+      return Array.from(c.querySelectorAll('a[href]')).some((a) => {
+        const ownerPid = extractOwningPostIdFromHref(a.href || '');
+        if (ownerPid && ownerPid === normTargetPid) return true;
+        return false;
+      });
     };
     const hasExplicitMatchingContainer =
       Boolean(normTargetPid && postContainers.length > 1) &&
-      postContainers.some((c, idx) => containerMatchesTargetPid(c, idx));
+      postContainers.some((c) => containerMatchesTargetPid(c));
 
     const seen = new Set();
     const posts = [];
 
     for (let domIdx = 0; domIdx < postContainers.length; domIdx++) {
       const postRoot = postContainers[domIdx];
-      if (hasExplicitMatchingContainer && !containerMatchesTargetPid(postRoot, domIdx)) {
+      if (hasExplicitMatchingContainer && !containerMatchesTargetPid(postRoot)) {
         continue;
       }
       let commentRoots = getCommentRoots(postRoot);
       const isTargetSinglePostCard =
-        (domIdx === 0 || (hasExplicitMatchingContainer && containerMatchesTargetPid(postRoot, domIdx))) &&
+        (containerMatchesTargetPid(postRoot) || (postContainers.length === 1 && domIdx === 0)) &&
         isSinglePostPageUrl() &&
         getOpenPostDialogs().length === 0;
       const singleScope = isTargetSinglePostCard ? pickSinglePostScope() : null;
       const otherContainers = isTargetSinglePostCard ? postContainers.filter((c) => c !== postRoot) : [];
-      if (isTargetSinglePostCard && singleScope && singleScope !== postRoot) {
+      if (isTargetSinglePostCard && singleScope && singleScope !== postRoot && otherContainers.length === 0) {
         const existingSet = new Set(commentRoots);
-        const extraRoots = getCommentRoots(singleScope).filter(
-          (cr) =>
-            !existingSet.has(cr) &&
-            !postRoot.contains(cr) &&
-            !cr.contains(postRoot) &&
-            !otherContainers.some((other) => other === cr || other.contains(cr) || cr.contains(other))
-        );
+        const extraRoots = getCommentRoots(singleScope).filter((cr) => {
+          if (existingSet.has(cr) || postRoot.contains(cr) || cr.contains(postRoot)) return false;
+          // Reject any external comment that explicitly references a DIFFERENT post ID
+          if (normTargetPid) {
+            const crLinks = Array.from(cr.querySelectorAll('a[href*="comment_id="], a[href*="reply_comment_id="]'));
+            for (const cl of crLinks) {
+              const ownerPid = extractOwningPostIdFromHref(cl.href || '');
+              if (ownerPid && isConflictingPostId(ownerPid, normTargetPid)) return false;
+            }
+          }
+          return true;
+        });
         if (extraRoots.length > 0) {
           commentRoots = [...commentRoots, ...extraRoots].sort((a, b) => {
             if (a === b) return 0;
@@ -7846,14 +7974,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         postId = photoFallbackId;
       }
 
-      if (!postId) {
+      // Only inherit postId from window.location.href when this is unambiguously the single post on the page (never stamp onto secondary/related cards!)
+      const allowLocationIdFallback =
+        !postId &&
+        isSinglePostPageUrl() &&
+        (postContainers.length === 1 || (getOpenPostDialogs().length > 0 && domIdx === 0));
+      if (allowLocationIdFallback) {
         const locHref = window.location.href;
-        const locGrp = locHref.match(/\\/groups\\/[^/]+\\/(?:posts|permalink)\\/([^/?&#]+)/);
-        const locPage = locHref.match(/\\/(?:posts|videos|reel)\\/([^/?&#]+)/);
-        const locCommerce = locHref.match(/\\/(?:commerce\\/listing|marketplace\\/item)\\/([^/?&#]+)/);
-        const locStory = locHref.match(/[?&](?:story_fbid|multi_permalinks|fbid|v)=([^&#]+)/);
-        if (locGrp || locPage || locCommerce || locStory) {
-          postId = (locGrp && locGrp[1]) || (locPage && locPage[1]) || (locCommerce && locCommerce[1]) || (locStory && locStory[1]) || '';
+        const locPid = extractOwningPostIdFromHref(locHref);
+        if (locPid) {
+          postId = locPid;
           if (!postUrl) postUrl = locHref.split('&__cft__')[0].split('?__cft__')[0];
         }
       }
@@ -7925,9 +8055,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       const postContent = stripNoiseTokens(uniqueLines.join('\\n'));
       const postAssets = collectMediaAndStickers(postRoot, commentRoots);
-      const comments = extractCommentsFromPost(postRoot, groupId, commentRoots);
+      const effectiveOwnerPostId = postId && !String(postId).startsWith('fb_') ? String(postId) : normTargetPid;
+      const comments = extractCommentsFromPost(postRoot, groupId, commentRoots, effectiveOwnerPostId);
       let metrics = extractEngagementCounts(postRoot, commentRoots);
-      if (isTargetSinglePostCard && singleScope && singleScope !== postRoot && (metrics.comments === 0 || !metrics.hasUnexpandedComments)) {
+      if (isTargetSinglePostCard && singleScope && singleScope !== postRoot && otherContainers.length === 0 && (metrics.comments === 0 || !metrics.hasUnexpandedComments)) {
         const extraMetrics = extractEngagementCounts(singleScope, [...commentRoots, ...otherContainers]);
         metrics = {
           likes: metrics.likes > 0 ? metrics.likes : extraMetrics.likes,
@@ -8040,7 +8171,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         timestampPrecision: ts.precision,
         hasUnexpandedComments: metrics.hasUnexpandedComments || commentCount > comments.length,
         metricsVerified: true,
-        deepSyncedVersion: isPostCmtComplete ? '2.2.11' : null,
+        deepSyncedVersion: isPostCmtComplete ? '2.2.12' : null,
         deepSyncedCommentCount: isPostCmtComplete ? commentCount : null,
         feedOrder: domIdx,
         isPinned,
@@ -8253,7 +8384,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     };
   }
 
-  window.__gplusVersion = '2.2.11';
+  window.__gplusVersion = '2.2.12';
   window.__gplusHoverHydrate = hoverHydrateMetadata;
   window.__gplusEnsureNewestFeedSort = ensureNewestFeedSort;
   window.__gplusExpandComments = expandComments;
@@ -8307,7 +8438,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>G-PLUS Collector v2.2.11</h1>
+  <h1>G-PLUS Collector v2.2.12</h1>
   <p>ดึงโพสต์ โพสต์ขาย คอมเมนต์ รูปภาพ สติกเกอร์ และคำตอบย่อยครบทุกกลุ่มและเพจ (ตั้งค่าจำนวนจอเบื้องหลังได้ 1-15 จอ · ปิดจอเดิมอัตโนมัติ · ตรวจสอบความครบอัตโนมัติ)</p>
 
   <label>G-PLUS Server URL</label>
@@ -8366,7 +8497,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     <button id="syncAllBtn" class="secondary">ซิงค์ทุกกลุ่มที่เปิดใช้งาน</button>
   </div>
 
-  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.11</div>
+  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.12</div>
   <div id="meta" class="meta"></div>
   <script src="popup.js"></script>
 </body>
@@ -8386,7 +8517,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   function renderMeta(cfg) {
     const parts = [];
     const wCount = Math.max(1, Math.min(15, Math.round(Number(cfg.scraperWindowCount) || ${defaultWindowCount})));
-    parts.push('v2.2.11 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน' : 'ปิด'));
+    parts.push('v2.2.12 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน' : 'ปิด'));
     if (cfg.lastSyncAt) {
       parts.push('ล่าสุด: ' + new Date(cfg.lastSyncAt).toLocaleString('th-TH'));
     }
@@ -8500,7 +8631,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.11)
+  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.12)
 (function () {
   if (
     window.location.hostname === 'aistudio.google.com' &&
@@ -8624,7 +8755,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (!chrome.runtime.lastError && diag && diag.ok) {
             emitBridgePayload({
               connected: true,
-              version: diag.version || '2.2.11',
+              version: diag.version || '2.2.12',
               serverUrl: diag.serverUrl || null,
               hasToken: Boolean(diag.hasToken),
               tokenTail: diag.tokenTail || null,
@@ -8668,7 +8799,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             .then((state) => {
               emitBridgePayload({
                 connected: true,
-                version: '2.2.11',
+                version: '2.2.12',
                 serverUrl: state.serverUrl || null,
                 syncState: state.syncState || 'idle',
                 syncProgress: state.syncProgress || '',
@@ -8976,19 +9107,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'manifest.json',
       language: 'json',
-      description: 'Manifest V3 permission and content-script configuration (v2.2.11)',
+      description: 'Manifest V3 permission and content-script configuration (v2.2.12)',
       content: manifestJson,
     },
     {
       filename: 'background.js',
       language: 'javascript',
-      description: 'Auto-Sync v2.2.11 with protected manual comment-only metadata, isolated parallel windows, post/comment completeness audits, and configurable 1-15 concurrent windows',
+      description: 'Auto-Sync v2.2.12 with protected manual comment-only metadata, isolated parallel windows, post/comment completeness audits, and configurable 1-15 concurrent windows',
       content: backgroundJs,
     },
     {
       filename: 'content.js',
       language: 'javascript',
-      description: 'v2.2.11 Facebook DOM extractor with private-group post fix, unhydrated nested reply capture, portal menu reuse cooldown, and completeness verification',
+      description: 'v2.2.12 Facebook DOM extractor with private-group post fix, unhydrated nested reply capture, portal menu reuse cooldown, and completeness verification',
       content: contentJs,
     },
     {
@@ -9006,7 +9137,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'bridge.js',
       language: 'javascript',
-      description: 'Web-to-Extension command bridge forwarding active filters, window count, parallel manual comment status & automatic token synchronization (v2.2.11)',
+      description: 'Web-to-Extension command bridge forwarding active filters, window count, parallel manual comment status & automatic token synchronization (v2.2.12)',
       content: bridgeJs,
     },
   ];
