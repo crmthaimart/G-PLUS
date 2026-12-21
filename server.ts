@@ -2618,8 +2618,6 @@ app.post('/api/alerts/channels/:id/test', requirePermission('alerts', 'edit'), a
   }
 
   const nowIso = new Date().toISOString();
-  const sampleCommentTime1 = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-  const sampleCommentTime2 = new Date(Date.now() - 5 * 60 * 1000).toISOString();
   const logs = await dispatchAlerts(
     {
       triggerType: 'manual_test',
@@ -2627,12 +2625,12 @@ app.post('/api/alerts/channels/:id/test', requirePermission('alerts', 'edit'), a
       postId: 'test-alert-001',
       postUrl: 'https://www.facebook.com/groups/772038022637456',
       sentiment: 'Negative',
-      summary: 'นี่คือข้อความทดสอบระบบแจ้งเตือน Real-time Alert จาก G-PLUS พร้อมเนื้อหาโพสต์และคอมเมนต์ครบทุกรายการ',
+      summary: 'นี่คือข้อความทดสอบแจ้งเตือนแบบกระชับจาก G-PLUS แสดงเฉพาะข้อมูลสำคัญของโพสต์ สถิติ และคอมเมนต์ล่าสุด',
       matchedTags: ['ทดสอบระบบ'],
       authorName: 'ผู้โพสต์ตัวอย่าง',
       postedAt: nowIso,
-      postContent: 'ข้อความตัวอย่างโพสต์เต็มสำหรับทดสอบระบบแจ้งเตือน ระบบจะส่งทั้งข้อมูลโพสต์ สถิติ สื่อ และคอมเมนต์ที่ดึงได้ทั้งหมดไปด้วย',
-      engagementMetrics: { likes: 12, comments: 2, shares: 1 },
+      postContent: 'ข้อความตัวอย่างเนื้อหาโพสต์สำหรับทดสอบระบบแจ้งเตือน ให้ทีมเห็นภาพรวมและตัดสินใจกดดูโพสต์ต้นทางได้ทันที',
+      engagementMetrics: { likes: 12, comments: 4, shares: 1 },
       mediaUrls: [],
       stickerCount: 0,
       comments: [
@@ -2640,19 +2638,37 @@ app.post('/api/alerts/channels/:id/test', requirePermission('alerts', 'edit'), a
           commentId: 'test-c-1',
           authorName: 'ผู้แสดงความคิดเห็นตัวอย่าง 1',
           authorUrl: '',
-          content: 'ตัวอย่างคอมเมนต์ที่ 1 สำหรับตรวจสอบรูปแบบการแสดงผลในแจ้งเตือน',
+          content: 'ตัวอย่างคอมเมนต์ล่าสุดที่ 1 สำหรับตรวจสอบการแสดงผล',
           mediaUrls: [],
           stickerUrls: [],
-          createdAt: sampleCommentTime2,
+          createdAt: new Date(Date.now() - 2 * 60 * 1000).toISOString(),
         },
         {
           commentId: 'test-c-2',
           authorName: 'ผู้แสดงความคิดเห็นตัวอย่าง 2',
           authorUrl: '',
-          content: 'ตัวอย่างคอมเมนต์ที่ 2 — หากมีคอมเมนต์จำนวนมาก ระบบจะแบ่งส่งเป็นหลายส่วนให้อัตโนมัติไม่ตกหล่น',
+          content: 'ตัวอย่างคอมเมนต์ล่าสุดที่ 2 แสดงแบบสั้นอ่านง่าย',
           mediaUrls: [],
           stickerUrls: [],
-          createdAt: sampleCommentTime1,
+          createdAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+        },
+        {
+          commentId: 'test-c-3',
+          authorName: 'ผู้แสดงความคิดเห็นตัวอย่าง 3',
+          authorUrl: '',
+          content: 'ตัวอย่างคอมเมนต์ล่าสุดที่ 3 พร้อมนับจำนวนที่เหลือให้อัตโนมัติ',
+          mediaUrls: [],
+          stickerUrls: [],
+          createdAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+        },
+        {
+          commentId: 'test-c-4',
+          authorName: 'ผู้แสดงความคิดเห็นตัวอย่าง 4',
+          authorUrl: '',
+          content: 'คอมเมนต์ลำดับที่ 4 (จะแสดงเป็นจำนวนที่เหลือและกดดูเพิ่มที่โพสต์ต้นทาง)',
+          mediaUrls: [],
+          stickerUrls: [],
+          createdAt: new Date(Date.now() - 15 * 60 * 1000).toISOString(),
         },
       ],
     },

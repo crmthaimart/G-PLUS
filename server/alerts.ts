@@ -195,71 +195,88 @@ function splitTextWithPartHeaders(
   return rawChunks.map((chunk, i) => `[ส่วน ${i + 1}/${rawChunks.length}]\n${chunk}`);
 }
 
+const POST_PREVIEW_MAX_CHARS = 360;
+const COMMENT_PREVIEW_MAX_CHARS = 140;
+const MAX_ALERT_COMMENTS = 3;
+
+function truncateText(raw: string, maxChars: number): string {
+  const normalized = raw.replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+  const points = Array.from(normalized);
+  if (points.length <= maxChars) return normalized;
+  return `${points.slice(0, maxChars).join('').trimEnd()}…`;
+}
+
+function summarizeMedia(mediaCount: number, stickerCount: number): string | null {
+  const parts: string[] = [];
+  if (mediaCount > 0) parts.push(`${mediaCount} รูป`);
+  if (stickerCount > 0) parts.push(`${stickerCount} สติกเกอร์`);
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+function formatCommentPreviewText(comment: PostComment): string {
+  const text = truncateText(comment.content || '', COMMENT_PREVIEW_MAX_CHARS);
+  const mediaCount = (comment.mediaUrls || []).filter(isSafeHttpUrl).length;
+  const stickerCount = Math.max(
+    (comment.stickerUrls || []).filter(isSafeHttpUrl).length,
+    (comment.stickerLabels || []).map((s) => s.trim()).filter(Boolean).length
+  );
+  const mediaSummary = summarizeMedia(mediaCount, stickerCount);
+  if (text && mediaSummary) return `${text} [${mediaSummary}]`;
+  if (text) return text;
+  if (mediaSummary) return `[${mediaSummary}]`;
+  return '(ไม่มีข้อความ)';
+}
+
 function formatCommentPlainBlock(comment: PostComment, index: number): string {
   const author = (comment.authorName || 'ไม่ระบุชื่อ').trim();
   const timeStr = formatThaiTimestamp(comment.createdAt);
-  const header = `${index}. ${author}${timeStr ? ` (${timeStr})` : ''}`;
-
-  const bodyLines: string[] = [];
-  const text = (comment.content || '').trim();
-  if (text) {
-    bodyLines.push(text);
-  }
-
-  const safeMedia = (comment.mediaUrls || []).filter(isSafeHttpUrl);
-  const safeStickers = (comment.stickerUrls || []).filter(isSafeHttpUrl);
-  const stickerLabels = (comment.stickerLabels || []).map((s) => s.trim()).filter(Boolean);
-  const stickerCount = Math.max(safeStickers.length, stickerLabels.length);
-
-  if (safeMedia.length > 0) {
-    bodyLines.push(`[รูปภาพ ${safeMedia.length} รูป] ${safeMedia.join(' , ')}`);
-  }
-  if (stickerCount > 0) {
-    const labelText = stickerLabels.length > 0 ? `: ${stickerLabels.join(', ')}` : '';
-    const urlText = safeStickers.length > 0 ? ` ${safeStickers.join(' , ')}` : '';
-    bodyLines.push(`[สติกเกอร์ ${stickerCount} รายการ${labelText}]${urlText}`);
-  }
-  if (bodyLines.length === 0) {
-    bodyLines.push('(ไม่มีข้อความ)');
-  }
-
-  return `${header}\n${bodyLines.join('\n')}`;
+  const preview = formatCommentPreviewText(comment);
+  return `${index}. ${author}${timeStr ? ` (${timeStr})` : ''}: ${preview}`;
 }
 
 function formatCommentLarkBlock(comment: PostComment, index: number): string {
   const author = escMd((comment.authorName || 'ไม่ระบุชื่อ').trim());
   const timeStr = formatThaiTimestamp(comment.createdAt);
-  const header = `**${index}. ${author}**${timeStr ? ` · ${escMd(timeStr)}` : ''}`;
-
-  const bodyLines: string[] = [];
-  const text = (comment.content || '').trim();
-  if (text) {
-    bodyLines.push(escMd(text));
-  }
-
-  const safeMedia = (comment.mediaUrls || []).filter(isSafeHttpUrl);
-  const safeStickers = (comment.stickerUrls || []).filter(isSafeHttpUrl);
-  const stickerLabels = (comment.stickerLabels || []).map((s) => s.trim()).filter(Boolean);
-  const stickerCount = Math.max(safeStickers.length, stickerLabels.length);
-
-  if (safeMedia.length > 0) {
-    const links = safeMedia.map((u, i) => `[รูป ${i + 1}](${u})`).join(' ');
-    bodyLines.push(`[รูปภาพ ${safeMedia.length} รูป] ${links}`);
-  }
-  if (stickerCount > 0) {
-    const labelText = stickerLabels.length > 0 ? `: ${escMd(stickerLabels.join(', '))}` : '';
-    const links = safeStickers.map((u, i) => `[สติกเกอร์ ${i + 1}](${u})`).join(' ');
-    bodyLines.push(`[สติกเกอร์ ${stickerCount} รายการ${labelText}]${links ? ` ${links}` : ''}`);
-  }
-  if (bodyLines.length === 0) {
-    bodyLines.push('(ไม่มีข้อความ)');
-  }
-
-  return `${header}\n${bodyLines.join('\n')}`;
+  const preview = escMd(formatCommentPreviewText(comment));
+  return `${index}. **${author}**${timeStr ? ` · ${escMd(timeStr)}` : ''}\n${preview}`;
 }
 
 function isPostPayload(payload: AlertDispatchInput): boolean {
   return payload.triggerType !== 'pipeline_failure';
+}
+
+function getSafePostMediaUrls(payload: AlertDispatchInput, limit = 4): string[] {
+  return Array.from(new Set((payload.mediaUrls || []).map((u) => u.trim()).filter(isSafeHttpUrl))).slice(0, limit);
+}
+
+function formatPostMediaSummaryPlain(payload: AlertDispatchInput): string | null {
+  const safeMedia = getSafePostMediaUrls(payload, 30);
+  const stickerCount = Math.max(0, Number(payload.stickerCount || 0));
+  const summary = summarizeMedia(safeMedia.length, stickerCount);
+  if (!summary) return null;
+  const lines = [`(แนบ ${summary})`];
+  safeMedia.slice(0, 4).forEach((u, i) => lines.push(`- รูป ${i + 1}: ${u}`));
+  if (safeMedia.length > 4) {
+    lines.push(`- และอีก ${safeMedia.length - 4} รูป (ดูเพิ่มที่โพสต์ต้นทาง)`);
+  }
+  return lines.join('\n');
+}
+
+function formatPostMediaSummaryLark(payload: AlertDispatchInput, skipLinks = false): string | null {
+  const safeMedia = getSafePostMediaUrls(payload, 30);
+  const stickerCount = Math.max(0, Number(payload.stickerCount || 0));
+  const summary = summarizeMedia(safeMedia.length, stickerCount);
+  if (!summary) return null;
+  if (skipLinks || safeMedia.length === 0) {
+    return `*(แนบ ${escMd(summary)})*`;
+  }
+  const links = safeMedia
+    .slice(0, 4)
+    .map((u, i) => `[รูป ${i + 1}](${u})`)
+    .join(' · ');
+  const more = safeMedia.length > 4 ? ` · +${safeMedia.length - 4} รูป` : '';
+  return `*(แนบ ${escMd(summary)})*\n${links}${more}`;
 }
 
 export function buildAlertFullText(payload: AlertDispatchInput): string {
@@ -270,73 +287,62 @@ export function buildAlertFullText(payload: AlertDispatchInput): string {
   ];
 
   if (isPostPayload(payload)) {
-    if (payload.authorName && payload.authorName.trim()) {
-      lines.push(`ผู้โพสต์: ${payload.authorName.trim()}`);
-    }
+    const authorPart = payload.authorName && payload.authorName.trim() ? payload.authorName.trim() : null;
     const postedStr = formatThaiTimestamp(payload.postedAt);
-    if (postedStr) {
-      lines.push(`เวลาโพสต์: ${postedStr}`);
-    }
-    if (payload.postId) {
-      lines.push(`รหัสโพสต์: ${payload.postId}`);
+    if (authorPart || postedStr) {
+      lines.push(
+        `โพสต์โดย: ${[authorPart, postedStr].filter(Boolean).join(' · ')}`
+      );
     }
     if (payload.engagementMetrics) {
       const m = payload.engagementMetrics;
       const captured = Array.isArray(payload.comments) ? payload.comments.length : 0;
-      lines.push(
-        `สถิติโพสต์: ถูกใจ ${m.likes} · คอมเมนต์ ${captured}/${m.comments} · แชร์ ${m.shares}`
-      );
+      const commentStat = captured > 0 ? `${m.comments} (ดึงได้ ${captured})` : `${m.comments}`;
+      lines.push(`ถูกใจ ${m.likes} · คอมเมนต์ ${commentStat} · แชร์ ${m.shares}`);
     }
   }
 
-  lines.push(`ระดับ Sentiment: ${payload.sentiment ?? 'N/A'}`);
-  if (payload.matchedTags && payload.matchedTags.length > 0) {
-    lines.push(`แท็ก: ${payload.matchedTags.join(', ')}`);
-  }
+  const tagPart =
+    payload.matchedTags && payload.matchedTags.length > 0
+      ? ` · แท็ก: ${payload.matchedTags.join(', ')}`
+      : '';
+  lines.push(`Sentiment: ${payload.sentiment ?? 'N/A'}${tagPart}`);
+
   if (payload.summary && payload.summary.trim()) {
-    lines.push(`สรุปเนื้อหา: ${payload.summary.trim()}`);
-  }
-  if (isSafeHttpUrl(payload.postUrl)) {
-    lines.push(`ลิงก์ต้นทาง: ${payload.postUrl!.trim()}`);
+    lines.push(`สรุป: ${payload.summary.trim()}`);
   }
 
   const sections: string[] = [lines.join('\n')];
 
   if (isPostPayload(payload)) {
-    const content = (payload.postContent || '').trim();
-    const safeMedia = (payload.mediaUrls || []).filter(isSafeHttpUrl);
-    const stickerCount = Math.max(0, Number(payload.stickerCount || 0));
-
-    if (content) {
-      sections.push(`--- เนื้อหาโพสต์ทั้งหมด ---\n${content}`);
-    }
-
-    if (safeMedia.length > 0 || stickerCount > 0) {
-      const mediaLines: string[] = [
-        `สื่อในโพสต์: ${safeMedia.length} รูป${stickerCount > 0 ? ` · ${stickerCount} สติกเกอร์` : ''}`,
-      ];
-      safeMedia.forEach((u, i) => mediaLines.push(`- รูป ${i + 1}: ${u}`));
-      sections.push(mediaLines.join('\n'));
+    const preview = truncateText(payload.postContent || '', POST_PREVIEW_MAX_CHARS);
+    const mediaText = formatPostMediaSummaryPlain(payload);
+    if (preview || mediaText) {
+      const postLines: string[] = ['เนื้อหาโพสต์:'];
+      if (preview) postLines.push(preview);
+      if (mediaText) postLines.push(mediaText);
+      sections.push(postLines.join('\n'));
     }
 
     const comments = Array.isArray(payload.comments) ? payload.comments : [];
-    const expectedTotal = payload.engagementMetrics?.comments;
     if (comments.length > 0) {
-      const countNote =
-        typeof expectedTotal === 'number' && expectedTotal > 0
-          ? `${comments.length} รายการ (ต้นทาง ${expectedTotal} รายการ)`
-          : `${comments.length} รายการ`;
-      sections.push(`--- ความคิดเห็นทั้งหมด (${countNote}) ---`);
-      comments.forEach((c, idx) => {
-        sections.push(formatCommentPlainBlock(c, idx + 1));
-      });
-    } else if (typeof expectedTotal === 'number') {
-      sections.push(
-        expectedTotal > 0
-          ? `--- ความคิดเห็นทั้งหมด (0/${expectedTotal} รายการ) ---\nยังไม่มีข้อความคอมเมนต์ที่ดึงได้ในระบบ`
-          : '--- ความคิดเห็นทั้งหมด (0 รายการ) ---\nไม่มีความคิดเห็น'
-      );
+      const shown = comments.slice(0, MAX_ALERT_COMMENTS);
+      const remaining = comments.length - shown.length;
+      const expectedTotal = payload.engagementMetrics?.comments ?? comments.length;
+      const moreCount = Math.max(remaining, expectedTotal - shown.length);
+      const commentLines = [
+        `คอมเมนต์ล่าสุด (${shown.length} รายการ):`,
+        ...shown.map((c, idx) => formatCommentPlainBlock(c, idx + 1)),
+      ];
+      if (moreCount > 0) {
+        commentLines.push(`…และอีก ${moreCount} คอมเมนต์ (กดดูในระบบหรือโพสต์ต้นทาง)`);
+      }
+      sections.push(commentLines.join('\n'));
     }
+  }
+
+  if (isSafeHttpUrl(payload.postUrl)) {
+    sections.push(`ดูโพสต์ต้นทาง: ${payload.postUrl!.trim()}`);
   }
 
   return sections.join('\n\n');
@@ -349,9 +355,168 @@ function buildLarkSignature(signingSecret: string): { timestamp: string; sign: s
   return { timestamp, sign };
 }
 
+function getLarkApiOrigin(webhookUrl: string): string {
+  try {
+    const host = new URL(webhookUrl).hostname.toLowerCase();
+    if (host.includes('feishu.cn')) return 'https://open.feishu.cn';
+  } catch {
+    // fallback to global Lark Open API origin
+  }
+  return 'https://open.larksuite.com';
+}
+
+const larkTokenCache = new Map<string, { token: string; expiresAt: number }>();
+
+async function fetchLarkTenantAccessToken(
+  origin: string,
+  appId: string,
+  appSecret: string
+): Promise<string | null> {
+  const cacheKey = `${origin}:${appId}`;
+  const cached = larkTokenCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.token;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  try {
+    const res = await fetch(`${origin}/open-apis/auth/v3/tenant_access_token/internal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      code?: number;
+      tenant_access_token?: string;
+      expire?: number;
+    };
+    if (data.code === 0 && data.tenant_access_token) {
+      const ttlMs = Math.max(60, (data.expire || 7200) - 120) * 1000;
+      larkTokenCache.set(cacheKey, {
+        token: data.tenant_access_token,
+        expiresAt: Date.now() + ttlMs,
+      });
+      return data.tenant_access_token;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function fetchImageBytesSafely(rawUrl: string): Promise<{ buffer: Buffer; contentType: string } | null> {
+  const MAX_BYTES = 10 * 1024 * 1024;
+  let currentUrl = rawUrl;
+
+  for (let hop = 0; hop < 3; hop++) {
+    let parsed: URL;
+    try {
+      parsed = validateExternalWebhookUrl(currentUrl);
+    } catch {
+      return null;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6000);
+    try {
+      const res = await fetch(parsed.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; G-PLUS-AlertBot/1.0)',
+          Accept: 'image/*,*/*;q=0.8',
+        },
+        signal: controller.signal,
+      });
+
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location');
+        if (!location) return null;
+        currentUrl = new URL(location, parsed).toString();
+        continue;
+      }
+
+      if (!res.ok) return null;
+      const contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!contentType.startsWith('image/')) return null;
+
+      const contentLength = Number(res.headers.get('content-length') || 0);
+      if (contentLength > MAX_BYTES) return null;
+
+      const arrayBuf = await res.arrayBuffer();
+      if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > MAX_BYTES) return null;
+      return { buffer: Buffer.from(arrayBuf), contentType };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  return null;
+}
+
+async function uploadLarkImages(
+  webhookUrl: string,
+  imageUrls: string[]
+): Promise<string[]> {
+  const appId = (process.env.LARK_APP_ID || '').trim();
+  const appSecret = (process.env.LARK_APP_SECRET || '').trim();
+  if (!appId || !appSecret || imageUrls.length === 0) return [];
+
+  const origin = getLarkApiOrigin(webhookUrl);
+  const token = await fetchLarkTenantAccessToken(origin, appId, appSecret);
+  if (!token) return [];
+
+  const uploadedKeys: string[] = [];
+  for (const imgUrl of imageUrls.slice(0, 4)) {
+    const img = await fetchImageBytesSafely(imgUrl);
+    if (!img) continue;
+
+    const ext =
+      img.contentType === 'image/png'
+        ? 'png'
+        : img.contentType === 'image/webp'
+          ? 'webp'
+          : img.contentType === 'image/gif'
+            ? 'gif'
+            : 'jpg';
+
+    const form = new FormData();
+    form.append('image_type', 'message');
+    form.append('image', new Blob([new Uint8Array(img.buffer)], { type: img.contentType }), `post-media.${ext}`);
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch(`${origin}/open-apis/im/v1/images`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+        signal: controller.signal,
+      });
+      if (!res.ok) continue;
+      const data = (await res.json()) as { code?: number; data?: { image_key?: string } };
+      if (data.code === 0 && data.data?.image_key) {
+        uploadedKeys.push(data.data.image_key);
+      }
+    } catch {
+      // skip failed image and keep alert delivery moving
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  return uploadedKeys;
+}
+
 export function buildLarkCardPayloads(
   payload: AlertDispatchInput,
-  signingSecret = ''
+  signingSecret = '',
+  imageKeys: string[] = []
 ): Array<Record<string, unknown>> {
   const triggerLabel = getTriggerLabel(payload.triggerType);
   const headerTemplate =
@@ -363,88 +528,68 @@ export function buildLarkCardPayloads(
 
   const metaLines: string[] = [`**กลุ่ม/เพจ:** ${escMd(payload.groupName)}`];
   if (isPostPayload(payload)) {
-    if (payload.authorName && payload.authorName.trim()) {
-      metaLines.push(`**ผู้โพสต์:** ${escMd(payload.authorName.trim())}`);
-    }
+    const authorPart = payload.authorName && payload.authorName.trim() ? escMd(payload.authorName.trim()) : null;
     const postedStr = formatThaiTimestamp(payload.postedAt);
-    if (postedStr) {
-      metaLines.push(`**เวลาโพสต์:** ${escMd(postedStr)}`);
-    }
-    if (payload.postId) {
-      metaLines.push(`**รหัสโพสต์:** ${escMd(payload.postId)}`);
+    if (authorPart || postedStr) {
+      metaLines.push(`**โพสต์โดย:** ${[authorPart, postedStr ? escMd(postedStr) : null].filter(Boolean).join(' · ')}`);
     }
     if (payload.engagementMetrics) {
       const m = payload.engagementMetrics;
       const captured = Array.isArray(payload.comments) ? payload.comments.length : 0;
-      metaLines.push(
-        `**สถิติโพสต์:** ถูกใจ ${m.likes} · คอมเมนต์ ${captured}/${m.comments} · แชร์ ${m.shares}`
-      );
+      const commentStat = captured > 0 ? `${m.comments} (ดึงได้ ${captured})` : `${m.comments}`;
+      metaLines.push(`**สถิติ:** ถูกใจ ${m.likes} · คอมเมนต์ ${commentStat} · แชร์ ${m.shares}`);
     }
   }
-  metaLines.push(`**ระดับ Sentiment:** ${escMd(payload.sentiment ?? 'N/A')}`);
-  if (payload.matchedTags && payload.matchedTags.length > 0) {
-    metaLines.push(`**แท็ก:** ${escMd(payload.matchedTags.join(', '))}`);
-  }
+  const tagPart =
+    payload.matchedTags && payload.matchedTags.length > 0
+      ? ` · **แท็ก:** ${escMd(payload.matchedTags.join(', '))}`
+      : '';
+  metaLines.push(`**Sentiment:** ${escMd(payload.sentiment ?? 'N/A')}${tagPart}`);
+
   if (payload.summary && payload.summary.trim()) {
-    metaLines.push(`**สรุปเนื้อหา:** ${escMd(payload.summary.trim())}`);
+    metaLines.push(`**สรุป:** ${escMd(payload.summary.trim())}`);
   }
 
   const blocks: string[] = [metaLines.join('\n')];
 
   if (isPostPayload(payload)) {
-    const content = (payload.postContent || '').trim();
-    const safeMedia = (payload.mediaUrls || []).filter(isSafeHttpUrl);
-    const stickerCount = Math.max(0, Number(payload.stickerCount || 0));
-
-    if (content) {
-      blocks.push(`**เนื้อหาโพสต์ทั้งหมด**\n${escMd(content)}`);
-    }
-
-    if (safeMedia.length > 0 || stickerCount > 0) {
-      const links = safeMedia.map((u, i) => `[รูป ${i + 1}](${u})`).join(' · ');
-      const mediaLine = `**สื่อในโพสต์:** ${safeMedia.length} รูป${stickerCount > 0 ? ` · ${stickerCount} สติกเกอร์` : ''}${links ? `\n${links}` : ''}`;
-      blocks.push(mediaLine);
+    const preview = truncateText(payload.postContent || '', POST_PREVIEW_MAX_CHARS);
+    const postMediaCount = getSafePostMediaUrls(payload, 4).length;
+    const mediaLine = formatPostMediaSummaryLark(
+      payload,
+      postMediaCount > 0 && imageKeys.length >= postMediaCount
+    );
+    if (preview || mediaLine) {
+      const lines = ['**เนื้อหาโพสต์**'];
+      if (preview) lines.push(escMd(preview));
+      if (mediaLine) lines.push(mediaLine);
+      blocks.push(lines.join('\n'));
     }
 
     const comments = Array.isArray(payload.comments) ? payload.comments : [];
-    const expectedTotal = payload.engagementMetrics?.comments;
     if (comments.length > 0) {
-      const countNote =
-        typeof expectedTotal === 'number' && expectedTotal > 0
-          ? `${comments.length} รายการ (ต้นทาง ${expectedTotal} รายการ)`
-          : `${comments.length} รายการ`;
-      blocks.push(`**ความคิดเห็นทั้งหมด (${countNote})**`);
-      comments.forEach((c, idx) => {
-        blocks.push(formatCommentLarkBlock(c, idx + 1));
-      });
-    } else if (typeof expectedTotal === 'number') {
-      blocks.push(
-        expectedTotal > 0
-          ? `**ความคิดเห็นทั้งหมด (0/${expectedTotal} รายการ)**\nยังไม่มีข้อความคอมเมนต์ที่ดึงได้ในระบบ`
-          : '**ความคิดเห็นทั้งหมด (0 รายการ)**\nไม่มีความคิดเห็น'
-      );
+      const shown = comments.slice(0, MAX_ALERT_COMMENTS);
+      const remaining = comments.length - shown.length;
+      const expectedTotal = payload.engagementMetrics?.comments ?? comments.length;
+      const moreCount = Math.max(remaining, expectedTotal - shown.length);
+      const commentLines = [
+        `**คอมเมนต์ล่าสุด (${shown.length} รายการ)**`,
+        ...shown.map((c, idx) => formatCommentLarkBlock(c, idx + 1)),
+      ];
+      if (moreCount > 0) {
+        commentLines.push(`*…และอีก ${moreCount} คอมเมนต์ (ดูเพิ่มที่โพสต์ต้นทาง)*`);
+      }
+      blocks.push(commentLines.join('\n'));
     }
   }
 
-  // Keep each card comfortably under Lark's ~30 KB webhook JSON limit (Thai text is 3 UTF-8 bytes/char).
+  // Keep each card safely under Lark's ~30 KB webhook JSON limit.
   const MAX_MARKDOWN_BYTES = 12000;
-  const continuationHeader = `**${escMd(payload.groupName)}**${payload.postId ? ` · รหัสโพสต์ ${escMd(payload.postId)}` : ''} *(ข้อความต่อ)*`;
-  const nextBudget = MAX_MARKDOWN_BYTES - utf8ByteLength(continuationHeader) - 4;
-
-  const chunks: string[] = [];
-  const rawChunks = splitBlocksIntoChunks(blocks, Math.max(2000, nextBudget), '\n\n', utf8ByteLength);
-  rawChunks.forEach((chunk, idx) => {
-    if (idx === 0) {
-      chunks.push(chunk);
-    } else {
-      chunks.push(`${continuationHeader}\n\n${chunk}`);
-    }
-  });
-
-  const totalParts = chunks.length;
+  const rawChunks = splitBlocksIntoChunks(blocks, MAX_MARKDOWN_BYTES, '\n\n', utf8ByteLength);
+  const totalParts = rawChunks.length;
   const hasUrl = isSafeHttpUrl(payload.postUrl);
 
-  return chunks.map((mdContent, idx) => {
+  return rawChunks.map((mdContent, idx) => {
     const elements: Array<Record<string, unknown>> = [
       {
         tag: 'div',
@@ -454,6 +599,17 @@ export function buildLarkCardPayloads(
         },
       },
     ];
+
+    if (idx === 0 && imageKeys.length > 0) {
+      imageKeys.forEach((imgKey, i) => {
+        elements.push({
+          tag: 'img',
+          img_key: imgKey,
+          alt: { tag: 'plain_text', content: `รูปภาพในโพสต์ ${i + 1}` },
+          mode: 'fit_horizontal',
+        });
+      });
+    }
 
     if (hasUrl) {
       elements.push({
@@ -589,6 +745,7 @@ async function sendToChannelWithRetry(
     };
   }
 
+  const postImages = isPostPayload(payload) ? getSafePostMediaUrls(payload, 4) : [];
   const requestBuilders: Array<() => { headers: Record<string, string>; body: string }> = [];
 
   if (channel.channelType === 'line_oa') {
@@ -601,9 +758,17 @@ async function sendToChannelWithRetry(
       };
     }
     const textChunks = splitTextWithPartHeaders(fullText, 4500);
+    const messages: Array<Record<string, unknown>> = [
+      ...textChunks.map((text) => ({ type: 'text', text })),
+      ...postImages.map((imgUrl) => ({
+        type: 'image',
+        originalContentUrl: imgUrl,
+        previewImageUrl: imgUrl,
+      })),
+    ];
     // LINE Messaging API allows at most 5 message objects per push request.
-    for (let i = 0; i < textChunks.length; i += 5) {
-      const batch = textChunks.slice(i, i + 5);
+    for (let i = 0; i < messages.length; i += 5) {
+      const batch = messages.slice(i, i + 5);
       requestBuilders.push(() => ({
         headers: {
           'Content-Type': 'application/json',
@@ -611,21 +776,37 @@ async function sendToChannelWithRetry(
         },
         body: JSON.stringify({
           to: channel.targetId.trim(),
-          messages: batch.map((text) => ({ type: 'text', text })),
+          messages: batch,
         }),
       }));
     }
   } else if (channel.channelType === 'slack') {
-    const textChunks = splitTextWithPartHeaders(fullText, 3500);
-    for (const chunk of textChunks) {
+    const textChunks = splitTextWithPartHeaders(fullText, 3000);
+    textChunks.forEach((chunk, idx) => {
+      const blocks: Array<Record<string, unknown>> = [
+        {
+          type: 'section',
+          text: { type: 'mrkdwn', text: chunk },
+        },
+      ];
+      if (idx === 0 && postImages.length > 0) {
+        postImages.forEach((imgUrl, i) => {
+          blocks.push({
+            type: 'image',
+            image_url: imgUrl,
+            alt_text: `รูปภาพในโพสต์ ${i + 1}`,
+          });
+        });
+      }
       requestBuilders.push(() => ({
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: chunk }),
+        body: JSON.stringify({ text: chunk, blocks }),
       }));
-    }
+    });
   } else if (channel.channelType === 'lark') {
     const signingSecret = channel.authToken.trim();
-    const cards = buildLarkCardPayloads(payload, signingSecret);
+    const imageKeys = await uploadLarkImages(validatedUrl.toString(), postImages);
+    const cards = buildLarkCardPayloads(payload, signingSecret, imageKeys);
     for (const card of cards) {
       requestBuilders.push(() => {
         const refreshed = signingSecret
@@ -713,11 +894,11 @@ export async function dispatchAlerts(
   });
 
   const createdLogs: AlertLog[] = [];
-  const commentSuffix =
-    isPostPayload(input) && Array.isArray(input.comments)
-      ? ` (ส่งพร้อม ${input.comments.length} คอมเมนต์)`
+  const statsSuffix =
+    isPostPayload(input) && input.engagementMetrics
+      ? ` (ถูกใจ ${input.engagementMetrics.likes} · คอมเมนต์ ${input.engagementMetrics.comments} · แชร์ ${input.engagementMetrics.shares})`
       : '';
-  const logSummary = input.summary.includes('ส่งพร้อม ') ? input.summary : `${input.summary}${commentSuffix}`;
+  const logSummary = input.summary.includes('ถูกใจ ') ? input.summary : `${input.summary}${statsSuffix}`;
 
   for (const channel of candidates) {
     const result = await sendToChannelWithRetry(channel, input, db.settings.maxRetries || 3);

@@ -252,7 +252,7 @@ export function AlertsView({ canEdit }: AlertsViewProps) {
 
           {form.channelType === 'lark' && (
             <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-              วิธีสร้าง Lark Webhook: เปิดกลุ่มใน Lark → Settings → Bots → Add Bot → Custom Bot → คัดลอก Webhook URL มาวาง (รองรับทั้ง Lark และ Feishu · หากตั้งค่า Custom Keyword ให้ใช้คำว่า <span className="font-mono font-medium text-slate-800">G-PLUS</span>)
+              วิธีสร้าง Lark Webhook: เปิดกลุ่มใน Lark → Settings → Bots → Add Bot → Custom Bot → คัดลอก Webhook URL มาวาง (รองรับทั้ง Lark และ Feishu · หากตั้งค่า Custom Keyword ให้ใช้คำว่า <span className="font-mono font-medium text-slate-800">G-PLUS</span> · กรณีต้องการให้รูปโพสต์แสดงในการ์ดโดยตรง ให้ตั้งค่า <span className="font-mono font-medium text-slate-800">LARK_APP_ID</span> และ <span className="font-mono font-medium text-slate-800">LARK_APP_SECRET</span> บนเซิร์ฟเวอร์ มิฉะนั้นจะแสดงเป็นลิงก์รูปแทน)
             </div>
           )}
 
