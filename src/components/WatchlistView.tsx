@@ -34,6 +34,7 @@ interface WatchlistViewProps {
   canEdit: boolean;
   syncCompletedTick?: number;
   onTriggerWatchlistSync?: (postId?: string, label?: string) => Promise<void> | void;
+  onTriggerPostSync?: (postId: string, label?: string) => Promise<void> | void;
   isSyncRunning?: boolean;
   isSyncTriggering?: boolean;
   onWatchCountChange?: (count: number) => void;
@@ -402,6 +403,7 @@ export function WatchlistView({
   canEdit,
   syncCompletedTick = 0,
   onTriggerWatchlistSync,
+  onTriggerPostSync,
   isSyncRunning = false,
   isSyncTriggering = false,
   onWatchCountChange,
@@ -490,7 +492,13 @@ export function WatchlistView({
         const res = await fetchWatchlist(search, signal);
         setData(res);
         onWatchCountChange?.(res.summary.activeWatchCount);
-        const openIds = Object.keys(expandedIdsRef.current).filter((id) => expandedIdsRef.current[id]);
+        const visibleIds = new Set([
+          ...res.watchlisted.map((i) => i.id),
+          ...res.trending.map((i) => i.id),
+        ]);
+        const openIds = Object.keys(expandedIdsRef.current).filter(
+          (id) => expandedIdsRef.current[id] && visibleIds.has(id)
+        );
         if (openIds.length > 0) {
           for (const id of openIds) {
             void loadCommentsForPost(id);
@@ -870,7 +878,7 @@ export function WatchlistView({
                         canEdit={canEdit}
                         isSyncTriggering={isSyncTriggering}
                         onReload={() => void loadCommentsForPost(item.id)}
-                        onTriggerSync={onTriggerWatchlistSync}
+                        onTriggerSync={onTriggerPostSync || onTriggerWatchlistSync}
                         onOpenLightbox={openLightbox}
                       />
                     )}
@@ -923,11 +931,13 @@ export function WatchlistView({
                         })}
                       </span>
                     )}
-                    {canEdit && onTriggerWatchlistSync && (
+                    {canEdit && (onTriggerPostSync || onTriggerWatchlistSync) && (
                       <button
                         type="button"
                         disabled={isSyncTriggering}
-                        onClick={() => void onTriggerWatchlistSync(item.postId, item.groupName)}
+                        onClick={() =>
+                          void (onTriggerPostSync || onTriggerWatchlistSync)?.(item.postId, item.groupName)
+                        }
                         className="inline-flex items-center gap-1 text-amber-700 hover:text-amber-900 font-medium cursor-pointer disabled:opacity-50"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
@@ -1076,7 +1086,7 @@ export function WatchlistView({
                     canEdit={canEdit}
                     isSyncTriggering={isSyncTriggering}
                     onReload={() => void loadCommentsForPost(item.id)}
-                    onTriggerSync={onTriggerWatchlistSync}
+                    onTriggerSync={onTriggerPostSync}
                     onOpenLightbox={openLightbox}
                   />
                 )}

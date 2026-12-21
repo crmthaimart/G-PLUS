@@ -91,6 +91,7 @@ export default function App() {
     triggerWatchlistSync,
     triggerPostSync,
     dismissNotice,
+    clearBridgeError,
     recheckConnection,
   } = useExtensionSync({ canSyncConfig: canSyncBridgeConfig, enabled: Boolean(user) });
 
@@ -116,9 +117,7 @@ export default function App() {
     setOnUnauthorizedHandler((msg) => {
       setUser(null);
       setPermissions(null);
-      setBootError(
-        `${msg} — เซสชันไม่ตรงกันหรือหมดอายุ (บน Vercel Serverless กรุณาเชื่อมต่อ Neon Postgres / Upstash Redis หรือตั้งค่า GPLUS_SESSION_SECRET)`
-      );
+      setBootError(`${msg} — เซสชันหมดอายุหรือไม่ถูกต้อง กรุณาเข้าสู่ระบบใหม่อีกครั้ง`);
       fetchAuthStatus()
         .then((status) => {
           setNeedsSetup(status.needsSetup);
@@ -739,10 +738,10 @@ export default function App() {
                         : actionNotice?.message || `Extension แจ้งเตือน: ${bridge.lastError}`}
                 </span>
               </div>
-              {actionNotice && (
+              {(actionNotice || (bridge.lastError && bridge.syncState !== 'running' && (bridge.manualCommentActiveCount ?? 0) === 0)) && (
                 <button
                   type="button"
-                  onClick={dismissNotice}
+                  onClick={actionNotice ? dismissNotice : clearBridgeError}
                   className="text-current opacity-70 hover:opacity-100 shrink-0 cursor-pointer"
                   aria-label="ปิดข้อความ"
                 >
@@ -792,6 +791,7 @@ export default function App() {
                   canEdit={canEdit}
                   syncCompletedTick={syncCompletedTick}
                   onTriggerWatchlistSync={canTriggerAnySync ? triggerWatchlistSync : undefined}
+                  onTriggerPostSync={canTriggerAnySync ? triggerPostSync : undefined}
                   isSyncRunning={isSyncRunning}
                   isSyncTriggering={triggering}
                   onWatchCountChange={setWatchlistCount}

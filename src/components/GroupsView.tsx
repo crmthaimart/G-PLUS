@@ -58,6 +58,7 @@ export function GroupsView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const [form, setForm] = useState({
     urlOrId: '',
@@ -148,6 +149,14 @@ export function GroupsView({
   };
 
   const handleDelete = async (id: string) => {
+    if (confirmDeleteId !== id) {
+      setConfirmDeleteId(id);
+      window.setTimeout(() => {
+        setConfirmDeleteId((cur) => (cur === id ? null : cur));
+      }, 4500);
+      return;
+    }
+    setConfirmDeleteId(null);
     setError(null);
     try {
       await deleteGroup(id);
@@ -425,13 +434,33 @@ export function GroupsView({
                           >
                             <Pencil className="w-4 h-4" />
                           </button>
-                          <button
-                            onClick={() => handleDelete(g.id)}
-                            title="ลบกลุ่ม"
-                            className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {confirmDeleteId === g.id ? (
+                            <span className="inline-flex items-center gap-1.5 text-xs whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(g.id)}
+                                className="text-red-700 hover:text-red-900 font-semibold cursor-pointer"
+                              >
+                                ยืนยันลบ
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                              >
+                                ยกเลิก
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(g.id)}
+                              title="ลบกลุ่ม"
+                              className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     )}

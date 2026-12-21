@@ -318,7 +318,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
   }, [refreshServerStatus, canSyncConfig, pushConfigToBridge, pingBridge]);
 
   const connectionDiagnostics = useMemo<ExtensionConnectionDiagnostics>(() => {
-    const expectedVersion = serverStatus?.expectedVersion || '2.2.10';
+    const expectedVersion = serverStatus?.expectedVersion || '2.2.11';
     const minCompatVersion = serverStatus?.minCompatibleVersion || '2.1.0';
     const currentOrigin =
       typeof window !== 'undefined' ? window.location.origin.replace(/\/+$/, '') : '';
@@ -364,6 +364,10 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
       overallState = 'running';
       shortLabel = 'กำลังดึงข้อมูล...';
       detailText = bridge.syncProgress || 'Chrome Extension กำลังดึงข้อมูลจาก Facebook';
+    } else if ((bridge.manualCommentActiveCount ?? 0) > 0) {
+      overallState = 'running';
+      shortLabel = `แยกจอดึงคอมเมนต์ (${bridge.manualCommentActiveCount})`;
+      detailText = bridge.manualCommentProgress || 'กำลังเปิดหน้าต่างแยกเพื่อดึงคอมเมนต์รายโพสต์';
     } else if (!bridge.connected) {
       overallState = 'disconnected';
     } else if (tokenMatch === false) {
@@ -546,7 +550,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
           type: 'warning',
           message: wasConnectedRecently
             ? `ส่งคิวดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการไว้แล้ว แต่การเชื่อมต่อ Extension บนหน้าเว็บนี้ถูกตัดหลัง Reload — กรุณารีเฟรชหน้าเว็บ (F5) 1 ครั้งแล้วลองกดใหม่`
-            : `ส่งคิวดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการไว้แล้ว แต่ยังไม่พบ Extension Bridge บนหน้าเว็บนี้ — กรุณาดาวน์โหลด Chrome Extension v${serverStatus?.expectedVersion || '2.2.10'} กด Reload ใน chrome://extensions แล้วรีเฟรชหน้าเว็บ (F5) 1 ครั้ง`,
+            : `ส่งคิวดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการไว้แล้ว แต่ยังไม่พบ Extension Bridge บนหน้าเว็บนี้ — กรุณาดาวน์โหลด Chrome Extension v${serverStatus?.expectedVersion || '2.2.11'} กด Reload ใน chrome://extensions แล้วรีเฟรชหน้าเว็บ (F5) 1 ครั้ง`,
         });
       }
       setSyncCompletedTick((t) => t + 1);
@@ -586,7 +590,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         } else {
           setActionNotice({
             type: 'warning',
-            message: `ส่งคิวดึงข้อมูล "${groupName}"${rangeLabel} ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v${serverStatus?.expectedVersion || '2.2.10'} แล้ว Reload ใน chrome://extensions)`,
+            message: `ส่งคิวดึงข้อมูล "${groupName}"${rangeLabel} ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v${serverStatus?.expectedVersion || '2.2.11'} แล้ว Reload ใน chrome://extensions)`,
           });
         }
         setSyncCompletedTick((t) => t + 1);
@@ -634,7 +638,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         } else {
           setActionNotice({
             type: 'warning',
-            message: `ตั้งคิวอัปเดต ${targetText} ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v${serverStatus?.expectedVersion || '2.2.10'} แล้วกด Reload + รีเฟรชหน้าเว็บ)`,
+            message: `ตั้งคิวอัปเดต ${targetText} ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v${serverStatus?.expectedVersion || '2.2.11'} แล้วกด Reload + รีเฟรชหน้าเว็บ)`,
           });
         }
         setSyncCompletedTick((t) => t + 1);
@@ -677,7 +681,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         } else {
           setActionNotice({
             type: 'warning',
-            message: `เตรียมโพสต์ ${targetText} สำหรับดึงใหม่แล้ว แต่ยังไม่พบ Extension Bridge — กรุณาดาวน์โหลด Chrome Extension v${serverStatus?.expectedVersion || '2.2.10'} กด Reload ใน chrome://extensions แล้วรีเฟรชหน้าเว็บ (F5)`,
+            message: `เตรียมโพสต์ ${targetText} สำหรับดึงใหม่แล้ว แต่ยังไม่พบ Extension Bridge — กรุณาดาวน์โหลด Chrome Extension v${serverStatus?.expectedVersion || '2.2.11'} กด Reload ใน chrome://extensions แล้วรีเฟรชหน้าเว็บ (F5)`,
           });
         }
         setSyncCompletedTick((t) => t + 1);
@@ -695,6 +699,19 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
 
   const dismissNotice = useCallback(() => setActionNotice(null), []);
 
+  const clearBridgeError = useCallback(() => {
+    setActionNotice(null);
+    setBridge((prev) => ({
+      ...prev,
+      lastError: null,
+      lastManualCommentError: null,
+    }));
+    window.postMessage(
+      { source: 'GPLUS_WEB_APP', type: 'CMD_CLEAR_ERROR' },
+      window.location.origin
+    );
+  }, []);
+
   return {
     bridge,
     connectionDiagnostics,
@@ -708,6 +725,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
     triggerWatchlistSync,
     triggerPostSync,
     dismissNotice,
+    clearBridgeError,
     pingBridge,
     recheckConnection,
   };

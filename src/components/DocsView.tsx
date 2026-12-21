@@ -139,9 +139,13 @@ export function DocsView() {
   const [copied, setCopied] = useState(false);
 
   const copySql = async () => {
-    await navigator.clipboard.writeText(SQL_SCHEMA);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    try {
+      await navigator.clipboard.writeText(SQL_SCHEMA);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore blocked clipboard in restricted browser frames
+    }
   };
 
   return (

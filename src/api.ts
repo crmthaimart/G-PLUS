@@ -300,7 +300,7 @@ export function fetchNewComments(params: {
 }
 
 export function analyzePost(id: string): Promise<{ post: FbPost }> {
-  return apiRequest<{ post: FbPost }>(`/api/posts/${id}/analyze`, { method: 'POST' });
+  return apiRequest<{ post: FbPost }>(`/api/posts/${encodeURIComponent(id)}/analyze`, { method: 'POST' });
 }
 
 export function analyzePendingPosts(): Promise<{ analyzed: number; failed: number; message?: string }> {
@@ -313,14 +313,14 @@ export function updatePostMetrics(
   id: string,
   metrics: { likes: number; comments: number; shares: number }
 ): Promise<{ post: FbPost }> {
-  return apiRequest<{ post: FbPost }>(`/api/posts/${id}/metrics`, {
+  return apiRequest<{ post: FbPost }>(`/api/posts/${encodeURIComponent(id)}/metrics`, {
     method: 'PATCH',
     body: JSON.stringify(metrics),
   });
 }
 
 export function deletePost(id: string): Promise<{ ok: boolean }> {
-  return apiRequest<{ ok: boolean }>(`/api/posts/${id}`, { method: 'DELETE' });
+  return apiRequest<{ ok: boolean }>(`/api/posts/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 export function fetchGroups(): Promise<{ groups: FbGroup[] }> {
@@ -354,14 +354,14 @@ export function updateGroup(
     frequencyMinutes: FrequencyMinutes;
   }>
 ): Promise<{ group: FbGroup }> {
-  return apiRequest<{ group: FbGroup }>(`/api/groups/${id}`, {
+  return apiRequest<{ group: FbGroup }>(`/api/groups/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     body: JSON.stringify(payload),
   });
 }
 
 export function deleteGroup(id: string): Promise<{ ok: boolean }> {
-  return apiRequest<{ ok: boolean }>(`/api/groups/${id}`, { method: 'DELETE' });
+  return apiRequest<{ ok: boolean }>(`/api/groups/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 export function triggerGroupSync(
@@ -369,7 +369,7 @@ export function triggerGroupSync(
   filter?: SyncRangeFilter
 ): Promise<{ group: FbGroup; queued?: boolean; syncWindow?: ActiveSyncWindow; scraperWindowCount?: number }> {
   return apiRequest<{ group: FbGroup; queued?: boolean; syncWindow?: ActiveSyncWindow; scraperWindowCount?: number }>(
-    `/api/groups/${id}/trigger`,
+    `/api/groups/${encodeURIComponent(id)}/trigger`,
     {
       method: 'POST',
       body: JSON.stringify(filter || {}),
@@ -416,14 +416,14 @@ export function updateKeyword(
     isActive: boolean;
   }>
 ): Promise<{ keyword: KeywordRule }> {
-  return apiRequest<{ keyword: KeywordRule }>(`/api/keywords/${id}`, {
+  return apiRequest<{ keyword: KeywordRule }>(`/api/keywords/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     body: JSON.stringify(payload),
   });
 }
 
 export function deleteKeyword(id: string): Promise<{ ok: boolean }> {
-  return apiRequest<{ ok: boolean }>(`/api/keywords/${id}`, { method: 'DELETE' });
+  return apiRequest<{ ok: boolean }>(`/api/keywords/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 export interface AlertChannelView extends AlertChannelConfig {
@@ -464,18 +464,18 @@ export function updateAlertChannel(
     isActive: boolean;
   }>
 ): Promise<{ channel: AlertChannelView }> {
-  return apiRequest<{ channel: AlertChannelView }>(`/api/alerts/channels/${id}`, {
+  return apiRequest<{ channel: AlertChannelView }>(`/api/alerts/channels/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     body: JSON.stringify(payload),
   });
 }
 
 export function deleteAlertChannel(id: string): Promise<{ ok: boolean }> {
-  return apiRequest<{ ok: boolean }>(`/api/alerts/channels/${id}`, { method: 'DELETE' });
+  return apiRequest<{ ok: boolean }>(`/api/alerts/channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 export function testAlertChannel(id: string): Promise<{ log: AlertLog | null }> {
-  return apiRequest<{ log: AlertLog | null }>(`/api/alerts/channels/${id}/test`, { method: 'POST' });
+  return apiRequest<{ log: AlertLog | null }>(`/api/alerts/channels/${encodeURIComponent(id)}/test`, { method: 'POST' });
 }
 
 export interface ExtensionFileItem {
@@ -543,7 +543,16 @@ export async function downloadExtensionZip(): Promise<void> {
       inMemoryToken = null;
       onUnauthorizedHandler?.('กรุณาเข้าสู่ระบบก่อนใช้งาน (Unauthorized)');
     }
-    throw new Error('ไม่สามารถดาวน์โหลดไฟล์ Chrome Extension ได้');
+    let errMsg = 'ไม่สามารถดาวน์โหลดไฟล์ Chrome Extension ได้';
+    try {
+      const body = await res.json();
+      if (body && typeof body.error === 'string' && body.error.trim()) {
+        errMsg = body.error.trim();
+      }
+    } catch {
+      // keep default message
+    }
+    throw new Error(errMsg);
   }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
@@ -648,14 +657,14 @@ export function updateUserAccount(
   id: string,
   payload: Partial<{ name: string; role: UserRole; isActive: boolean; password: string }>
 ): Promise<{ user: UserAccount }> {
-  return apiRequest<{ user: UserAccount }>(`/api/users/${id}`, {
+  return apiRequest<{ user: UserAccount }>(`/api/users/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     body: JSON.stringify(payload),
   });
 }
 
 export function deleteUserAccount(id: string): Promise<{ ok: boolean }> {
-  return apiRequest<{ ok: boolean }>(`/api/users/${id}`, { method: 'DELETE' });
+  return apiRequest<{ ok: boolean }>(`/api/users/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 export function saveRolePermissions(
@@ -684,7 +693,7 @@ export function updatePostWatchlist(
     watchNote?: string | null;
   }
 ): Promise<{ item: WatchlistPostItem }> {
-  return apiRequest<{ item: WatchlistPostItem }>(`/api/posts/${postIdOrDbId}/watchlist`, {
+  return apiRequest<{ item: WatchlistPostItem }>(`/api/posts/${encodeURIComponent(postIdOrDbId)}/watchlist`, {
     method: 'PATCH',
     body: JSON.stringify(payload),
   });

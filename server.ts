@@ -367,6 +367,7 @@ interface IncomingPostPayload {
   timestampPrecision?: number;
   metricsVerified?: boolean;
   replaceAssets?: boolean;
+  preservePostMeta?: boolean;
   hasUnexpandedComments?: boolean;
   deepSyncedVersion?: string | null;
   deepSyncedCommentCount?: number | null;
@@ -394,7 +395,7 @@ function computePostCompleteness(post: Pick<FbPost, 'engagementMetrics' | 'comme
   if (expected === 0 && captured === 0) {
     return 'complete';
   }
-  if (captured >= expected && post.deepSyncedVersion === '2.2.10') {
+  if (captured >= expected && post.deepSyncedVersion === '2.2.11') {
     return 'complete';
   }
   return 'unverified';
@@ -621,11 +622,18 @@ async function processIngestedBatch(
 
     if (!content && safeMediaUrls.length === 0 && safeStickerUrls.length === 0) continue;
 
+    const postId =
+      String(item.postId || '').trim() ||
+      `fb_${crypto.createHash('sha1').update(`${canonicalGroupId}:${content}:${safeMediaUrls[0] || ''}`).digest('hex').slice(0, 16)}`;
+    const existing = db.posts.find((p) => p.postId === postId);
+
     // Cross-group attribution guard: if postUrl explicitly identifies a different registered group, never mislabel it under targetGroup
+    // (Skip guard when preservePostMeta is true on an existing post so a manual comment fetch can never drop the target post.)
     const postUrlOwnerKey =
       typeof item.postUrl === 'string' ? extractPostOwnerGroupKeyFromUrl(item.postUrl) : null;
     const postUrlOwnerGroup = postUrlOwnerKey ? findCanonicalGroup(db, postUrlOwnerKey) : undefined;
     if (
+      !(existing && item.preservePostMeta === true) &&
       postUrlOwnerGroup &&
       targetGroup &&
       postUrlOwnerGroup.groupId.toLowerCase() !== targetGroup.groupId.toLowerCase()
@@ -634,16 +642,11 @@ async function processIngestedBatch(
     }
 
     const itemEffectiveGroup = postUrlOwnerGroup || targetGroup;
-    const itemGroupId = itemEffectiveGroup?.groupId || canonicalGroupId;
-    const itemGroupName = itemEffectiveGroup?.name || resolvedGroupName;
-    const itemGroupType: GroupType = itemEffectiveGroup?.type || resolvedGroupType;
+    const itemGroupId = existing && item.preservePostMeta === true ? existing.groupId : (itemEffectiveGroup?.groupId || canonicalGroupId);
+    const itemGroupName = existing && item.preservePostMeta === true ? existing.groupName : (itemEffectiveGroup?.name || resolvedGroupName);
+    const itemGroupType: GroupType = existing && item.preservePostMeta === true ? existing.groupType : (itemEffectiveGroup?.type || resolvedGroupType);
 
     const incomingComments = sanitizeComments(item.comments, itemGroupId);
-
-    const postId =
-      String(item.postId || '').trim() ||
-      `fb_${crypto.createHash('sha1').update(`${itemGroupId}:${content}:${safeMediaUrls[0] || ''}`).digest('hex').slice(0, 16)}`;
-    const existing = db.posts.find((p) => p.postId === postId);
     const nowIso = new Date().toISOString();
     const parsedIncomingPostedAt =
       item.postedAt && !Number.isNaN(Date.parse(item.postedAt))
@@ -670,25 +673,38 @@ async function processIngestedBatch(
 
     if (existing) {
       let didUpdate = false;
-      if (existing.groupId !== itemGroupId) {
-        existing.groupId = itemGroupId;
-        didUpdate = true;
-      }
-      if (existing.groupName !== itemGroupName) {
-        existing.groupName = itemGroupName;
-        didUpdate = true;
-      }
-      if (existing.groupType !== itemGroupType) {
-        existing.groupType = itemGroupType;
-        didUpdate = true;
+      const preservePostMeta = item.preservePostMeta === true;
+      if (!preservePostMeta) {
+        if (existing.groupId !== itemGroupId) {
+          existing.groupId = itemGroupId;
+          didUpdate = true;
+        }
+        if (existing.groupName !== itemGroupName) {
+          existing.groupName = itemGroupName;
+          didUpdate = true;
+        }
+        if (existing.groupType !== itemGroupType) {
+          existing.groupType = itemGroupType;
+          didUpdate = true;
+        }
       }
       const existingPrecision =
         typeof existing.timestampPrecision === 'number' ? existing.timestampPrecision : 0;
+      const existingMs = Date.parse(existing.postedAt);
+      const incomingMs = parsedIncomingPostedAt ? Date.parse(parsedIncomingPostedAt) : NaN;
+      const existingHasValidDate = !Number.isNaN(existingMs) && existingMs > 0;
+      const tsJumpTooLarge =
+        existingHasValidDate &&
+        !Number.isNaN(incomingMs) &&
+        Math.abs(incomingMs - existingMs) > 30 * 86400 * 1000 &&
+        existingPrecision >= 1;
       if (
+        (!preservePostMeta || !existingHasValidDate) &&
         item.hasParsedTimestamp &&
         parsedIncomingPostedAt &&
         existing.postedAt !== parsedIncomingPostedAt &&
-        incomingPrecision >= existingPrecision
+        incomingPrecision >= existingPrecision &&
+        !tsJumpTooLarge
       ) {
         existing.postedAt = parsedIncomingPostedAt;
         existing.timestampPrecision = incomingPrecision;
@@ -706,6 +722,7 @@ async function processIngestedBatch(
         didUpdate = true;
       }
       if (
+        !preservePostMeta &&
         typeof item.postUrl === 'string' &&
         /^https?:\/\//i.test(item.postUrl) &&
         item.postUrl.length > existing.postUrl.length
@@ -747,7 +764,7 @@ async function processIngestedBatch(
         existing.deepSyncedCommentCount = Math.round(item.deepSyncedCommentCount);
       }
       if (typeof item.hasUnexpandedComments === 'boolean') {
-        if (item.replaceAssets === true) {
+        if (item.replaceAssets === true || preservePostMeta) {
           existing.hasUnexpandedComments = item.hasUnexpandedComments;
         } else if (item.hasUnexpandedComments) {
           existing.hasUnexpandedComments = true;
@@ -756,22 +773,25 @@ async function processIngestedBatch(
 
       const cleanExistingMedia = sanitizeHttpUrls(existing.mediaUrls, 30);
       const cleanExistingStickers = sanitizeHttpUrls(existing.stickerUrls, 12);
-      if (item.replaceAssets === true) {
+      if (item.replaceAssets === true && !preservePostMeta) {
+        const nextMedia = safeMediaUrls.length > 0 ? safeMediaUrls : cleanExistingMedia;
+        const nextStickers = safeStickerUrls.length > 0 ? safeStickerUrls : cleanExistingStickers;
+        const nextLabels = safeStickerLabels.length > 0 ? safeStickerLabels : (existing.stickerLabels || []);
         if (
-          JSON.stringify(cleanExistingMedia) !== JSON.stringify(safeMediaUrls) ||
+          JSON.stringify(cleanExistingMedia) !== JSON.stringify(nextMedia) ||
           cleanExistingMedia.length !== (existing.mediaUrls || []).length
         ) {
           didUpdate = true;
         }
         if (
-          JSON.stringify(cleanExistingStickers) !== JSON.stringify(safeStickerUrls) ||
+          JSON.stringify(cleanExistingStickers) !== JSON.stringify(nextStickers) ||
           cleanExistingStickers.length !== (existing.stickerUrls || []).length
         ) {
           didUpdate = true;
         }
-        existing.mediaUrls = safeMediaUrls;
-        existing.stickerUrls = safeStickerUrls;
-        existing.stickerLabels = safeStickerLabels;
+        existing.mediaUrls = nextMedia;
+        existing.stickerUrls = nextStickers;
+        existing.stickerLabels = nextLabels;
       } else {
         existing.mediaUrls =
           safeMediaUrls.length > 0
@@ -877,7 +897,7 @@ async function processIngestedBatch(
       if (postExpectedCmts > postCapturedCmts || existing.hasUnexpandedComments) {
         const syncedCnt = typeof existing.deepSyncedCommentCount === 'number' ? existing.deepSyncedCommentCount : -1;
         // Clear stale deepSyncedVersion whenever new comments arrive beyond deepSyncedCommentCount or on older versions
-        if (existing.deepSyncedVersion !== '2.2.10' || postExpectedCmts > syncedCnt || existing.hasUnexpandedComments) {
+        if (existing.deepSyncedVersion !== '2.2.11' || postExpectedCmts > syncedCnt || existing.hasUnexpandedComments) {
           existing.deepSyncedVersion = null;
         }
       }
@@ -2723,7 +2743,7 @@ app.get('/api/extension/status', requireAuth, (req, res) => {
   const tokenTail = token ? token.slice(-4) : '';
   const latestRun = db.ingestionRuns[0] ?? null;
   res.json({
-    expectedVersion: '2.2.10',
+    expectedVersion: '2.2.11',
     minCompatibleVersion: '2.1.0',
     serverOrigin: origin,
     tokenFingerprint,
@@ -2740,7 +2760,7 @@ app.options('/api/extension/verify', extensionCors);
 app.get('/api/extension/verify', extensionCors, requireExtensionToken, (_req, res) => {
   res.json({
     ok: true,
-    version: '2.2.10',
+    version: '2.2.11',
     serverTime: new Date().toISOString(),
   });
 });

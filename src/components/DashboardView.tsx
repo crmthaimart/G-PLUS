@@ -41,7 +41,6 @@ import type {
 } from '../types';
 import { exportPostsToCsv, exportPostsToExcel } from '../utils/exportData';
 import { filterDisplayMediaUrls, parseMediaDisplayUrl } from '../utils/mediaDisplay';
-import { compareCommentsTimelineDesc } from '../utils/timelineSort';
 
 interface DashboardViewProps {
   canEdit: boolean;
@@ -295,6 +294,7 @@ export function DashboardView({
   const [exporting, setExporting] = useState(false);
   const [busyPostId, setBusyPostId] = useState<string | null>(null);
   const [syncingPostId, setSyncingPostId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [togglingWatchId, setTogglingWatchId] = useState<string | null>(null);
   const [batchAnalyzing, setBatchAnalyzing] = useState(false);
   const [editingMetricsId, setEditingMetricsId] = useState<string | null>(null);
@@ -304,8 +304,17 @@ export function DashboardView({
   const [currentPage, setCurrentPage] = useState(1);
   const feedTopRef = useRef<HTMLDivElement | null>(null);
   const prevSearchRef = useRef(search);
+  const confirmDeleteTimerRef = useRef<number | null>(null);
   const [lightbox, setLightbox] = useState<{ items: LightboxItem[]; index: number } | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'info'; message: string } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (confirmDeleteTimerRef.current !== null) {
+        window.clearTimeout(confirmDeleteTimerRef.current);
+      }
+    };
+  }, []);
 
   const PAGE_SIZE = 20;
 
@@ -439,6 +448,22 @@ export function DashboardView({
   };
 
   const handleDeletePost = async (id: string) => {
+    if (confirmDeleteId !== id) {
+      setConfirmDeleteId(id);
+      if (confirmDeleteTimerRef.current !== null) {
+        window.clearTimeout(confirmDeleteTimerRef.current);
+      }
+      confirmDeleteTimerRef.current = window.setTimeout(() => {
+        confirmDeleteTimerRef.current = null;
+        setConfirmDeleteId((cur) => (cur === id ? null : cur));
+      }, 4500);
+      return;
+    }
+    if (confirmDeleteTimerRef.current !== null) {
+      window.clearTimeout(confirmDeleteTimerRef.current);
+      confirmDeleteTimerRef.current = null;
+    }
+    setConfirmDeleteId(null);
     setFeedback(null);
     try {
       await deletePost(id);
@@ -672,13 +697,21 @@ export function DashboardView({
 
       {feedback && (
         <div
-          className={`px-4 py-3 text-xs rounded-lg border ${
+          className={`px-4 py-3 text-xs rounded-lg border flex items-center justify-between gap-3 ${
             feedback.type === 'error'
               ? 'bg-red-50 border-red-200 text-red-800'
               : 'bg-blue-50 border-blue-200 text-blue-800'
           }`}
         >
-          {feedback.message}
+          <span>{feedback.message}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="opacity-70 hover:opacity-100 shrink-0 cursor-pointer"
+            aria-label="ปิดข้อความ"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -1382,13 +1415,33 @@ export function DashboardView({
                         <ExternalLink className="w-3.5 h-3.5" />
                       </a>
                       {canEdit && (
-                        <button
-                          onClick={() => handleDeletePost(post.id)}
-                          title="ลบโพสต์ออกจากฐานข้อมูล"
-                          className="text-slate-400 hover:text-red-700 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        confirmDeleteId === post.id ? (
+                          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePost(post.id)}
+                              className="text-red-700 hover:text-red-900 font-semibold cursor-pointer"
+                            >
+                              ยืนยันลบ
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                            >
+                              ยกเลิก
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleDeletePost(post.id)}
+                            title="ลบโพสต์ออกจากฐานข้อมูล"
+                            className="text-slate-400 hover:text-red-700 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )
                       )}
                     </div>
                   </div>

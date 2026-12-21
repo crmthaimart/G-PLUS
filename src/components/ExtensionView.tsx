@@ -77,23 +77,16 @@ export function ExtensionView({
       });
     } finally {
       setLoading(false);
+      setLoadingFiles(false);
     }
   }, [showInspector]);
 
-  const handleToggleInspector = async () => {
+  const handleToggleInspector = () => {
     const nextOpen = !showInspector;
-    setShowInspector(nextOpen);
     if (nextOpen && files.length === 0) {
       setLoadingFiles(true);
-      try {
-        const res = await fetchExtensionConfig({ includeFiles: true });
-        setFiles(res.files);
-      } catch {
-        // ignore lazy file load failure
-      } finally {
-        setLoadingFiles(false);
-      }
     }
+    setShowInspector(nextOpen);
   };
 
   useEffect(() => {
@@ -159,9 +152,10 @@ export function ExtensionView({
       const res = await rotateExtensionToken();
       setSettings((s) => (s ? { ...s, extensionToken: res.extensionToken } : s));
       await load();
+      onSettingsUpdated?.();
       setFeedback({
         type: 'info',
-        message: 'สร้าง Extension Token ใหม่แล้ว กรุณาดาวน์โหลดหรืออัปเดต Token ใน Chrome Extension',
+        message: 'สร้าง Extension Token ใหม่และซิงค์เข้าส่วนขยายบนหน้านี้แล้ว (หากใช้งานบนเครื่องอื่น กรุณาดาวน์โหลดหรืออัปเดต Token ใหม่)',
       });
     } catch (err) {
       setFeedback({
@@ -196,9 +190,16 @@ export function ExtensionView({
   };
 
   const copyText = async (label: string, text: string) => {
-    await navigator.clipboard.writeText(text);
-    setCopied(label);
-    setTimeout(() => setCopied(null), 1800);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(label);
+      setTimeout(() => setCopied(null), 1800);
+    } catch {
+      setFeedback({
+        type: 'error',
+        message: 'เบราว์เซอร์ไม่อนุญาตให้คัดลอกอัตโนมัติ กรุณากดคัดลอกจากช่องข้อความโดยตรง',
+      });
+    }
   };
 
   const currentFile = files.find((f) => f.filename === activeFile) || files[0];
