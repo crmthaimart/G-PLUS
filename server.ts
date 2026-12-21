@@ -30,7 +30,7 @@ import {
   isGeminiCooldownActive,
   matchKeywords,
 } from './server/ai.js';
-import { dispatchAlerts, validateExternalWebhookUrl } from './server/alerts.js';
+import { type AlertDispatchInput, dispatchAlerts, validateExternalWebhookUrl } from './server/alerts.js';
 import {
   type AuthenticatedRequest,
   getEnvAdminEmail,
@@ -476,6 +476,30 @@ function sanitizeComments(rawComments: unknown, groupId: string): PostComment[] 
   return result.slice(0, 2000);
 }
 
+function buildPostAlertInput(
+  post: FbPost,
+  triggerType: 'crisis_keyword' | 'negative_sentiment'
+): AlertDispatchInput {
+  const sortedComments = [...(post.comments || [])].sort(compareCommentsTimelineDesc);
+  return {
+    triggerType,
+    groupName: post.groupName,
+    postId: post.postId,
+    postUrl: post.postUrl,
+    sentiment: post.sentiment,
+    summary: post.aiSummary || post.postContent.slice(0, 140),
+    matchedTags: post.matchedTags,
+    authorName: post.authorName,
+    authorUrl: post.authorUrl,
+    postedAt: post.postedAt,
+    postContent: post.postContent,
+    engagementMetrics: post.engagementMetrics,
+    mediaUrls: post.mediaUrls || [],
+    stickerCount: post.stickerUrls?.length || 0,
+    comments: sortedComments,
+  };
+}
+
 let bgAiRunning = false;
 
 async function applySentimentResultsAndAlerts(
@@ -500,15 +524,9 @@ async function applySentimentResultsAndAlerts(
     analyzedCount++;
 
     if ((post.sentiment === 'Negative' || post.isCrisis) && !post.alertDispatched) {
-      const logs = await dispatchAlerts({
-        triggerType: post.isCrisis ? 'crisis_keyword' : 'negative_sentiment',
-        groupName: post.groupName,
-        postId: post.postId,
-        postUrl: post.postUrl,
-        sentiment: post.sentiment,
-        summary: post.aiSummary || post.postContent.slice(0, 140),
-        matchedTags: post.matchedTags,
-      });
+      const logs = await dispatchAlerts(
+        buildPostAlertInput(post, post.isCrisis ? 'crisis_keyword' : 'negative_sentiment')
+      );
       if (logs.length > 0) {
         post.alertDispatched = true;
       }
@@ -1101,15 +1119,7 @@ async function processIngestedBatch(
       for (const post of alertCandidates) {
         if (post.alertDispatched) continue;
         const triggerType = post.isCrisis ? 'crisis_keyword' : 'negative_sentiment';
-        const logs = await dispatchAlerts({
-          triggerType,
-          groupName: post.groupName,
-          postId: post.postId,
-          postUrl: post.postUrl,
-          sentiment: post.sentiment,
-          summary: post.aiSummary || post.postContent.slice(0, 140),
-          matchedTags: post.matchedTags,
-        });
+        const logs = await dispatchAlerts(buildPostAlertInput(post, triggerType));
         if (logs.length > 0) {
           post.alertDispatched = true;
           alerted = true;
@@ -1847,15 +1857,9 @@ app.post('/api/posts/:id/analyze', requirePermission('dashboard', 'edit'), async
     await saveDbAsync(db);
 
     if ((post.sentiment === 'Negative' || post.isCrisis) && !post.alertDispatched) {
-      const logs = await dispatchAlerts({
-        triggerType: post.isCrisis ? 'crisis_keyword' : 'negative_sentiment',
-        groupName: post.groupName,
-        postId: post.postId,
-        postUrl: post.postUrl,
-        sentiment: post.sentiment,
-        summary: post.aiSummary || post.postContent.slice(0, 140),
-        matchedTags: post.matchedTags,
-      });
+      const logs = await dispatchAlerts(
+        buildPostAlertInput(post, post.isCrisis ? 'crisis_keyword' : 'negative_sentiment')
+      );
       if (logs.length > 0) {
         post.alertDispatched = true;
         await saveDbAsync(db);
@@ -2613,6 +2617,9 @@ app.post('/api/alerts/channels/:id/test', requirePermission('alerts', 'edit'), a
     return;
   }
 
+  const nowIso = new Date().toISOString();
+  const sampleCommentTime1 = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+  const sampleCommentTime2 = new Date(Date.now() - 5 * 60 * 1000).toISOString();
   const logs = await dispatchAlerts(
     {
       triggerType: 'manual_test',
@@ -2620,8 +2627,34 @@ app.post('/api/alerts/channels/:id/test', requirePermission('alerts', 'edit'), a
       postId: 'test-alert-001',
       postUrl: 'https://www.facebook.com/groups/772038022637456',
       sentiment: 'Negative',
-      summary: 'นี่คือข้อความทดสอบระบบแจ้งเตือน Real-time Alert จาก G-PLUS พร้อมลิงก์โพสต์ต้นทาง',
+      summary: 'นี่คือข้อความทดสอบระบบแจ้งเตือน Real-time Alert จาก G-PLUS พร้อมเนื้อหาโพสต์และคอมเมนต์ครบทุกรายการ',
       matchedTags: ['ทดสอบระบบ'],
+      authorName: 'ผู้โพสต์ตัวอย่าง',
+      postedAt: nowIso,
+      postContent: 'ข้อความตัวอย่างโพสต์เต็มสำหรับทดสอบระบบแจ้งเตือน ระบบจะส่งทั้งข้อมูลโพสต์ สถิติ สื่อ และคอมเมนต์ที่ดึงได้ทั้งหมดไปด้วย',
+      engagementMetrics: { likes: 12, comments: 2, shares: 1 },
+      mediaUrls: [],
+      stickerCount: 0,
+      comments: [
+        {
+          commentId: 'test-c-1',
+          authorName: 'ผู้แสดงความคิดเห็นตัวอย่าง 1',
+          authorUrl: '',
+          content: 'ตัวอย่างคอมเมนต์ที่ 1 สำหรับตรวจสอบรูปแบบการแสดงผลในแจ้งเตือน',
+          mediaUrls: [],
+          stickerUrls: [],
+          createdAt: sampleCommentTime2,
+        },
+        {
+          commentId: 'test-c-2',
+          authorName: 'ผู้แสดงความคิดเห็นตัวอย่าง 2',
+          authorUrl: '',
+          content: 'ตัวอย่างคอมเมนต์ที่ 2 — หากมีคอมเมนต์จำนวนมาก ระบบจะแบ่งส่งเป็นหลายส่วนให้อัตโนมัติไม่ตกหล่น',
+          mediaUrls: [],
+          stickerUrls: [],
+          createdAt: sampleCommentTime1,
+        },
+      ],
     },
     ch.id
   );
