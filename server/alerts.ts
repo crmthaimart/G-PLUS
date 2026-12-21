@@ -279,11 +279,47 @@ function formatPostMediaSummaryLark(payload: AlertDispatchInput, skipLinks = fal
   return `*(แนบ ${escMd(summary)})*\n${links}${more}`;
 }
 
+function getTriggerEmoji(triggerType: AlertLog['triggerType']): string {
+  if (triggerType === 'crisis_keyword') return '🚨';
+  if (triggerType === 'pipeline_failure') return '⚠️';
+  if (triggerType === 'negative_sentiment') return '🔔';
+  return '✨';
+}
+
+function getTriggerTitleTh(triggerType: AlertLog['triggerType']): string {
+  if (triggerType === 'crisis_keyword') return 'วิกฤต / คีย์เวิร์ดสำคัญ';
+  if (triggerType === 'pipeline_failure') return 'ระบบดึงข้อมูลล้มเหลว';
+  if (triggerType === 'negative_sentiment') return 'พบโพสต์เชิงลบ';
+  return 'ทดสอบระบบแจ้งเตือน';
+}
+
+function getLarkHeaderTemplate(triggerType: AlertLog['triggerType']): string {
+  if (triggerType === 'crisis_keyword') return 'red';
+  if (triggerType === 'pipeline_failure') return 'carmine';
+  if (triggerType === 'negative_sentiment') return 'orange';
+  return 'turquoise';
+}
+
+function getSlackAccentColor(triggerType: AlertLog['triggerType']): string {
+  if (triggerType === 'crisis_keyword') return '#dc2626';
+  if (triggerType === 'pipeline_failure') return '#be123c';
+  if (triggerType === 'negative_sentiment') return '#ea580c';
+  return '#0284c7';
+}
+
+function getLarkSentimentTag(sentiment: SentimentLabel | null): string {
+  if (sentiment === 'Negative') return `<text_tag color='red'>เชิงลบ (Negative)</text_tag>`;
+  if (sentiment === 'Positive') return `<text_tag color='green'>เชิงบวก (Positive)</text_tag>`;
+  if (sentiment === 'Neutral') return `<text_tag color='wathet'>เป็นกลาง (Neutral)</text_tag>`;
+  return `<text_tag color='neutral'>ไม่ระบุ</text_tag>`;
+}
+
 export function buildAlertFullText(payload: AlertDispatchInput): string {
+  const emoji = getTriggerEmoji(payload.triggerType);
   const triggerLabel = getTriggerLabel(payload.triggerType);
   const lines: string[] = [
-    `[G-PLUS Alert: ${triggerLabel}]`,
-    `กลุ่ม/เพจ: ${payload.groupName}`,
+    `${emoji} [G-PLUS Alert: ${triggerLabel}]`,
+    `📌 กลุ่ม/เพจ: ${payload.groupName}`,
   ];
 
   if (isPostPayload(payload)) {
@@ -291,25 +327,25 @@ export function buildAlertFullText(payload: AlertDispatchInput): string {
     const postedStr = formatThaiTimestamp(payload.postedAt);
     if (authorPart || postedStr) {
       lines.push(
-        `โพสต์โดย: ${[authorPart, postedStr].filter(Boolean).join(' · ')}`
+        `👤 ${[authorPart, postedStr].filter(Boolean).join(' · ')}`
       );
     }
     if (payload.engagementMetrics) {
       const m = payload.engagementMetrics;
       const captured = Array.isArray(payload.comments) ? payload.comments.length : 0;
       const commentStat = captured > 0 ? `${m.comments} (ดึงได้ ${captured})` : `${m.comments}`;
-      lines.push(`ถูกใจ ${m.likes} · คอมเมนต์ ${commentStat} · แชร์ ${m.shares}`);
+      lines.push(`👍 ${m.likes} · 💬 ${commentStat} · 🔁 ${m.shares}`);
     }
   }
 
   const tagPart =
     payload.matchedTags && payload.matchedTags.length > 0
-      ? ` · แท็ก: ${payload.matchedTags.join(', ')}`
+      ? ` · 🏷️ ${payload.matchedTags.join(', ')}`
       : '';
-  lines.push(`Sentiment: ${payload.sentiment ?? 'N/A'}${tagPart}`);
+  lines.push(`🎯 Sentiment: ${payload.sentiment ?? 'N/A'}${tagPart}`);
 
   if (payload.summary && payload.summary.trim()) {
-    lines.push(`สรุป: ${payload.summary.trim()}`);
+    lines.push(`💡 สรุป: ${payload.summary.trim()}`);
   }
 
   const sections: string[] = [lines.join('\n')];
@@ -318,9 +354,9 @@ export function buildAlertFullText(payload: AlertDispatchInput): string {
     const preview = truncateText(payload.postContent || '', POST_PREVIEW_MAX_CHARS);
     const mediaText = formatPostMediaSummaryPlain(payload);
     if (preview || mediaText) {
-      const postLines: string[] = ['เนื้อหาโพสต์:'];
+      const postLines: string[] = ['📝 เนื้อหาโพสต์:'];
       if (preview) postLines.push(preview);
-      if (mediaText) postLines.push(mediaText);
+      if (mediaText) postLines.push(`🖼️ ${mediaText}`);
       sections.push(postLines.join('\n'));
     }
 
@@ -331,7 +367,7 @@ export function buildAlertFullText(payload: AlertDispatchInput): string {
       const expectedTotal = payload.engagementMetrics?.comments ?? comments.length;
       const moreCount = Math.max(remaining, expectedTotal - shown.length);
       const commentLines = [
-        `คอมเมนต์ล่าสุด (${shown.length} รายการ):`,
+        `💬 คอมเมนต์ล่าสุด (${shown.length} รายการ):`,
         ...shown.map((c, idx) => formatCommentPlainBlock(c, idx + 1)),
       ];
       if (moreCount > 0) {
@@ -342,7 +378,7 @@ export function buildAlertFullText(payload: AlertDispatchInput): string {
   }
 
   if (isSafeHttpUrl(payload.postUrl)) {
-    sections.push(`ดูโพสต์ต้นทาง: ${payload.postUrl!.trim()}`);
+    sections.push(`🔗 ดูโพสต์ต้นทาง: ${payload.postUrl!.trim()}`);
   }
 
   return sections.join('\n\n');
@@ -518,41 +554,89 @@ export function buildLarkCardPayloads(
   signingSecret = '',
   imageKeys: string[] = []
 ): Array<Record<string, unknown>> {
-  const triggerLabel = getTriggerLabel(payload.triggerType);
-  const headerTemplate =
-    payload.triggerType === 'crisis_keyword' || payload.triggerType === 'pipeline_failure'
-      ? 'red'
-      : payload.triggerType === 'negative_sentiment'
-        ? 'orange'
-        : 'blue';
+  const emoji = getTriggerEmoji(payload.triggerType);
+  const triggerTitleTh = getTriggerTitleTh(payload.triggerType);
+  const headerTemplate = getLarkHeaderTemplate(payload.triggerType);
+  const isUrgent = payload.triggerType === 'crisis_keyword' || payload.triggerType === 'pipeline_failure';
 
-  const metaLines: string[] = [`**กลุ่ม/เพจ:** ${escMd(payload.groupName)}`];
+  const elements: Array<Record<string, unknown>> = [];
+
   if (isPostPayload(payload)) {
-    const authorPart = payload.authorName && payload.authorName.trim() ? escMd(payload.authorName.trim()) : null;
-    const postedStr = formatThaiTimestamp(payload.postedAt);
-    if (authorPart || postedStr) {
-      metaLines.push(`**โพสต์โดย:** ${[authorPart, postedStr ? escMd(postedStr) : null].filter(Boolean).join(' · ')}`);
+    // 2-column visual summary grid for quick scanning
+    const fields: Array<Record<string, unknown>> = [];
+
+    if (payload.authorName && payload.authorName.trim()) {
+      fields.push({
+        is_short: true,
+        text: {
+          tag: 'lark_md',
+          content: `<font color='grey'>👤 ผู้โพสต์</font>\n**${escMd(payload.authorName.trim())}**`,
+        },
+      });
     }
+
+    const postedStr = formatThaiTimestamp(payload.postedAt);
+    if (postedStr) {
+      fields.push({
+        is_short: true,
+        text: {
+          tag: 'lark_md',
+          content: `<font color='grey'>🕒 เวลาโพสต์</font>\n**${escMd(postedStr)}**`,
+        },
+      });
+    }
+
     if (payload.engagementMetrics) {
       const m = payload.engagementMetrics;
       const captured = Array.isArray(payload.comments) ? payload.comments.length : 0;
       const commentStat = captured > 0 ? `${m.comments} (ดึงได้ ${captured})` : `${m.comments}`;
-      metaLines.push(`**สถิติ:** ถูกใจ ${m.likes} · คอมเมนต์ ${commentStat} · แชร์ ${m.shares}`);
+      fields.push({
+        is_short: true,
+        text: {
+          tag: 'lark_md',
+          content: `<font color='grey'>📊 สถิติโพสต์</font>\n👍 **${m.likes}**  ·  💬 **${commentStat}**  ·  🔁 **${m.shares}**`,
+        },
+      });
     }
-  }
-  const tagPart =
-    payload.matchedTags && payload.matchedTags.length > 0
-      ? ` · **แท็ก:** ${escMd(payload.matchedTags.join(', '))}`
-      : '';
-  metaLines.push(`**Sentiment:** ${escMd(payload.sentiment ?? 'N/A')}${tagPart}`);
 
-  if (payload.summary && payload.summary.trim()) {
-    metaLines.push(`**สรุป:** ${escMd(payload.summary.trim())}`);
-  }
+    fields.push({
+      is_short: true,
+      text: {
+        tag: 'lark_md',
+        content: `<font color='grey'>🎯 ระดับ Sentiment</font>\n${getLarkSentimentTag(payload.sentiment)}`,
+      },
+    });
 
-  const blocks: string[] = [metaLines.join('\n')];
+    if (fields.length > 0) {
+      elements.push({ tag: 'div', fields });
+    }
 
-  if (isPostPayload(payload)) {
+    if (payload.matchedTags && payload.matchedTags.length > 0) {
+      const tagColor = payload.triggerType === 'crisis_keyword' ? 'red' : 'indigo';
+      const tagPills = payload.matchedTags
+        .map((t) => `<text_tag color='${tagColor}'>${escMd(t)}</text_tag>`)
+        .join(' ');
+      elements.push({
+        tag: 'div',
+        text: {
+          tag: 'lark_md',
+          content: `<font color='grey'>🏷️ แท็กที่ตรวจพบ</font>  ${tagPills}`,
+        },
+      });
+    }
+
+    if (payload.summary && payload.summary.trim()) {
+      const summaryAccent = isUrgent ? 'red' : payload.triggerType === 'negative_sentiment' ? 'orange' : 'blue';
+      elements.push({ tag: 'hr' });
+      elements.push({
+        tag: 'div',
+        text: {
+          tag: 'lark_md',
+          content: `<font color='${summaryAccent}'>**💡 สรุปประเด็นสำคัญ**</font>\n${escMd(payload.summary.trim())}`,
+        },
+      });
+    }
+
     const preview = truncateText(payload.postContent || '', POST_PREVIEW_MAX_CHARS);
     const postMediaCount = getSafePostMediaUrls(payload, 4).length;
     const mediaLine = formatPostMediaSummaryLark(
@@ -560,47 +644,20 @@ export function buildLarkCardPayloads(
       postMediaCount > 0 && imageKeys.length >= postMediaCount
     );
     if (preview || mediaLine) {
-      const lines = ['**เนื้อหาโพสต์**'];
+      elements.push({ tag: 'hr' });
+      const lines = [`<font color='blue'>**📝 เนื้อหาโพสต์**</font>`];
       if (preview) lines.push(escMd(preview));
-      if (mediaLine) lines.push(mediaLine);
-      blocks.push(lines.join('\n'));
-    }
-
-    const comments = Array.isArray(payload.comments) ? payload.comments : [];
-    if (comments.length > 0) {
-      const shown = comments.slice(0, MAX_ALERT_COMMENTS);
-      const remaining = comments.length - shown.length;
-      const expectedTotal = payload.engagementMetrics?.comments ?? comments.length;
-      const moreCount = Math.max(remaining, expectedTotal - shown.length);
-      const commentLines = [
-        `**คอมเมนต์ล่าสุด (${shown.length} รายการ)**`,
-        ...shown.map((c, idx) => formatCommentLarkBlock(c, idx + 1)),
-      ];
-      if (moreCount > 0) {
-        commentLines.push(`*…และอีก ${moreCount} คอมเมนต์ (ดูเพิ่มที่โพสต์ต้นทาง)*`);
-      }
-      blocks.push(commentLines.join('\n'));
-    }
-  }
-
-  // Keep each card safely under Lark's ~30 KB webhook JSON limit.
-  const MAX_MARKDOWN_BYTES = 12000;
-  const rawChunks = splitBlocksIntoChunks(blocks, MAX_MARKDOWN_BYTES, '\n\n', utf8ByteLength);
-  const totalParts = rawChunks.length;
-  const hasUrl = isSafeHttpUrl(payload.postUrl);
-
-  return rawChunks.map((mdContent, idx) => {
-    const elements: Array<Record<string, unknown>> = [
-      {
+      if (mediaLine) lines.push(`🖼️ ${mediaLine}`);
+      elements.push({
         tag: 'div',
         text: {
           tag: 'lark_md',
-          content: mdContent,
+          content: lines.join('\n'),
         },
-      },
-    ];
+      });
+    }
 
-    if (idx === 0 && imageKeys.length > 0) {
+    if (imageKeys.length > 0) {
       imageKeys.forEach((imgKey, i) => {
         elements.push({
           tag: 'img',
@@ -611,45 +668,98 @@ export function buildLarkCardPayloads(
       });
     }
 
-    if (hasUrl) {
+    const comments = Array.isArray(payload.comments) ? payload.comments : [];
+    if (comments.length > 0) {
+      const shown = comments.slice(0, MAX_ALERT_COMMENTS);
+      const remaining = comments.length - shown.length;
+      const expectedTotal = payload.engagementMetrics?.comments ?? comments.length;
+      const moreCount = Math.max(remaining, expectedTotal - shown.length);
+      const commentLines = [
+        `<font color='purple'>**💬 คอมเมนต์ล่าสุด (${shown.length} รายการ)**</font>`,
+        ...shown.map((c, idx) => {
+          const author = escMd((c.authorName || 'ไม่ระบุชื่อ').trim());
+          const timeStr = formatThaiTimestamp(c.createdAt);
+          const commentPreview = escMd(formatCommentPreviewText(c));
+          return `**${idx + 1}. ${author}**${timeStr ? ` <font color='grey'>· ${escMd(timeStr)}</font>` : ''}\n${commentPreview}`;
+        }),
+      ];
+      if (moreCount > 0) {
+        commentLines.push(`<font color='grey'>*…และอีก ${moreCount} คอมเมนต์ (กดดูเพิ่มเติมที่โพสต์ต้นทาง)*</font>`);
+      }
+      elements.push({ tag: 'hr' });
       elements.push({
-        tag: 'action',
-        actions: [
-          {
-            tag: 'button',
-            text: { tag: 'plain_text', content: 'ดูโพสต์ต้นทาง' },
-            type: 'primary',
-            url: payload.postUrl!.trim(),
-          },
-        ],
+        tag: 'div',
+        text: {
+          tag: 'lark_md',
+          content: commentLines.join('\n\n'),
+        },
       });
     }
-
-    const title =
-      totalParts > 1
-        ? `G-PLUS Alert: ${triggerLabel} (ส่วน ${idx + 1}/${totalParts})`
-        : `G-PLUS Alert: ${triggerLabel}`;
-
-    const cardPayload: Record<string, unknown> = {
-      msg_type: 'interactive',
-      card: {
-        config: { wide_screen_mode: true },
-        header: {
-          title: { tag: 'plain_text', content: title },
-          template: headerTemplate,
-        },
-        elements,
+  } else {
+    // Pipeline failure: clean, crisp error card
+    elements.push({
+      tag: 'div',
+      text: {
+        tag: 'lark_md',
+        content: `<font color='grey'>📌 กลุ่ม/เพจ</font>\n**${escMd(payload.groupName)}**\n\n<font color='red'>**รายละเอียดข้อผิดพลาด**</font>\n${escMd(payload.summary.trim())}`,
       },
-    };
+    });
+  }
 
-    if (signingSecret) {
-      const { timestamp, sign } = buildLarkSignature(signingSecret);
-      cardPayload.timestamp = timestamp;
-      cardPayload.sign = sign;
-    }
+  if (isSafeHttpUrl(payload.postUrl)) {
+    elements.push({
+      tag: 'action',
+      actions: [
+        {
+          tag: 'button',
+          text: { tag: 'plain_text', content: '🔗 เปิดดูโพสต์ต้นทาง' },
+          type: isUrgent ? 'danger' : 'primary',
+          url: payload.postUrl!.trim(),
+        },
+      ],
+    });
+  }
 
-    return cardPayload;
+  const footerBits = ['G-PLUS Monitoring'];
+  if (payload.postId && isPostPayload(payload)) {
+    footerBits.push(`ID: ${payload.postId}`);
+  }
+  elements.push({
+    tag: 'note',
+    elements: [
+      {
+        tag: 'plain_text',
+        content: footerBits.join('  ·  '),
+      },
+    ],
   });
+
+  const subtitleText = truncateText(payload.groupName, 80);
+  const cardPayload: Record<string, unknown> = {
+    msg_type: 'interactive',
+    card: {
+      config: { wide_screen_mode: true },
+      header: {
+        title: {
+          tag: 'plain_text',
+          content: `${emoji} G-PLUS · ${triggerTitleTh}`,
+        },
+        ...(isPostPayload(payload) && subtitleText
+          ? { subtitle: { tag: 'plain_text', content: subtitleText } }
+          : {}),
+        template: headerTemplate,
+      },
+      elements,
+    },
+  };
+
+  if (signingSecret) {
+    const { timestamp, sign } = buildLarkSignature(signingSecret);
+    cardPayload.timestamp = timestamp;
+    cardPayload.sign = sign;
+  }
+
+  return [cardPayload];
 }
 
 async function sendSingleRequestWithRetry(
@@ -781,6 +891,7 @@ async function sendToChannelWithRetry(
       }));
     }
   } else if (channel.channelType === 'slack') {
+    const accentColor = getSlackAccentColor(payload.triggerType);
     const textChunks = splitTextWithPartHeaders(fullText, 3000);
     textChunks.forEach((chunk, idx) => {
       const blocks: Array<Record<string, unknown>> = [
@@ -800,7 +911,10 @@ async function sendToChannelWithRetry(
       }
       requestBuilders.push(() => ({
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: chunk, blocks }),
+        body: JSON.stringify({
+          text: chunk,
+          attachments: [{ color: accentColor, blocks }],
+        }),
       }));
     });
   } else if (channel.channelType === 'lark') {
