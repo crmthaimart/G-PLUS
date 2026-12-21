@@ -52,7 +52,7 @@ export function getExtensionFiles(
     {
       manifest_version: 3,
       name: 'G-PLUS Facebook Group Collector',
-      version: '2.2.8',
+      version: '2.2.9',
       description:
         'ดึงโพสต์ โพสต์ขาย คอมเมนต์ รูปภาพจริง สติกเกอร์จริง และคำตอบย่อยครบทุกกลุ่มและเพจ พร้อมระบบตรวจสอบความครบถ้วนของโพสต์และคอมเมนต์อัตโนมัติ',
       permissions: ['storage', 'alarms', 'tabs', 'scripting', 'windows'],
@@ -62,7 +62,7 @@ export function getExtensionFiles(
       },
       action: {
         default_popup: 'popup.html',
-        default_title: 'G-PLUS Collector v2.2.8',
+        default_title: 'G-PLUS Collector v2.2.9',
       },
       content_scripts: [
         {
@@ -86,7 +86,7 @@ export function getExtensionFiles(
     2
   );
 
-  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.8)
+  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.9)
 const DEFAULT_CONFIG = {
   serverUrl: ${JSON.stringify(cleanOrigin)},
   extensionToken: ${JSON.stringify(extensionToken)},
@@ -728,7 +728,7 @@ async function fetchViaOpenTabFrame(cfg, apiPath, options) {
   }
   if (sawTokenMismatch) {
     const tokenErr = new Error(
-      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.8 ใหม่'
+      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.9 ใหม่'
     );
     tokenErr.isHttpClientError = true;
     throw tokenErr;
@@ -828,7 +828,7 @@ async function isTabAlive(tabId) {
 async function ensureContentScript(tabId) {
   const check = await chrome.scripting.executeScript({
     target: { tabId },
-    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.8'
+    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.9'
   });
   const ready = check && check[0] && check[0].result;
   if (!ready) {
@@ -1400,12 +1400,18 @@ function formatDeepPostDiagnostic(diag) {
 async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
   throwIfAborted(shouldAbort);
   if (!isDeepFetchablePostUrl(post.postUrl)) return null;
+  let targetNavUrl = post.postUrl;
+  // Prefer full Group post permalink over single-photo theater when set=gm.<id> identifies the owning post
+  const gmMatch = String(post.postUrl || '').match(/[?&]set=gm\\.(\\d{6,})/i);
+  if (gmMatch && gmMatch[1] && post.groupId && /^[A-Za-z0-9._-]+$/.test(String(post.groupId)) && /\\/photo(?:\\.php)?/i.test(String(post.postUrl || ''))) {
+    targetNavUrl = 'https://www.facebook.com/groups/' + post.groupId + '/posts/' + gmMatch[1] + '/';
+  }
   await navigateTabAndWait(
     tabId,
-    post.postUrl,
+    targetNavUrl,
     22000,
     {
-      expectedIds: [post.postId].filter(Boolean)
+      expectedIds: [post.postId, gmMatch && gmMatch[1]].filter(Boolean)
     },
     shouldAbort
   );
@@ -1433,7 +1439,8 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
   let noNewScrollSteps = 0;
   let latestStillHasExpandable = false;
   let jiggleRetryCount = 0;
-  const contentSig = cleanSnippetForMatch(post.postContent || '');
+  const rawContentSig = cleanSnippetForMatch(post.postContent || '');
+  const contentSig = rawContentSig === '(โพสต์รูปภาพ/สื่อ)' ? '' : rawContentSig;
 
   function cleanSnippetForMatch(s) {
     return String(s || '')
@@ -1442,7 +1449,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
       .slice(0, 36);
   }
 
-  const targetPidForPage = extractPostIdFromUrl(post.postUrl) || post.postId || '';
+  const targetPidForPage = (gmMatch && gmMatch[1]) || extractPostIdFromUrl(post.postUrl) || post.postId || '';
 
   for (let scrollStep = 0; scrollStep < 220; scrollStep++) {
     throwIfAborted(shouldAbort);
@@ -1471,12 +1478,12 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
 
     const extracted = (results && results[0] && results[0].result) || { url: '', posts: [] };
     const extPosts = extracted.posts || [];
-    const targetPid = extractPostIdFromUrl(post.postUrl) || post.postId;
+    const targetPid = (gmMatch && gmMatch[1]) || extractPostIdFromUrl(post.postUrl) || post.postId;
     const isRightPage = urlMatchesNavigationTarget(
       extracted.url || '',
       '',
-      post.postUrl,
-      [post.postId],
+      targetNavUrl,
+      [post.postId, gmMatch && gmMatch[1]].filter(Boolean),
       [],
       true
     );
@@ -1499,7 +1506,10 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
         const fComments = Number(found.engagementMetrics.comments) || 0;
         const fShares = Number(found.engagementMetrics.shares) || 0;
         deepLikes = deepLikes === null ? fLikes : Math.max(deepLikes, fLikes);
-        deepComments = deepComments === null ? fComments : Math.max(deepComments, fComments);
+        // Ignore transient 0 comment count on initial unhydrated steps so feed-known comment counts aren't wiped prematurely
+        if (fComments > 0 || scrollStep >= 2) {
+          deepComments = deepComments === null ? fComments : Math.max(deepComments, fComments);
+        }
         deepShares = deepShares === null ? fShares : Math.max(deepShares, fShares);
       }
 
@@ -1510,6 +1520,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
         nextPrec > prevPrec ||
         (nextPrec === prevPrec && found.hasParsedTimestamp && nextPrec >= 2);
 
+      const fallbackKnownCmt = bestPost.engagementMetrics ? Number(bestPost.engagementMetrics.comments) || 0 : 0;
       bestPost = {
         ...bestPost,
         groupId: post.groupId,
@@ -1530,7 +1541,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
         engagementMetrics: {
           likes: deepLikes !== null ? deepLikes : (bestPost.engagementMetrics?.likes || 0),
           comments: Math.max(
-            deepComments !== null ? deepComments : 0,
+            deepComments !== null ? deepComments : fallbackKnownCmt,
             bestCommentsMap.size
           ),
           shares: deepShares !== null ? deepShares : (bestPost.engagementMetrics?.shares || 0)
@@ -1796,7 +1807,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
     groupName: post.groupName,
     replaceAssets: true,
     hasUnexpandedComments: stillHasUnexpanded || (finalExpected > 0 && bestCommentsMap.size < finalExpected),
-    deepSyncedVersion: isExhausted ? '2.2.8' : null,
+    deepSyncedVersion: isExhausted ? '2.2.9' : null,
     deepSyncedCommentCount: isExhausted ? finalExpected : null,
     metricsVerified: true,
     engagementMetrics: {
@@ -2168,12 +2179,16 @@ async function scrapeTabHistory(
       }
 
       if (p.postId && !String(p.postId).startsWith('fb_') && !collectedMap.has(p.postId)) {
+        const pContentHead = String(p.postContent || '').trim().slice(0, 80);
+        const pFirstMedia = (p.mediaUrls && p.mediaUrls[0]) || '';
+        const isRealText = pContentHead.length >= 16 && pContentHead !== '(โพสต์รูปภาพ/สื่อ)';
         for (const [k, v] of collectedMap.entries()) {
-          if (
-            String(k).startsWith('fb_') &&
-            (v.postContent || '').slice(0, 80) === (p.postContent || '').slice(0, 80) &&
-            (v.postContent || '').length > 10
-          ) {
+          if (!String(k).startsWith('fb_')) continue;
+          const vContentHead = String(v.postContent || '').trim().slice(0, 80);
+          const vFirstMedia = (v.mediaUrls && v.mediaUrls[0]) || '';
+          const matchedByText = isRealText && vContentHead === pContentHead;
+          const matchedByMedia = !isRealText && pFirstMedia && vFirstMedia === pFirstMedia && v.authorName === p.authorName;
+          if (matchedByText || matchedByMedia) {
             collectedMap.delete(k);
             collectedMap.set(p.postId, { ...v, postId: p.postId, postUrl: p.postUrl || v.postUrl });
             break;
@@ -2404,11 +2419,11 @@ async function scrapeTabHistory(
         reconciled.comments.every((c) => {
           const cid = String((c && c.commentId) || '');
           if (!cid || cid.startsWith('cmt_')) return false;
-          if (/^r_[a-z0-9]+$/i.test(cid) && !/^r_\d+$/i.test(cid)) return false;
+          if (/^r_[a-z0-9]+$/i.test(cid) && !/^r_\\d+$/i.test(cid)) return false;
           return true;
         });
       if (expected > 0 && expected <= 3 && captured >= expected && !reconciled.hasUnexpandedComments && allRealIds) {
-        reconciled.deepSyncedVersion = '2.2.8';
+        reconciled.deepSyncedVersion = '2.2.9';
         reconciled.deepSyncedCommentCount = expected;
       } else if (expected > 0 || reconciled.hasUnexpandedComments || !allRealIds) {
         reconciled.deepSyncedVersion = null;
@@ -2421,7 +2436,7 @@ async function scrapeTabHistory(
   const isServerPostAlreadyDeepSynced = (srv, srvCommentsCount, srvCaptured, feedHasUnexpanded = false) => {
     if (!srv || feedHasUnexpanded || srv.hasUnexpandedComments) return false;
     const ver = srv.deepSyncedVersion;
-    if (ver === '2.2.8') {
+    if (ver === '2.2.9') {
       if (srvCaptured >= srvCommentsCount) return true;
       if (
         srvCaptured > 0 &&
@@ -2528,7 +2543,7 @@ async function scrapeTabHistory(
       throw new Error(
         'ตรวจพบโพสต์บนหน้า Facebook (' +
           visibleDomPosts +
-          ' รายการ) แต่ระบบดึงโพสต์ไม่สำเร็จ กรุณารีโหลด Extension v2.2.8 และลองใหม่'
+          ' รายการ) แต่ระบบดึงโพสต์ไม่สำเร็จ กรุณารีโหลด Extension v2.2.9 และลองใหม่'
       );
     }
 
@@ -2620,7 +2635,21 @@ async function scrapeTabHistory(
           return false;
         }
 
-        if (expected > 0 && capturedFeed >= expected && !p.hasUnexpandedComments) {
+        const allFeedRealIds =
+          Array.isArray(p.comments) &&
+          p.comments.every((c) => {
+            const cid = String((c && c.commentId) || '');
+            if (!cid || cid.startsWith('cmt_')) return false;
+            if (/^r_[a-z0-9]+$/i.test(cid) && !/^r_\\d+$/i.test(cid)) return false;
+            return true;
+          });
+        if (
+          expected > 0 &&
+          expected <= 3 &&
+          capturedFeed >= expected &&
+          !p.hasUnexpandedComments &&
+          allFeedRealIds
+        ) {
           feedCompleteIds.add(p.postId);
           return false;
         }
@@ -3112,7 +3141,7 @@ async function runDeepCommentPool(cfg, deepTasks, scraperSession, shouldAbort = 
             });
           }
           const entry = groupBuffers.get(bufKey);
-          if (reconciled.deepSyncedVersion === '2.2.8' && !reconciled.hasUnexpandedComments) {
+          if (reconciled.deepSyncedVersion === '2.2.9' && !reconciled.hasUnexpandedComments) {
             verifiedCompleteCount++;
             entry.verifiedCount++;
           } else {
@@ -3978,7 +4007,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         sendResponse({
           ok: true,
-          version: '2.2.8',
+          version: '2.2.9',
           serverUrl: cfg.serverUrl || '',
           hasToken: Boolean(tokenStr),
           tokenTail,
@@ -4019,7 +4048,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.8
+  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.9
 (function () {
   function hashId(str) {
     let h1 = 0xdeadbeef ^ str.length;
@@ -4568,7 +4597,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const aria = (el.getAttribute('aria-label') || '').trim();
     if (
       aria &&
-      /^(?:ความคิดเห็น(?:จาก|ของ|โดย)|ความเห็น(?:จาก|ของ|โดย)|คอมเมนต์(?:จาก|ของ|โดย)|แสดงความคิดเห็น(?:โดย|จาก)|แสดงความเห็น(?:โดย|จาก)|การตอบกลับ(?:จาก|ของ|โดย|ต่อ)|ความเห็นตอบกลับ|ข้อความตอบกลับ(?:จาก|ของ|โดย|ต่อ)|รายการตอบกลับ(?:จาก|ของ|โดย|ต่อ)|ตอบกลับ(?:จาก|ของ|โดย|ต่อ|ความคิดเห็น)|Comment by|Comment from|Reply by|Reply from|Reply to)|(?:ความคิดเห็นจาก|ความคิดเห็นของ|ความคิดเห็นโดย|ความเห็นจาก|ความเห็นของ|ความเห็นโดย|คอมเมนต์ของ|คอมเมนต์จาก|การตอบกลับจาก|การตอบกลับของ|การตอบกลับโดย|ความเห็นตอบกลับ|ข้อความตอบกลับจาก|ข้อความตอบกลับของ|ข้อความตอบกลับโดย|รายการตอบกลับจาก|รายการตอบกลับของ|รายการตอบกลับโดย|ตอบกลับของ|ตอบกลับจาก|ตอบกลับโดย|ตอบกลับต่อ|ตอบกลับความคิดเห็น|ได้ตอบกลับ|Comment by|Reply by|Reply to)/i.test(
+      /^(?:ความคิดเห็น(?:จาก|ของ|โดย)|ความเห็น(?:จาก|ของ|โดย)|คอมเมนต์(?:จาก|ของ|โดย)|คำตอบ(?:จาก|ของ|โดย|ต่อ)|แสดงความคิดเห็น(?:โดย|จาก)|แสดงความเห็น(?:โดย|จาก)|การตอบกลับ(?:จาก|ของ|โดย|ต่อ)|ความเห็นตอบกลับ|ข้อความตอบกลับ(?:จาก|ของ|โดย|ต่อ)|รายการตอบกลับ(?:จาก|ของ|โดย|ต่อ)|ตอบกลับ(?:จาก|ของ|โดย|ต่อ|ความคิดเห็น)|Comment by|Comment from|Reply by|Reply from|Reply to)|(?:ความคิดเห็นจาก|ความคิดเห็นของ|ความคิดเห็นโดย|ความเห็นจาก|ความเห็นของ|ความเห็นโดย|คอมเมนต์ของ|คอมเมนต์จาก|คอมเมนต์โดย|คำตอบจาก|คำตอบของ|คำตอบโดย|การตอบกลับจาก|การตอบกลับของ|การตอบกลับโดย|ความเห็นตอบกลับ|ข้อความตอบกลับจาก|ข้อความตอบกลับของ|ข้อความตอบกลับโดย|รายการตอบกลับจาก|รายการตอบกลับของ|รายการตอบกลับโดย|ตอบกลับของ|ตอบกลับจาก|ตอบกลับโดย|ตอบกลับต่อ|ตอบกลับความคิดเห็น|ได้ตอบกลับ|Comment by|Reply by|Reply to)/i.test(
         aria
       )
     ) {
@@ -4826,7 +4855,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const seen = new Set();
     const candidates = Array.from(
       postRoot.querySelectorAll(
-        '[role="article"], [role="listitem"], [aria-label*="ความคิดเห็น"], [aria-label*="ความเห็น"], [aria-label*="คอมเมนต์"], [aria-label*="การตอบกลับ"], [aria-label*="ข้อความตอบกลับ"], [aria-label*="รายการตอบกลับ"], [aria-label*="ตอบกลับ"], [aria-label*="Comment by"], [aria-label*="Comment from"], [aria-label*="Reply by"], [aria-label*="Reply to"], [aria-label*="Reply from"]'
+        '[role="article"], [role="listitem"], [aria-label*="ความคิดเห็น"], [aria-label*="ความเห็น"], [aria-label*="คอมเมนต์"], [aria-label*="คำตอบจาก"], [aria-label*="คำตอบของ"], [aria-label*="คำตอบโดย"], [aria-label*="การตอบกลับ"], [aria-label*="ข้อความตอบกลับ"], [aria-label*="รายการตอบกลับ"], [aria-label*="ตอบกลับ"], [aria-label*="Comment by"], [aria-label*="Comment from"], [aria-label*="Reply by"], [aria-label*="Reply to"], [aria-label*="Reply from"]'
       )
     );
     for (const el of candidates) {
@@ -6015,7 +6044,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const smallPopoverDlgs = Array.from(document.querySelectorAll('[role="dialog"]')).filter((dlg) => {
       if (!dlg.getBoundingClientRect) return false;
       const r = dlg.getBoundingClientRect();
-      return r.height > 20 && r.height < 640 && r.width < 600;
+      return r.height > 20 && r.height < 760 && r.width < 800;
     });
     const popoverItems = [];
     for (const dlg of smallPopoverDlgs) {
@@ -6035,7 +6064,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     );
     for (const mi of menuItems) {
       const txt = readSpacedDomText(mi);
-      if (!/^(?:โพสต์ใหม่|ล่าสุด|New posts|Recent posts|Chronological)(?:\\s|$)/i.test(txt)) continue;
+      if (!/^(?:(?:แสดง|เลือก)\\s*)?(?:โพสต์ใหม่(?:ล่าสุด)?|โพสต์ล่าสุด|ใหม่ล่าสุด|ล่าสุด|เรียงตามเวลา|เรียงจากใหม่ไปเก่า|New posts|Newest(?:\\s+posts)?|Recent posts|Most recent|Chronological)(?:\\s|$)/i.test(txt)) continue;
       if (mi.dataset && mi.dataset.gplusFeedSorted === '1') return false;
       if (!isElementVisible(mi)) continue;
       const alreadyChecked =
@@ -6061,8 +6090,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const txt = readSpacedDomText(btn) || cleanTimeText(btn.getAttribute('aria-label') || '');
       if (
         !txt ||
-        txt.length > 80 ||
-        !/(?:^|\\s)(?:ที่เกี่ยวข้องมากที่สุด|เกี่ยวข้องมากที่สุด|ความเคลื่อนไหวล่าสุด|กิจกรรมล่าสุด|โพสต์ยอดนิยม|Most relevant(?:\\s+comments)?|Recent activity|New activity|Top posts|Relevant)(?:\\s*[▾▼])?(?:\\s*(?:ค่าเริ่มต้น|แสดง.*))?$/i.test(
+        txt.length > 100 ||
+        !/(?:^|\\s)(?:(?:จัดเรียงตาม|เรียงลำดับตาม|เรียงตาม|Sort\\s+by)\\s*[:：]?\\s*)?(?:ที่เกี่ยวข้องมากที่สุด|เกี่ยวข้องมากที่สุด|ความเคลื่อนไหวล่าสุด|กิจกรรมล่าสุด|คอมเมนต์ล่าสุด|โพสต์ยอดนิยม|โพสต์เด่น|Most relevant(?:\\s+comments)?|Recent activity|Most recent activity|New activity|Top posts|Featured|Relevant)(?:\\s*[▾▼])?(?:\\s*(?:ค่าเริ่มต้น|แสดง.*))?$/i.test(
           txt
         )
       ) {
@@ -7608,7 +7637,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         comments.every((c) => {
           const cid = String((c && c.commentId) || '');
           if (!cid || cid.startsWith('cmt_')) return false;
-          if (/^r_[a-z0-9]+$/i.test(cid) && !/^r_\d+$/i.test(cid)) return false;
+          if (/^r_[a-z0-9]+$/i.test(cid) && !/^r_\\d+$/i.test(cid)) return false;
           return true;
         });
       const isPostCmtComplete =
@@ -7634,7 +7663,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         timestampPrecision: ts.precision,
         hasUnexpandedComments: metrics.hasUnexpandedComments || commentCount > comments.length,
         metricsVerified: true,
-        deepSyncedVersion: isPostCmtComplete ? '2.2.8' : null,
+        deepSyncedVersion: isPostCmtComplete ? '2.2.9' : null,
         deepSyncedCommentCount: isPostCmtComplete ? commentCount : null,
         feedOrder: domIdx,
         isPinned,
@@ -7847,7 +7876,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     };
   }
 
-  window.__gplusVersion = '2.2.8';
+  window.__gplusVersion = '2.2.9';
   window.__gplusHoverHydrate = hoverHydrateMetadata;
   window.__gplusEnsureNewestFeedSort = ensureNewestFeedSort;
   window.__gplusExpandComments = expandComments;
@@ -7901,7 +7930,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>G-PLUS Collector v2.2.8</h1>
+  <h1>G-PLUS Collector v2.2.9</h1>
   <p>ดึงโพสต์ โพสต์ขาย คอมเมนต์ รูปภาพ สติกเกอร์ และคำตอบย่อยครบทุกกลุ่มและเพจ (ตั้งค่าจำนวนจอเบื้องหลังได้ 1-15 จอ · ปิดจอเดิมอัตโนมัติ · ตรวจสอบความครบอัตโนมัติ)</p>
 
   <label>G-PLUS Server URL</label>
@@ -7960,7 +7989,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     <button id="syncAllBtn" class="secondary">ซิงค์ทุกกลุ่มที่เปิดใช้งาน</button>
   </div>
 
-  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.8</div>
+  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.9</div>
   <div id="meta" class="meta"></div>
   <script src="popup.js"></script>
 </body>
@@ -7980,7 +8009,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   function renderMeta(cfg) {
     const parts = [];
     const wCount = Math.max(1, Math.min(15, Math.round(Number(cfg.scraperWindowCount) || ${defaultWindowCount})));
-    parts.push('v2.2.8 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน' : 'ปิด'));
+    parts.push('v2.2.9 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน' : 'ปิด'));
     if (cfg.lastSyncAt) {
       parts.push('ล่าสุด: ' + new Date(cfg.lastSyncAt).toLocaleString('th-TH'));
     }
@@ -8094,7 +8123,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.8)
+  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.9)
 (function () {
   if (
     window.location.hostname === 'aistudio.google.com' &&
@@ -8218,7 +8247,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (!chrome.runtime.lastError && diag && diag.ok) {
             emitBridgePayload({
               connected: true,
-              version: diag.version || '2.2.8',
+              version: diag.version || '2.2.9',
               serverUrl: diag.serverUrl || null,
               hasToken: Boolean(diag.hasToken),
               tokenTail: diag.tokenTail || null,
@@ -8252,7 +8281,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             .then((state) => {
               emitBridgePayload({
                 connected: true,
-                version: '2.2.8',
+                version: '2.2.9',
                 serverUrl: state.serverUrl || null,
                 syncState: state.syncState || 'idle',
                 syncProgress: state.syncProgress || '',
@@ -8539,19 +8568,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'manifest.json',
       language: 'json',
-      description: 'Manifest V3 permission and content-script configuration (v2.2.8)',
+      description: 'Manifest V3 permission and content-script configuration (v2.2.9)',
       content: manifestJson,
     },
     {
       filename: 'background.js',
       language: 'javascript',
-      description: 'Auto-Sync v2.2.8 with post/comment completeness audits, multi-pass recovery, safe tab reload navigation, and configurable 1-15 concurrent windows',
+      description: 'Auto-Sync v2.2.9 with post/comment completeness audits, multi-pass recovery, safe tab reload navigation, and configurable 1-15 concurrent windows',
       content: backgroundJs,
     },
     {
       filename: 'content.js',
       language: 'javascript',
-      description: 'v2.2.8 Facebook DOM extractor with private-group post fix, unhydrated nested reply capture, portal menu reuse cooldown, and completeness verification',
+      description: 'v2.2.9 Facebook DOM extractor with private-group post fix, unhydrated nested reply capture, portal menu reuse cooldown, and completeness verification',
       content: contentJs,
     },
     {
@@ -8569,7 +8598,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'bridge.js',
       language: 'javascript',
-      description: 'Web-to-Extension command bridge forwarding active filters, window count & automatic token synchronization (v2.2.8)',
+      description: 'Web-to-Extension command bridge forwarding active filters, window count & automatic token synchronization (v2.2.9)',
       content: bridgeJs,
     },
   ];
