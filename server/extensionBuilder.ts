@@ -52,7 +52,7 @@ export function getExtensionFiles(
     {
       manifest_version: 3,
       name: 'G-PLUS Facebook Group Collector',
-      version: '2.2.9',
+      version: '2.2.10',
       description:
         'ดึงโพสต์ โพสต์ขาย คอมเมนต์ รูปภาพจริง สติกเกอร์จริง และคำตอบย่อยครบทุกกลุ่มและเพจ พร้อมระบบตรวจสอบความครบถ้วนของโพสต์และคอมเมนต์อัตโนมัติ',
       permissions: ['storage', 'alarms', 'tabs', 'scripting', 'windows'],
@@ -62,7 +62,7 @@ export function getExtensionFiles(
       },
       action: {
         default_popup: 'popup.html',
-        default_title: 'G-PLUS Collector v2.2.9',
+        default_title: 'G-PLUS Collector v2.2.10',
       },
       content_scripts: [
         {
@@ -86,7 +86,7 @@ export function getExtensionFiles(
     2
   );
 
-  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.9)
+  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.10)
 const DEFAULT_CONFIG = {
   serverUrl: ${JSON.stringify(cleanOrigin)},
   extensionToken: ${JSON.stringify(extensionToken)},
@@ -104,6 +104,9 @@ let activeSyncPromise = Promise.resolve();
 let lastBridgeAtMs = 0;
 const ownedSessionWindowIds = new Set();
 const ownedSessionTabIds = new Set();
+const manualCommentWindowIds = new Set();
+const manualCommentTabIds = new Set();
+const activeManualPostTasks = new Map();
 
 function isRunAborted(runId) {
   return Boolean(runId && runId !== activeSyncRunId);
@@ -143,6 +146,73 @@ async function registerOwnedScraperHandles(winIds = [], tabIds = []) {
     }
   } catch (_e) {}
   await persistOwnedScraperHandles();
+}
+
+async function persistManualScraperHandles() {
+  try {
+    await chrome.storage.local.set({
+      manualScraperWindowIds: Array.from(manualCommentWindowIds),
+      manualScraperTabIds: Array.from(manualCommentTabIds)
+    });
+  } catch (_e) {}
+}
+
+async function registerManualScraperHandles(winIds = [], tabIds = []) {
+  for (const wid of winIds) {
+    if (typeof wid === 'number' && wid > 0) manualCommentWindowIds.add(wid);
+  }
+  for (const tid of tabIds) {
+    if (typeof tid === 'number' && tid > 0) manualCommentTabIds.add(tid);
+  }
+  try {
+    const stored = await chrome.storage.local.get(['manualScraperWindowIds', 'manualScraperTabIds']);
+    for (const wid of Array.isArray(stored.manualScraperWindowIds) ? stored.manualScraperWindowIds : []) {
+      if (typeof wid === 'number' && wid > 0) manualCommentWindowIds.add(wid);
+    }
+    for (const tid of Array.isArray(stored.manualScraperTabIds) ? stored.manualScraperTabIds : []) {
+      if (typeof tid === 'number' && tid > 0) manualCommentTabIds.add(tid);
+    }
+  } catch (_e) {}
+  await persistManualScraperHandles();
+}
+
+async function cleanupManualScraperHandles(winIds = [], tabIds = []) {
+  const closeWinIds = new Set();
+  const closeTabIds = new Set();
+  for (const wid of winIds || []) {
+    if (typeof wid === 'number' && wid > 0) closeWinIds.add(wid);
+  }
+  for (const tid of tabIds || []) {
+    if (typeof tid === 'number' && tid > 0) closeTabIds.add(tid);
+  }
+  await Promise.all(
+    Array.from(closeWinIds).map(async (wid) => {
+      await chrome.windows.remove(wid).catch(() => {});
+      manualCommentWindowIds.delete(wid);
+    })
+  );
+  await Promise.all(
+    Array.from(closeTabIds).map(async (tid) => {
+      await chrome.tabs.remove(tid).catch(() => {});
+      manualCommentTabIds.delete(tid);
+    })
+  );
+  await persistManualScraperHandles();
+}
+
+function buildManualCommentProgressText() {
+  const entries = Array.from(activeManualPostTasks.values());
+  if (entries.length === 0) return '';
+  if (entries.length === 1) {
+    return entries[0].progress || ('แยกจอดึงคอมเมนต์ "' + (entries[0].label || 'Facebook') + '"...');
+  }
+  const latest = entries[entries.length - 1];
+  return (
+    'แยกจอดึงคอมเมนต์ทำงานอยู่ ' +
+    entries.length +
+    ' จอ · ล่าสุด: ' +
+    (latest.progress || latest.label || 'Facebook')
+  );
 }
 
 function isLegacyOrphanedScraperPopup(win, protectedTabIds = null, protectedWindowIds = null) {
@@ -193,15 +263,28 @@ async function cleanupAllOwnedScraperSessions(extraWinIds = [], extraTabIds = []
     if (typeof tid === 'number' && tid > 0) tabIdsToClose.add(tid);
   }
 
-  const protectedTabIds = new Set();
+  const protectedTabIds = new Set(manualCommentTabIds);
+  const protectedWindowIds = new Set(manualCommentWindowIds);
   if (scanOrphans) {
     try {
-      const stored = await chrome.storage.local.get(['ownedScraperWindowIds', 'ownedScraperTabIds', 'bridgeTabId']);
+      const stored = await chrome.storage.local.get([
+        'ownedScraperWindowIds',
+        'ownedScraperTabIds',
+        'manualScraperWindowIds',
+        'manualScraperTabIds',
+        'bridgeTabId'
+      ]);
       if (typeof stored.bridgeTabId === 'number' && stored.bridgeTabId > 0) {
         protectedTabIds.add(stored.bridgeTabId);
       }
+      for (const wid of Array.isArray(stored.manualScraperWindowIds) ? stored.manualScraperWindowIds : []) {
+        if (typeof wid === 'number' && wid > 0) protectedWindowIds.add(wid);
+      }
+      for (const tid of Array.isArray(stored.manualScraperTabIds) ? stored.manualScraperTabIds : []) {
+        if (typeof tid === 'number' && tid > 0) protectedTabIds.add(tid);
+      }
       for (const wid of Array.isArray(stored.ownedScraperWindowIds) ? stored.ownedScraperWindowIds : []) {
-        if (typeof wid === 'number' && wid > 0) winIdsToClose.add(wid);
+        if (typeof wid === 'number' && wid > 0 && !protectedWindowIds.has(wid)) winIdsToClose.add(wid);
       }
       for (const tid of Array.isArray(stored.ownedScraperTabIds) ? stored.ownedScraperTabIds : []) {
         if (typeof tid === 'number' && tid > 0 && !protectedTabIds.has(tid)) {
@@ -210,11 +293,18 @@ async function cleanupAllOwnedScraperSessions(extraWinIds = [], extraTabIds = []
       }
     } catch (_e) {}
 
+    for (const wid of protectedWindowIds) {
+      winIdsToClose.delete(wid);
+    }
+    for (const tid of protectedTabIds) {
+      tabIdsToClose.delete(tid);
+    }
+
     try {
       if (chrome.windows && chrome.windows.getAll) {
         const allWins = await chrome.windows.getAll({ populate: true });
         for (const w of allWins || []) {
-          if (w && w.id && isLegacyOrphanedScraperPopup(w, protectedTabIds)) {
+          if (w && w.id && isLegacyOrphanedScraperPopup(w, protectedTabIds, protectedWindowIds)) {
             winIdsToClose.add(w.id);
           }
         }
@@ -244,9 +334,27 @@ async function cleanupAllOwnedScraperSessions(extraWinIds = [], extraTabIds = []
 
 // On MV3 Service Worker startup/restart, clear stale 'running' state AND close any orphaned scraper windows/tabs left behind
 chrome.storage.local
-  .get(['syncState', 'ownedScraperWindowIds', 'ownedScraperTabIds'])
+  .get([
+    'syncState',
+    'ownedScraperWindowIds',
+    'ownedScraperTabIds',
+    'manualScraperWindowIds',
+    'manualScraperTabIds',
+    'manualCommentActiveCount'
+  ])
   .then(async (s) => {
-    if (!isSyncRunning) {
+    if (!isSyncRunning && activeManualPostTasks.size === 0) {
+      const manualWinLeft = Array.isArray(s && s.manualScraperWindowIds) ? s.manualScraperWindowIds : [];
+      const manualTabLeft = Array.isArray(s && s.manualScraperTabIds) ? s.manualScraperTabIds : [];
+      if (manualWinLeft.length > 0 || manualTabLeft.length > 0) {
+        await cleanupManualScraperHandles(manualWinLeft, manualTabLeft);
+        manualCommentWindowIds.clear();
+        manualCommentTabIds.clear();
+        await persistManualScraperHandles();
+      }
+      if ((s && s.manualCommentActiveCount) > 0) {
+        await chrome.storage.local.set({ manualCommentActiveCount: 0, manualCommentProgress: '' });
+      }
       const hasLeftovers =
         (Array.isArray(s && s.ownedScraperWindowIds) && s.ownedScraperWindowIds.length > 0) ||
         (Array.isArray(s && s.ownedScraperTabIds) && s.ownedScraperTabIds.length > 0);
@@ -728,7 +836,7 @@ async function fetchViaOpenTabFrame(cfg, apiPath, options) {
   }
   if (sawTokenMismatch) {
     const tokenErr = new Error(
-      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.9 ใหม่'
+      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.10 ใหม่'
     );
     tokenErr.isHttpClientError = true;
     throw tokenErr;
@@ -828,7 +936,7 @@ async function isTabAlive(tabId) {
 async function ensureContentScript(tabId) {
   const check = await chrome.scripting.executeScript({
     target: { tabId },
-    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.9'
+    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.10'
   });
   const ready = check && check[0] && check[0].result;
   if (!ready) {
@@ -1807,7 +1915,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
     groupName: post.groupName,
     replaceAssets: true,
     hasUnexpandedComments: stillHasUnexpanded || (finalExpected > 0 && bestCommentsMap.size < finalExpected),
-    deepSyncedVersion: isExhausted ? '2.2.9' : null,
+    deepSyncedVersion: isExhausted ? '2.2.10' : null,
     deepSyncedCommentCount: isExhausted ? finalExpected : null,
     metricsVerified: true,
     engagementMetrics: {
@@ -2423,7 +2531,7 @@ async function scrapeTabHistory(
           return true;
         });
       if (expected > 0 && expected <= 3 && captured >= expected && !reconciled.hasUnexpandedComments && allRealIds) {
-        reconciled.deepSyncedVersion = '2.2.9';
+        reconciled.deepSyncedVersion = '2.2.10';
         reconciled.deepSyncedCommentCount = expected;
       } else if (expected > 0 || reconciled.hasUnexpandedComments || !allRealIds) {
         reconciled.deepSyncedVersion = null;
@@ -2436,7 +2544,7 @@ async function scrapeTabHistory(
   const isServerPostAlreadyDeepSynced = (srv, srvCommentsCount, srvCaptured, feedHasUnexpanded = false) => {
     if (!srv || feedHasUnexpanded || srv.hasUnexpandedComments) return false;
     const ver = srv.deepSyncedVersion;
-    if (ver === '2.2.9') {
+    if (ver === '2.2.10') {
       if (srvCaptured >= srvCommentsCount) return true;
       if (
         srvCaptured > 0 &&
@@ -2543,7 +2651,7 @@ async function scrapeTabHistory(
       throw new Error(
         'ตรวจพบโพสต์บนหน้า Facebook (' +
           visibleDomPosts +
-          ' รายการ) แต่ระบบดึงโพสต์ไม่สำเร็จ กรุณารีโหลด Extension v2.2.9 และลองใหม่'
+          ' รายการ) แต่ระบบดึงโพสต์ไม่สำเร็จ กรุณารีโหลด Extension v2.2.10 และลองใหม่'
       );
     }
 
@@ -2763,7 +2871,23 @@ async function createScraperTabSession(
   maxWindows = 3,
   options = {}
 ) {
-  const shouldCleanupExisting = !options || options.cleanupExisting !== false;
+  const isManualLane = Boolean(options && options.manualLane);
+  const shouldCleanupExisting = !isManualLane && (!options || options.cleanupExisting !== false);
+  const windowOffsetIndex =
+    options && typeof options.windowOffsetIndex === 'number' ? Math.max(0, options.windowOffsetIndex) : 0;
+  const registerHandles = (winIds, tabIds) =>
+    isManualLane
+      ? registerManualScraperHandles(winIds, tabIds)
+      : registerOwnedScraperHandles(winIds, tabIds);
+  const untrackHandle = (wid, tid) => {
+    if (isManualLane) {
+      if (wid) manualCommentWindowIds.delete(wid);
+      if (tid) manualCommentTabIds.delete(tid);
+    } else {
+      if (wid) ownedSessionWindowIds.delete(wid);
+      if (tid) ownedSessionTabIds.delete(tid);
+    }
+  };
   if (shouldCleanupExisting) {
     await cleanupAllOwnedScraperSessions();
   }
@@ -2796,6 +2920,8 @@ async function createScraperTabSession(
   const spawnBackgroundWindowSlot = async (slotIdx, url, deferRegister = false) => {
     throwIfAborted(shouldAbort);
     const safeIdx = Math.max(0, slotIdx);
+    const baseLeft = isManualLane ? 460 + (windowOffsetIndex % 4) * 44 : 24;
+    const baseTop = isManualLane ? 64 + (windowOffsetIndex % 4) * 38 : 24;
     const cascadeX = (safeIdx % 5) * 28;
     const cascadeY = (Math.floor(safeIdx / 5) % 3) * 28;
     const targetUrl = url || 'about:blank';
@@ -2805,17 +2931,17 @@ async function createScraperTabSession(
         {
           url: targetUrl,
           focused: false,
-          width: 960,
-          height: 700,
-          left: 24 + cascadeX,
-          top: 24 + cascadeY,
+          width: isManualLane ? 920 : 960,
+          height: isManualLane ? 680 : 700,
+          left: baseLeft + cascadeX,
+          top: baseTop + cascadeY,
           type: 'popup'
         },
         {
           url: targetUrl,
           focused: false,
-          width: 960,
-          height: 700,
+          width: isManualLane ? 920 : 960,
+          height: isManualLane ? 680 : 700,
           type: 'popup'
         },
         {
@@ -2838,13 +2964,12 @@ async function createScraperTabSession(
             ownedWindowIds.push(win.id);
             allTabIds.push(tab.id);
             if (!deferRegister) {
-              await registerOwnedScraperHandles([win.id], [tab.id]);
+              await registerHandles([win.id], [tab.id]);
             }
             if (shouldAbort && shouldAbort()) {
               await chrome.windows.remove(win.id).catch(() => {});
               await chrome.tabs.remove(tab.id).catch(() => {});
-              ownedSessionWindowIds.delete(win.id);
-              ownedSessionTabIds.delete(tab.id);
+              untrackHandle(win.id, tab.id);
               throwIfAborted(shouldAbort);
             }
             return { windowId: win.id, tabId: tab.id };
@@ -2867,11 +2992,11 @@ async function createScraperTabSession(
         }
         allTabIds.push(fallbackTab.id);
         if (!deferRegister) {
-          await registerOwnedScraperHandles([], [fallbackTab.id]);
+          await registerHandles([], [fallbackTab.id]);
         }
         if (shouldAbort && shouldAbort()) {
           await chrome.tabs.remove(fallbackTab.id).catch(() => {});
-          ownedSessionTabIds.delete(fallbackTab.id);
+          untrackHandle(null, fallbackTab.id);
           throwIfAborted(shouldAbort);
         }
         return { windowId: fallbackTab.windowId || null, tabId: fallbackTab.id };
@@ -2943,7 +3068,7 @@ async function createScraperTabSession(
       }
 
       if (newWinIds.length > 0 || newTabIds.length > 0) {
-        await registerOwnedScraperHandles(newWinIds, newTabIds);
+        await registerHandles(newWinIds, newTabIds);
       }
       return alive;
     });
@@ -2977,7 +3102,11 @@ async function createScraperTabSession(
     ensureTabs,
     replaceDeadTab,
     cleanup: async () => {
-      await cleanupAllOwnedScraperSessions(ownedWindowIds, allTabIds, shouldCleanupExisting);
+      if (isManualLane) {
+        await cleanupManualScraperHandles(ownedWindowIds, allTabIds);
+      } else {
+        await cleanupAllOwnedScraperSessions(ownedWindowIds, allTabIds, shouldCleanupExisting);
+      }
     }
   };
 }
@@ -3060,7 +3189,14 @@ function withTimeout(promise, ms, timeoutMessage) {
   });
 }
 
-async function runDeepCommentPool(cfg, deepTasks, scraperSession, shouldAbort = null, maxWindows = null) {
+async function runDeepCommentPool(
+  cfg,
+  deepTasks,
+  scraperSession,
+  shouldAbort = null,
+  maxWindows = null,
+  poolOptions = null
+) {
   if (!Array.isArray(deepTasks) || deepTasks.length === 0) {
     return { inserted: 0, updated: 0, verifiedCompleteCount: 0, incompleteCount: 0, failedCount: 0 };
   }
@@ -3141,7 +3277,7 @@ async function runDeepCommentPool(cfg, deepTasks, scraperSession, shouldAbort = 
             });
           }
           const entry = groupBuffers.get(bufKey);
-          if (reconciled.deepSyncedVersion === '2.2.9' && !reconciled.hasUnexpandedComments) {
+          if (reconciled.deepSyncedVersion === '2.2.10' && !reconciled.hasUnexpandedComments) {
             verifiedCompleteCount++;
             entry.verifiedCount++;
           } else {
@@ -3193,17 +3329,25 @@ async function runDeepCommentPool(cfg, deepTasks, scraperSession, shouldAbort = 
       const nowP = Date.now();
       if (!(shouldAbort && shouldAbort()) && (nowP - lastDeepProgressMs >= 750 || completedDeepTasks === deepTasks.length)) {
         lastDeepProgressMs = nowP;
-        await chrome.storage.local.set({
-          syncProgress:
-            'เจาะคอมเมนต์ & ตรวจสอบครบถ้วน (' +
-            liveDeepTabs.length +
-            ' จอ · ' +
-            completedDeepTasks +
-            '/' +
-            deepTasks.length +
-            ' โพสต์)' +
-            (task.groupName ? ' · ' + task.groupName : '')
-        });
+        const progressText =
+          poolOptions && typeof poolOptions.formatProgress === 'function'
+            ? poolOptions.formatProgress(completedDeepTasks, deepTasks.length, task)
+            : 'เจาะคอมเมนต์ & ตรวจสอบครบถ้วน (' +
+              liveDeepTabs.length +
+              ' จอ · ' +
+              completedDeepTasks +
+              '/' +
+              deepTasks.length +
+              ' โพสต์)' +
+              (task.groupName ? ' · ' + task.groupName : '');
+        if (!poolOptions || !poolOptions.skipDefaultProgressWrite) {
+          await chrome.storage.local.set({
+            [poolOptions && poolOptions.progressKey ? poolOptions.progressKey : 'syncProgress']: progressText
+          });
+        }
+        if (poolOptions && typeof poolOptions.onProgress === 'function') {
+          await poolOptions.onProgress(progressText, completedDeepTasks, deepTasks.length, task);
+        }
       }
       if (!(shouldAbort && shouldAbort()) && nextTaskIdx < deepTasks.length) {
         await new Promise((r) => setTimeout(r, 150));
@@ -3719,6 +3863,144 @@ async function runWatchlistSync(forceAll = false, targetPostId = null, overrideW
   return await runPromise;
 }
 
+async function runDedicatedSinglePostCommentSync(targetPostId) {
+  const postKey = String(targetPostId || '').trim();
+  if (!postKey) {
+    return { ok: false, error: 'ไม่พบรหัสโพสต์ที่ต้องการดึงคอมเมนต์' };
+  }
+  if (activeManualPostTasks.has(postKey)) {
+    return { ok: true, started: true, alreadyRunning: true };
+  }
+
+  const windowOffsetIndex = activeManualPostTasks.size;
+  const taskState = {
+    postId: postKey,
+    label: 'Facebook',
+    progress: 'กำลังเปิดหน้าต่างแยกเพื่อดึงคอมเมนต์...',
+    startedAt: Date.now()
+  };
+  activeManualPostTasks.set(postKey, taskState);
+  await chrome.storage.local.set({
+    manualCommentActiveCount: activeManualPostTasks.size,
+    manualCommentProgress: buildManualCommentProgressText(),
+    lastManualCommentError: ''
+  });
+
+  let scraperSession = null;
+  try {
+    const cfg = await getConfig();
+    const apiPath = '/api/extension/watchlist?postId=' + encodeURIComponent(postKey) + '&includeAny=1';
+    const data = await fetchWithRetry(cfg, apiPath, { method: 'GET' });
+    const watchPosts = Array.isArray(data && data.posts) ? data.posts : [];
+    if (watchPosts.length === 0) {
+      const doneAt = new Date().toISOString();
+      await chrome.storage.local.set({
+        lastManualCommentAt: doneAt,
+        lastManualCommentSummary: 'ไม่พบข้อมูลโพสต์ที่ต้องการดึงคอมเมนต์',
+        lastManualCommentError: ''
+      });
+      return { ok: true, skipped: true, syncedCount: 0 };
+    }
+
+    const postItem = watchPosts[0];
+    taskState.label = postItem.groupName || 'Facebook';
+    taskState.progress = 'แยกจอดึงคอมเมนต์ "' + taskState.label + '"...';
+    await chrome.storage.local.set({
+      manualCommentActiveCount: activeManualPostTasks.size,
+      manualCommentProgress: buildManualCommentProgressText()
+    });
+
+    scraperSession = await createScraperTabSession('https://www.facebook.com/', null, 1, {
+      cleanupExisting: false,
+      manualLane: true,
+      windowOffsetIndex
+    });
+
+    const tasks = [
+      {
+        groupId: postItem.groupId || '',
+        groupName: postItem.groupName || '',
+        post: {
+          postId: postItem.postId,
+          groupId: postItem.groupId || '',
+          groupName: postItem.groupName || '',
+          authorName: postItem.authorName || 'สมาชิกกลุ่ม/เพจ Facebook',
+          postContent: postItem.postContent || '',
+          postUrl: postItem.postUrl,
+          postedAt: postItem.postedAt || new Date().toISOString(),
+          hasParsedTimestamp: Boolean(postItem.postedAt),
+          timestampPrecision: Number(postItem.timestampPrecision) || 0,
+          hasUnexpandedComments: true,
+          comments: [],
+          mediaUrls: [],
+          stickerUrls: [],
+          stickerLabels: [],
+          engagementMetrics: postItem.engagementMetrics || { likes: 0, comments: 0, shares: 0 }
+        }
+      }
+    ];
+
+    const poolRes = await runDeepCommentPool(cfg, tasks, scraperSession, null, 1, {
+      skipDefaultProgressWrite: true,
+      formatProgress: (done, total, task) =>
+        'แยกจอดึงคอมเมนต์ "' +
+        ((task && task.groupName) || taskState.label) +
+        '" (' +
+        done +
+        '/' +
+        total +
+        ')',
+      onProgress: async (text) => {
+        taskState.progress = text;
+        await chrome.storage.local.set({
+          manualCommentActiveCount: activeManualPostTasks.size,
+          manualCommentProgress: buildManualCommentProgressText()
+        });
+      }
+    });
+
+    const singleDiag = lastDeepPostDiagnostics.get(String(postItem.postId || '').trim()) || null;
+    const singleDiagText = singleDiag ? formatDeepPostDiagnostic(singleDiag) : '';
+    const summaryText = singleDiagText
+      ? 'แยกจอดึงคอมเมนต์ ' + (postItem.groupName || 'Facebook') + ' · ' + singleDiagText
+      : 'แยกจอดึงคอมเมนต์ ' + (postItem.groupName || 'Facebook') + ' สำเร็จ';
+    const doneAt = new Date().toISOString();
+    const updates = {
+      lastManualCommentAt: doneAt,
+      lastManualCommentSummary: summaryText,
+      lastManualCommentError: ''
+    };
+    if (!isSyncRunning) {
+      updates.lastSyncAt = doneAt;
+      updates.lastSyncSummary = summaryText;
+    }
+    await chrome.storage.local.set(updates);
+    return {
+      ok: true,
+      syncedCount: 1,
+      inserted: poolRes.inserted || 0,
+      updated: poolRes.updated || 0,
+      diagnostic: singleDiagText || undefined
+    };
+  } catch (err) {
+    const errMsg = (err && err.message) || 'Separate comment window sync error';
+    await chrome.storage.local.set({
+      lastManualCommentAt: new Date().toISOString(),
+      lastManualCommentError: errMsg
+    });
+    return { ok: false, error: errMsg };
+  } finally {
+    if (scraperSession) {
+      await scraperSession.cleanup().catch(() => {});
+    }
+    activeManualPostTasks.delete(postKey);
+    await chrome.storage.local.set({
+      manualCommentActiveCount: activeManualPostTasks.size,
+      manualCommentProgress: buildManualCommentProgressText()
+    });
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (
     (msg.type === 'BRIDGE_SYNC_ORIGIN' || msg.type === 'BRIDGE_SYNC_CONFIG') &&
@@ -3795,7 +4077,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const targetPostId = msg.postId ? String(msg.postId) : null;
     const winCount = msg.scraperWindowCount ? normalizeScraperWindowCount(msg.scraperWindowCount) : null;
     const includeAny = Boolean(msg.includeAny && targetPostId);
-    runWatchlistSync(true, targetPostId, winCount, true, includeAny).catch(() => {});
+    if (includeAny && targetPostId) {
+      const alreadyRunning = activeManualPostTasks.has(targetPostId);
+      runDedicatedSinglePostCommentSync(targetPostId).catch(() => {});
+      sendResponse({ ok: true, started: true, parallel: true, alreadyRunning });
+      return false;
+    }
+    runWatchlistSync(true, targetPostId, winCount, true, false).catch(() => {});
     sendResponse({ ok: true, started: true });
     return false;
   }
@@ -3968,6 +4256,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           'lastSyncAt',
           'lastSyncSummary',
           'lastError',
+          'manualCommentActiveCount',
+          'manualCommentProgress',
+          'lastManualCommentAt',
+          'lastManualCommentSummary',
+          'lastManualCommentError',
           'autoEnabled',
           'frequencyMinutes',
           'scraperWindowCount'
@@ -4007,7 +4300,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         sendResponse({
           ok: true,
-          version: '2.2.9',
+          version: '2.2.10',
           serverUrl: cfg.serverUrl || '',
           hasToken: Boolean(tokenStr),
           tokenTail,
@@ -4019,6 +4312,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           lastSyncAt: stored.lastSyncAt || null,
           lastSyncSummary: stored.lastSyncSummary || null,
           lastError: stored.lastError || null,
+          manualCommentActiveCount: activeManualPostTasks.size,
+          manualCommentProgress: buildManualCommentProgressText() || stored.manualCommentProgress || '',
+          lastManualCommentAt: stored.lastManualCommentAt || null,
+          lastManualCommentSummary: stored.lastManualCommentSummary || null,
+          lastManualCommentError: stored.lastManualCommentError || null,
           autoEnabled: stored.autoEnabled !== false,
           frequencyMinutes: Number(stored.frequencyMinutes) || 15,
           scraperWindowCount: normalizeScraperWindowCount(stored.scraperWindowCount, cfg.scraperWindowCount || 3)
@@ -4048,7 +4346,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.9
+  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.10
 (function () {
   function hashId(str) {
     let h1 = 0xdeadbeef ^ str.length;
@@ -7663,7 +7961,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         timestampPrecision: ts.precision,
         hasUnexpandedComments: metrics.hasUnexpandedComments || commentCount > comments.length,
         metricsVerified: true,
-        deepSyncedVersion: isPostCmtComplete ? '2.2.9' : null,
+        deepSyncedVersion: isPostCmtComplete ? '2.2.10' : null,
         deepSyncedCommentCount: isPostCmtComplete ? commentCount : null,
         feedOrder: domIdx,
         isPinned,
@@ -7876,7 +8174,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     };
   }
 
-  window.__gplusVersion = '2.2.9';
+  window.__gplusVersion = '2.2.10';
   window.__gplusHoverHydrate = hoverHydrateMetadata;
   window.__gplusEnsureNewestFeedSort = ensureNewestFeedSort;
   window.__gplusExpandComments = expandComments;
@@ -7930,7 +8228,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>G-PLUS Collector v2.2.9</h1>
+  <h1>G-PLUS Collector v2.2.10</h1>
   <p>ดึงโพสต์ โพสต์ขาย คอมเมนต์ รูปภาพ สติกเกอร์ และคำตอบย่อยครบทุกกลุ่มและเพจ (ตั้งค่าจำนวนจอเบื้องหลังได้ 1-15 จอ · ปิดจอเดิมอัตโนมัติ · ตรวจสอบความครบอัตโนมัติ)</p>
 
   <label>G-PLUS Server URL</label>
@@ -7989,7 +8287,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     <button id="syncAllBtn" class="secondary">ซิงค์ทุกกลุ่มที่เปิดใช้งาน</button>
   </div>
 
-  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.9</div>
+  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.10</div>
   <div id="meta" class="meta"></div>
   <script src="popup.js"></script>
 </body>
@@ -8009,7 +8307,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   function renderMeta(cfg) {
     const parts = [];
     const wCount = Math.max(1, Math.min(15, Math.round(Number(cfg.scraperWindowCount) || ${defaultWindowCount})));
-    parts.push('v2.2.9 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน' : 'ปิด'));
+    parts.push('v2.2.10 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน' : 'ปิด'));
     if (cfg.lastSyncAt) {
       parts.push('ล่าสุด: ' + new Date(cfg.lastSyncAt).toLocaleString('th-TH'));
     }
@@ -8123,7 +8421,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.9)
+  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.10)
 (function () {
   if (
     window.location.hostname === 'aistudio.google.com' &&
@@ -8247,7 +8545,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (!chrome.runtime.lastError && diag && diag.ok) {
             emitBridgePayload({
               connected: true,
-              version: diag.version || '2.2.9',
+              version: diag.version || '2.2.10',
               serverUrl: diag.serverUrl || null,
               hasToken: Boolean(diag.hasToken),
               tokenTail: diag.tokenTail || null,
@@ -8260,6 +8558,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               lastSyncAt: diag.lastSyncAt || null,
               lastSyncSummary: diag.lastSyncSummary || null,
               lastError: diag.lastError || null,
+              manualCommentActiveCount: Number(diag.manualCommentActiveCount) || 0,
+              manualCommentProgress: diag.manualCommentProgress || '',
+              lastManualCommentAt: diag.lastManualCommentAt || null,
+              lastManualCommentSummary: diag.lastManualCommentSummary || null,
+              lastManualCommentError: diag.lastManualCommentError || null,
               autoEnabled: diag.autoEnabled !== false,
               frequencyMinutes: Number(diag.frequencyMinutes) || 15,
               scraperWindowCount: Number(diag.scraperWindowCount) || ${defaultWindowCount}
@@ -8273,6 +8576,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               'lastSyncAt',
               'lastSyncSummary',
               'lastError',
+              'manualCommentActiveCount',
+              'manualCommentProgress',
+              'lastManualCommentAt',
+              'lastManualCommentSummary',
+              'lastManualCommentError',
               'autoEnabled',
               'frequencyMinutes',
               'scraperWindowCount',
@@ -8281,13 +8589,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             .then((state) => {
               emitBridgePayload({
                 connected: true,
-                version: '2.2.9',
+                version: '2.2.10',
                 serverUrl: state.serverUrl || null,
                 syncState: state.syncState || 'idle',
                 syncProgress: state.syncProgress || '',
                 lastSyncAt: state.lastSyncAt || null,
                 lastSyncSummary: state.lastSyncSummary || null,
                 lastError: state.lastError || null,
+                manualCommentActiveCount: Number(state.manualCommentActiveCount) || 0,
+                manualCommentProgress: state.manualCommentProgress || '',
+                lastManualCommentAt: state.lastManualCommentAt || null,
+                lastManualCommentSummary: state.lastManualCommentSummary || null,
+                lastManualCommentError: state.lastManualCommentError || null,
                 autoEnabled: state.autoEnabled !== false,
                 frequencyMinutes: Number(state.frequencyMinutes) || 15,
                 scraperWindowCount: Number(state.scraperWindowCount) || ${defaultWindowCount}
@@ -8535,6 +8848,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     'lastSyncAt',
     'lastSyncSummary',
     'lastError',
+    'manualCommentActiveCount',
+    'manualCommentProgress',
+    'lastManualCommentAt',
+    'lastManualCommentSummary',
+    'lastManualCommentError',
     'autoEnabled',
     'frequencyMinutes',
     'scraperWindowCount',
@@ -8568,19 +8886,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'manifest.json',
       language: 'json',
-      description: 'Manifest V3 permission and content-script configuration (v2.2.9)',
+      description: 'Manifest V3 permission and content-script configuration (v2.2.10)',
       content: manifestJson,
     },
     {
       filename: 'background.js',
       language: 'javascript',
-      description: 'Auto-Sync v2.2.9 with post/comment completeness audits, multi-pass recovery, safe tab reload navigation, and configurable 1-15 concurrent windows',
+      description: 'Auto-Sync v2.2.10 with isolated parallel manual comment windows, post/comment completeness audits, multi-pass recovery, and configurable 1-15 concurrent windows',
       content: backgroundJs,
     },
     {
       filename: 'content.js',
       language: 'javascript',
-      description: 'v2.2.9 Facebook DOM extractor with private-group post fix, unhydrated nested reply capture, portal menu reuse cooldown, and completeness verification',
+      description: 'v2.2.10 Facebook DOM extractor with private-group post fix, unhydrated nested reply capture, portal menu reuse cooldown, and completeness verification',
       content: contentJs,
     },
     {
@@ -8598,7 +8916,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'bridge.js',
       language: 'javascript',
-      description: 'Web-to-Extension command bridge forwarding active filters, window count & automatic token synchronization (v2.2.9)',
+      description: 'Web-to-Extension command bridge forwarding active filters, window count, parallel manual comment status & automatic token synchronization (v2.2.10)',
       content: bridgeJs,
     },
   ];

@@ -25,6 +25,11 @@ export interface ExtensionBridgeStatus {
   lastSyncAt: string | null;
   lastSyncSummary: string | null;
   lastError: string | null;
+  manualCommentActiveCount?: number;
+  manualCommentProgress?: string;
+  lastManualCommentAt?: string | null;
+  lastManualCommentSummary?: string | null;
+  lastManualCommentError?: string | null;
   autoEnabled: boolean;
   frequencyMinutes: number;
   scraperWindowCount?: number;
@@ -58,6 +63,11 @@ const INITIAL_BRIDGE: ExtensionBridgeStatus = {
   lastSyncAt: null,
   lastSyncSummary: null,
   lastError: null,
+  manualCommentActiveCount: 0,
+  manualCommentProgress: '',
+  lastManualCommentAt: null,
+  lastManualCommentSummary: null,
+  lastManualCommentError: null,
   autoEnabled: true,
   frequencyMinutes: 15,
   scraperWindowCount: 3,
@@ -90,6 +100,8 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
   const [syncCompletedTick, setSyncCompletedTick] = useState(0);
 
   const prevSyncStateRef = useRef<'idle' | 'running'>('idle');
+  const prevManualCommentAtRef = useRef<string | null>(null);
+  const manualCommentRefInitialized = useRef(false);
   const pendingAckResolvers = useRef(
     new Map<string, (ack: { ok: boolean; error: string | null }) => void>()
   );
@@ -196,6 +208,39 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         }
         prevSyncStateRef.current = nextState;
 
+        const nextManualAt =
+          typeof data.payload.lastManualCommentAt === 'string' && data.payload.lastManualCommentAt
+            ? data.payload.lastManualCommentAt
+            : null;
+        if (!manualCommentRefInitialized.current) {
+          manualCommentRefInitialized.current = true;
+          prevManualCommentAtRef.current = nextManualAt;
+        } else if (nextManualAt && nextManualAt !== prevManualCommentAtRef.current) {
+          prevManualCommentAtRef.current = nextManualAt;
+          setSyncCompletedTick((t) => t + 1);
+          const mSummary =
+            typeof data.payload.lastManualCommentSummary === 'string'
+              ? data.payload.lastManualCommentSummary.trim()
+              : '';
+          const mErr =
+            typeof data.payload.lastManualCommentError === 'string'
+              ? data.payload.lastManualCommentError.trim()
+              : '';
+          if (mErr) {
+            setActionNotice({ type: 'error', message: `แยกจอดึงคอมเมนต์ไม่สำเร็จ: ${mErr}` });
+          } else if (mSummary) {
+            const isIncompleteDiag =
+              mSummary.includes('ตัวกรองยังเป็น') ||
+              mSummary.includes('พบปุ่มขยาย') ||
+              mSummary.includes('พบในหน้าโพสต์') ||
+              mSummary.includes('แสดงในหน้าโพสต์จริงเพียง');
+            setActionNotice({
+              type: isIncompleteDiag ? 'warning' : 'info',
+              message: mSummary,
+            });
+          }
+        }
+
         setBridge((prev) => {
           const candidate: ExtensionBridgeStatus = {
             ...prev,
@@ -217,6 +262,11 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
             prev.lastSyncAt === candidate.lastSyncAt &&
             prev.lastSyncSummary === candidate.lastSyncSummary &&
             prev.lastError === candidate.lastError &&
+            prev.manualCommentActiveCount === candidate.manualCommentActiveCount &&
+            prev.manualCommentProgress === candidate.manualCommentProgress &&
+            prev.lastManualCommentAt === candidate.lastManualCommentAt &&
+            prev.lastManualCommentSummary === candidate.lastManualCommentSummary &&
+            prev.lastManualCommentError === candidate.lastManualCommentError &&
             prev.autoEnabled === candidate.autoEnabled &&
             prev.frequencyMinutes === candidate.frequencyMinutes &&
             prev.scraperWindowCount === candidate.scraperWindowCount;
@@ -268,7 +318,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
   }, [refreshServerStatus, canSyncConfig, pushConfigToBridge, pingBridge]);
 
   const connectionDiagnostics = useMemo<ExtensionConnectionDiagnostics>(() => {
-    const expectedVersion = serverStatus?.expectedVersion || '2.2.9';
+    const expectedVersion = serverStatus?.expectedVersion || '2.2.10';
     const minCompatVersion = serverStatus?.minCompatibleVersion || '2.1.0';
     const currentOrigin =
       typeof window !== 'undefined' ? window.location.origin.replace(/\/+$/, '') : '';
@@ -496,7 +546,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
           type: 'warning',
           message: wasConnectedRecently
             ? `ส่งคิวดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการไว้แล้ว แต่การเชื่อมต่อ Extension บนหน้าเว็บนี้ถูกตัดหลัง Reload — กรุณารีเฟรชหน้าเว็บ (F5) 1 ครั้งแล้วลองกดใหม่`
-            : `ส่งคิวดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการไว้แล้ว แต่ยังไม่พบ Extension Bridge บนหน้าเว็บนี้ — กรุณาดาวน์โหลด Chrome Extension v${serverStatus?.expectedVersion || '2.2.9'} กด Reload ใน chrome://extensions แล้วรีเฟรชหน้าเว็บ (F5) 1 ครั้ง`,
+            : `ส่งคิวดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการไว้แล้ว แต่ยังไม่พบ Extension Bridge บนหน้าเว็บนี้ — กรุณาดาวน์โหลด Chrome Extension v${serverStatus?.expectedVersion || '2.2.10'} กด Reload ใน chrome://extensions แล้วรีเฟรชหน้าเว็บ (F5) 1 ครั้ง`,
         });
       }
       setSyncCompletedTick((t) => t + 1);
@@ -536,7 +586,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         } else {
           setActionNotice({
             type: 'warning',
-            message: `ส่งคิวดึงข้อมูล "${groupName}"${rangeLabel} ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v${serverStatus?.expectedVersion || '2.2.9'} แล้ว Reload ใน chrome://extensions)`,
+            message: `ส่งคิวดึงข้อมูล "${groupName}"${rangeLabel} ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v${serverStatus?.expectedVersion || '2.2.10'} แล้ว Reload ใน chrome://extensions)`,
           });
         }
         setSyncCompletedTick((t) => t + 1);
@@ -584,7 +634,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         } else {
           setActionNotice({
             type: 'warning',
-            message: `ตั้งคิวอัปเดต ${targetText} ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v${serverStatus?.expectedVersion || '2.2.9'} แล้วกด Reload + รีเฟรชหน้าเว็บ)`,
+            message: `ตั้งคิวอัปเดต ${targetText} ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v${serverStatus?.expectedVersion || '2.2.10'} แล้วกด Reload + รีเฟรชหน้าเว็บ)`,
           });
         }
         setSyncCompletedTick((t) => t + 1);
@@ -617,7 +667,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         if (cmdRes.delivered && cmdRes.ok) {
           setActionNotice({
             type: 'info',
-            message: `สั่ง Chrome Extension ดึงคอมเมนต์และยอดจริงของโพสต์ ${targetText} ทันทีแล้ว...`,
+            message: `เปิดหน้าต่างแยกสำหรับดึงคอมเมนต์โพสต์ ${targetText} แล้ว — การดึงโพสต์และคอมเมนต์ปกติยังคงทำงานต่อได้ตามปกติ`,
           });
         } else if (cmdRes.delivered && !cmdRes.ok) {
           setActionNotice({
@@ -627,7 +677,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         } else {
           setActionNotice({
             type: 'warning',
-            message: `เตรียมโพสต์ ${targetText} สำหรับดึงใหม่แล้ว แต่ยังไม่พบ Extension Bridge — กรุณาดาวน์โหลด Chrome Extension v${serverStatus?.expectedVersion || '2.2.9'} กด Reload ใน chrome://extensions แล้วรีเฟรชหน้าเว็บ (F5)`,
+            message: `เตรียมโพสต์ ${targetText} สำหรับดึงใหม่แล้ว แต่ยังไม่พบ Extension Bridge — กรุณาดาวน์โหลด Chrome Extension v${serverStatus?.expectedVersion || '2.2.10'} กด Reload ใน chrome://extensions แล้วรีเฟรชหน้าเว็บ (F5)`,
           });
         }
         setSyncCompletedTick((t) => t + 1);

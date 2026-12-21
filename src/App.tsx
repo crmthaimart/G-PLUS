@@ -709,10 +709,10 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 max-w-[1320px] w-full mx-auto space-y-4">
-          {(bridge.syncState === 'running' || actionNotice || bridge.lastError) && (
+          {(bridge.syncState === 'running' || (bridge.manualCommentActiveCount ?? 0) > 0 || actionNotice || bridge.lastError) && (
             <div
               className={`px-4 py-2.5 rounded-lg border text-xs flex items-center justify-between gap-3 ${
-                bridge.lastError && !actionNotice && bridge.syncState !== 'running'
+                bridge.lastError && !actionNotice && bridge.syncState !== 'running' && (bridge.manualCommentActiveCount ?? 0) === 0
                   ? 'bg-red-50 border-red-200 text-red-800'
                   : actionNotice?.type === 'error'
                     ? 'bg-red-50 border-red-200 text-red-800'
@@ -724,13 +724,19 @@ export default function App() {
               <div className="flex items-center gap-2 min-w-0">
                 <RefreshCw
                   className={`w-3.5 h-3.5 shrink-0 ${
-                    bridge.syncState === 'running' ? 'animate-spin' : ''
+                    bridge.syncState === 'running' || (bridge.manualCommentActiveCount ?? 0) > 0
+                      ? 'animate-spin'
+                      : ''
                   }`}
                 />
                 <span className="truncate">
-                  {bridge.syncState === 'running'
-                    ? bridge.syncProgress || 'Chrome Extension กำลังดึงข้อมูลจาก Facebook...'
-                    : actionNotice?.message || `Extension แจ้งเตือน: ${bridge.lastError}`}
+                  {bridge.syncState === 'running' && (bridge.manualCommentActiveCount ?? 0) > 0
+                    ? `${bridge.syncProgress || 'กำลังดึงข้อมูลปกติ...'} · ${bridge.manualCommentProgress || 'แยกจอดึงคอมเมนต์...'}`
+                    : bridge.syncState === 'running'
+                      ? bridge.syncProgress || 'Chrome Extension กำลังดึงข้อมูลจาก Facebook...'
+                      : (bridge.manualCommentActiveCount ?? 0) > 0
+                        ? bridge.manualCommentProgress || 'กำลังแยกจอดึงคอมเมนต์...'
+                        : actionNotice?.message || `Extension แจ้งเตือน: ${bridge.lastError}`}
                 </span>
               </div>
               {actionNotice && (
