@@ -52,7 +52,7 @@ export function getExtensionFiles(
     {
       manifest_version: 3,
       name: 'G-PLUS Facebook Group Collector',
-      version: '2.2.12',
+      version: '2.2.13',
       description:
         'ดึงโพสต์ โพสต์ขาย คอมเมนต์ รูปภาพจริง สติกเกอร์จริง และคำตอบย่อยครบทุกกลุ่มและเพจ พร้อมระบบตรวจสอบความครบถ้วนของโพสต์และคอมเมนต์อัตโนมัติ',
       permissions: ['storage', 'alarms', 'tabs', 'scripting', 'windows'],
@@ -62,7 +62,7 @@ export function getExtensionFiles(
       },
       action: {
         default_popup: 'popup.html',
-        default_title: 'G-PLUS Collector v2.2.12',
+        default_title: 'G-PLUS Collector v2.2.13',
       },
       content_scripts: [
         {
@@ -86,7 +86,7 @@ export function getExtensionFiles(
     2
   );
 
-  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.12)
+  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.13)
 const DEFAULT_CONFIG = {
   serverUrl: ${JSON.stringify(cleanOrigin)},
   extensionToken: ${JSON.stringify(extensionToken)},
@@ -836,7 +836,7 @@ async function fetchViaOpenTabFrame(cfg, apiPath, options) {
   }
   if (sawTokenMismatch) {
     const tokenErr = new Error(
-      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.12 ใหม่'
+      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.13 ใหม่'
     );
     tokenErr.isHttpClientError = true;
     throw tokenErr;
@@ -936,7 +936,7 @@ async function isTabAlive(tabId) {
 async function ensureContentScript(tabId) {
   const check = await chrome.scripting.executeScript({
     target: { tabId },
-    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.12'
+    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.13'
   });
   const ready = check && check[0] && check[0].result;
   if (!ready) {
@@ -1116,6 +1116,7 @@ async function runExpandRounds(tabId, maxRounds, allowModalToggle, scrollToButto
       sig: '',
       switchedFilter: false,
       openedFilterMenu: false,
+      dismissedDialogs: 0,
       hasBusy: false
     };
     const clickedCount = typeof out === 'number' ? out : Number(out.clicked) || 0;
@@ -1123,7 +1124,13 @@ async function runExpandRounds(tabId, maxRounds, allowModalToggle, scrollToButto
     const sig = typeof out === 'object' && out ? String(out.sig || '') : '';
     const switchedFilter = Boolean(typeof out === 'object' && out && out.switchedFilter);
     const openedFilterMenu = Boolean(typeof out === 'object' && out && out.openedFilterMenu);
+    const dismissedDialogs = Number(typeof out === 'object' && out && out.dismissedDialogs) || 0;
     const hasBusy = Boolean(typeof out === 'object' && out && out.hasBusy);
+
+    if (dismissedDialogs > 0 && clickedCount === 0) {
+      await new Promise((r) => setTimeout(r, 380));
+      continue;
+    }
 
     if (openedFilterMenu) {
       waitingForMenuSince = Date.now();
@@ -1627,8 +1634,18 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
 
   const targetPidForPage = (gmMatch && gmMatch[1]) || extractPostIdFromUrl(post.postUrl) || post.postId || '';
 
+  let consecutiveNoMatchSteps = 0;
   for (let scrollStep = 0; scrollStep < 220; scrollStep++) {
     throwIfAborted(shouldAbort);
+    const preDismissRes = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => (window.__gplusDismissBlockingDialogs ? window.__gplusDismissBlockingDialogs() : 0)
+    }).catch(() => null);
+    const preDismissed = Number(preDismissRes && preDismissRes[0] && preDismissRes[0].result) || 0;
+    if (preDismissed > 0) {
+      await new Promise((r) => setTimeout(r, 320));
+    }
+
     const expandClicked = await runExpandRounds(tabId, 160, true, true, shouldAbort);
 
     const hoverRes = await chrome.scripting.executeScript({
@@ -1664,7 +1681,12 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
       true
     );
     const found = pickVerifiedTargetPost(extPosts, targetPid, isRightPage);
-    if (found) matchedExactPost = true;
+    if (found) {
+      matchedExactPost = true;
+      consecutiveNoMatchSteps = 0;
+    } else {
+      consecutiveNoMatchSteps++;
+    }
 
     if (found) {
       for (const c of found.comments || []) {
@@ -1749,6 +1771,11 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
       latestStillHasExpandable = Boolean(found.hasUnexpandedComments);
     }
     const missingComments = expectedTotal > 0 && bestCommentsMap.size < expectedTotal;
+
+    // Avoid hanging for minutes when the target post cannot be matched (e.g. blocked/deleted/wrong page)
+    if (!found && !matchedExactPost && consecutiveNoMatchSteps >= 6) {
+      break;
+    }
 
     // Only early-break when expectedTotal is strictly known (>0) AND captured >= expected AND no expandable buttons remain
     if (
@@ -2047,7 +2074,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
       (finalCommentsList.length > 0 || (finalReturnedExpected === 0 && !stillHasUnexpanded)),
     replaceMediaVerified: matchedExactPost && verifiedMediaSet.size > 0,
     hasUnexpandedComments: stillHasUnexpanded || (finalReturnedExpected > 0 && finalCommentsList.length < finalReturnedExpected),
-    deepSyncedVersion: finalIsExhausted ? '2.2.12' : null,
+    deepSyncedVersion: finalIsExhausted ? '2.2.13' : null,
     deepSyncedCommentCount: finalIsExhausted ? finalReturnedExpected : null,
     metricsVerified: true,
     engagementMetrics: {
@@ -2663,7 +2690,7 @@ async function scrapeTabHistory(
           return true;
         });
       if (expected > 0 && expected <= 3 && captured >= expected && !reconciled.hasUnexpandedComments && allRealIds) {
-        reconciled.deepSyncedVersion = '2.2.12';
+        reconciled.deepSyncedVersion = '2.2.13';
         reconciled.deepSyncedCommentCount = expected;
       } else if (expected > 0 || reconciled.hasUnexpandedComments || !allRealIds) {
         reconciled.deepSyncedVersion = null;
@@ -2676,7 +2703,7 @@ async function scrapeTabHistory(
   const isServerPostAlreadyDeepSynced = (srv, srvCommentsCount, srvCaptured, feedHasUnexpanded = false) => {
     if (!srv || feedHasUnexpanded || srv.hasUnexpandedComments) return false;
     const ver = srv.deepSyncedVersion;
-    if (ver === '2.2.12') {
+    if (ver === '2.2.13') {
       if (srvCaptured >= srvCommentsCount) return true;
       if (
         srvCaptured > 0 &&
@@ -2783,7 +2810,7 @@ async function scrapeTabHistory(
       throw new Error(
         'ตรวจพบโพสต์บนหน้า Facebook (' +
           visibleDomPosts +
-          ' รายการ) แต่ระบบดึงโพสต์ไม่สำเร็จ กรุณารีโหลด Extension v2.2.12 และลองใหม่'
+          ' รายการ) แต่ระบบดึงโพสต์ไม่สำเร็จ กรุณารีโหลด Extension v2.2.13 และลองใหม่'
       );
     }
 
@@ -3416,7 +3443,7 @@ async function runDeepCommentPool(
             });
           }
           const entry = groupBuffers.get(bufKey);
-          if (reconciled.deepSyncedVersion === '2.2.12' && !reconciled.hasUnexpandedComments) {
+          if (reconciled.deepSyncedVersion === '2.2.13' && !reconciled.hasUnexpandedComments) {
             verifiedCompleteCount++;
             entry.verifiedCount++;
           } else {
@@ -4461,7 +4488,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         sendResponse({
           ok: true,
-          version: '2.2.12',
+          version: '2.2.13',
           serverUrl: cfg.serverUrl || '',
           hasToken: Boolean(tokenStr),
           tokenTail,
@@ -4507,7 +4534,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.12
+  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.13
 (function () {
   function hashId(str) {
     let h1 = 0xdeadbeef ^ str.length;
@@ -4828,6 +4855,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       seenHover.add(a);
       if (touched >= maxTouch) break;
       if (a.dataset && a.dataset.gplusHovered === '1') continue;
+      if (a.closest && a.closest('[role="tablist"], [role="toolbar"]')) continue;
+      const aDlg = a.closest ? a.closest('[role="dialog"]') : null;
+      if (aDlg && isNonPostBlockingDialog(aDlg)) continue;
+      const aAria = String((a.getAttribute && a.getAttribute('aria-label')) || '');
+      if (/ความรู้สึก|ดูว่าใคร|who reacted|reactions?|ถูกใจ\\s*[:：]/i.test(aAria)) continue;
       const href = (a.getAttribute('href') || '').trim();
       const hasRealPermalink =
         href !== '' &&
@@ -5928,9 +5960,102 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return document.body || document;
   }
 
+  function isNonPostBlockingDialog(dlg) {
+    if (!dlg || !dlg.querySelector) return false;
+    if (dlg.closest && dlg.closest('nav, [role="navigation"]')) return false;
+    const dAria = String((dlg.getAttribute && dlg.getAttribute('aria-label')) || '');
+    if (/การแจ้งเตือน|Notifications?|แชท|Chats?|Messenger/i.test(dAria)) return true;
+
+    const hasPostOrCommentContent = Boolean(
+      dlg.querySelector(
+        '[data-ad-rendering-role="story_message"], [data-ad-preview="message"], [data-ad-comet-preview="message"], a[href*="/posts/"], a[href*="/permalink/"], a[href*="story_fbid="], a[href*="comment_id="], a[href*="reply_comment_id="], a[href*="/commerce/listing/"], a[href*="/marketplace/item/"], [aria-label*="ความคิดเห็นจาก"], [aria-label*="ความคิดเห็นของ"], [aria-label*="Comment by"]'
+      )
+    );
+    if (hasPostOrCommentContent) return false;
+
+    // Explicit non-post dialog labels (Reactions, Who reacted, People list, Share, Follow)
+    if (
+      /คนที่แสดงความรู้สึก|ผู้ที่แสดงความรู้สึก|แสดงความรู้สึก|ความรู้สึก|Reactions?|Who reacted|People who reacted|ผู้ที่กดถูกใจ|คนที่ถูกใจ|ผู้ที่แชร์|คนที่แชร์|People who shared|ผู้ติดตาม|กำลังติดตาม|Followers?|Following|แชร์โพสต์|Share/i.test(
+        dAria
+      )
+    ) {
+      return true;
+    }
+
+    // Ignore real small comment-filter / sort dropdown popovers
+    const isFilterOrSortMenu = Boolean(
+      dlg.querySelector('[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"]')
+    );
+    if (isFilterOrSortMenu) return false;
+
+    // Structural detection: Facebook Reactions / Who-reacted modal often has NO aria-label (just 👍 1 tab + user list + ติดตาม/Follow + close X)
+    const hasTablist = Boolean(dlg.querySelector('[role="tablist"], [role="tab"]'));
+    const hasCloseBtn = Boolean(
+      dlg.querySelector(
+        'button[aria-label="ปิด"], button[aria-label="Close"], [role="button"][aria-label="ปิด"], [role="button"][aria-label="Close"]'
+      )
+    );
+    if (hasTablist && hasCloseBtn) {
+      const tabText = Array.from(dlg.querySelectorAll('[role="tab"]'))
+        .map((t) => cleanTimeText(String(t.textContent || '') + ' ' + String((t.getAttribute && t.getAttribute('aria-label')) || '')))
+        .join(' ');
+      const hasReactionIndicatorInDlg = Boolean(
+        dlg.querySelector(
+          'img[src*="reaction"], svg[aria-label*="ถูกใจ"], svg[aria-label*="Like"], [aria-label*="ความรู้สึก"], [aria-label*="ถูกใจ"], [aria-label*="รักเลย"], [aria-label*="ฮ่าๆ"], [aria-label*="ว้าว"], [aria-label*="เศร้า"], [aria-label*="โกรธ"]'
+        )
+      );
+      if (
+        hasReactionIndicatorInDlg ||
+        /^(?:ทั้งหมด|All|\\d+)/i.test(tabText.trim()) ||
+        /ถูกใจ|รักเลย|ห่วงใย|ฮ่าๆ|ว้าว|เศร้า|โกรธ|Like|Love|Care|Haha|Wow|Sad|Angry|Reaction/i.test(tabText)
+      ) {
+        return true;
+      }
+    }
+
+    if (hasCloseBtn) {
+      const btns = Array.from(dlg.querySelectorAll('[role="button"], button'));
+      const hasFollowBtn = btns.some((b) =>
+        /^(?:ติดตาม|กำลังติดตาม|เพิ่มเพื่อน|Follow|Following|Add friend|Request sent|ส่งคำขอแล้ว)$/i.test(
+          cleanTimeText(b.textContent || '')
+        )
+      );
+      if (hasFollowBtn) return true;
+    }
+
+    return false;
+  }
+
+  function dismissBlockingDialogs() {
+    let dismissed = 0;
+    const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter((dlg) => {
+      if (!isElementVisible(dlg)) return false;
+      return isNonPostBlockingDialog(dlg);
+    });
+    for (const dlg of dialogs) {
+      const closeBtn = dlg.querySelector(
+        'button[aria-label="ปิด"], button[aria-label="Close"], [role="button"][aria-label="ปิด"], [role="button"][aria-label="Close"]'
+      );
+      if (closeBtn && isElementVisible(closeBtn)) {
+        dispatchReactClick(closeBtn, true);
+        dismissed++;
+      }
+    }
+    if (dialogs.length > 0 && dismissed === 0) {
+      try {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true })
+        );
+        dismissed++;
+      } catch (_e) {}
+    }
+    return dismissed;
+  }
+
   function getOpenPostDialogs() {
     return Array.from(document.querySelectorAll('[role="dialog"]')).filter((dlg) => {
       if (dlg.closest && dlg.closest('nav, [role="navigation"]')) return false;
+      if (isNonPostBlockingDialog(dlg)) return false;
       const dAria = String((dlg.getAttribute && dlg.getAttribute('aria-label')) || '');
       if (/การแจ้งเตือน|Notifications?|แชท|Chats?|Messenger/i.test(dAria)) return false;
       const rect = dlg.getBoundingClientRect ? dlg.getBoundingClientRect() : { height: 0, width: 0 };
@@ -6539,7 +6664,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (isSinglePostPageUrl()) return false;
     // 1. If a feed-sort menu or small popover is open, choose "โพสต์ใหม่" / "New posts" / "Recent posts"
     const smallPopoverDlgs = Array.from(document.querySelectorAll('[role="dialog"]')).filter((dlg) => {
-      if (!dlg.getBoundingClientRect) return false;
+      if (!dlg.getBoundingClientRect || isNonPostBlockingDialog(dlg)) return false;
       const r = dlg.getBoundingClientRect();
       return r.height > 20 && r.height < 760 && r.width < 800;
     });
@@ -6625,7 +6750,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       '|' +
       '\\\\d+\\\\s*(?:รายการ|ข้อความ)?\\\\s*' + COMMENT_ONLY_NOUN + '\\\\s*(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|อื่น(?:\\\\s*ๆ)?(?:\\\\s*อีก)?|ที่ถูกซ่อน|ที่ซ่อนอยู่|ที่เหลือ|ที่อาจเป็นสแปม|ที่น่าจะเป็นสแปม|ที่ถูกกรอง(?:ออก)?|ที่เกี่ยวข้องน้อยที่สุด)' +
       '|' +
-      '(?:ดู|แสดง)(?:อีก\\\\s*)?\\\\d+\\\\s*(?:รายการ|ข้อความ|ครั้ง)?(?:\\\\s*(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|อื่น(?:\\\\s*ๆ)?|ทั้งหมด))?' +
+      '(?:ดู|แสดง)(?:อีก\\\\s*)?\\\\d+\\\\s*(?:รายการ|ข้อความ|ครั้ง)?(?!(?:\\\\s*)(?:ความรู้สึก|การแสดงความรู้สึก|คน|ไลก์|ถูกใจ|แชร์|likes?|reactions?|people|shares?|friends?|followers?))(?:\\\\s*(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|อื่น(?:\\\\s*ๆ)?|ทั้งหมด))?' +
       '|' +
       '\\\\d+\\\\s*(?:รายการตอบกลับ|การตอบกลับ|ข้อความตอบกลับ|คำตอบ|ตอบกลับ|more\\\\s+comments?|other\\\\s+comments?|more\\\\s+repl(?:y|ies)|other\\\\s+repl(?:y|ies)|repl(?:y|ies))(?:\\\\s*(?:ก่อนหน้า(?:นี้)?|เพิ่มเติม|อื่น(?:\\\\s*ๆ)?|ทั้งหมด))?' +
       '|' +
@@ -6708,12 +6833,55 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     dispatchReactClick(btn, skipScroll);
   }
 
+  function isReactionOrNonCommentControl(el, txt, aria) {
+    if (!el) return true;
+    const label = String(txt || '').trim();
+    const ariaLabel = String(aria || '').trim();
+    const combined = (label + ' ' + ariaLabel).trim();
+
+    if (el.getAttribute && el.getAttribute('role') === 'tab') return true;
+    if (el.closest && el.closest('[role="tablist"], [role="toolbar"]')) return true;
+    const parentDlg = el.closest ? el.closest('[role="dialog"]') : null;
+    if (parentDlg && isNonPostBlockingDialog(parentDlg)) return true;
+
+    if (
+      /ความรู้สึก|การแสดงความรู้สึก|ดูว่าใคร|คนที่แสดง|ผู้ที่แสดง|ถูกใจ\\s*[:：]?\\s*\\d|รักเลย\\s*[:：]?\\s*\\d|ห่วงใย\\s*[:：]?\\s*\\d|ฮ่าๆ\\s*[:：]?\\s*\\d|ว้าว\\s*[:：]?\\s*\\d|เศร้า\\s*[:：]?\\s*\\d|โกรธ\\s*[:：]?\\s*\\d|who reacted|see who|all reactions|reactions?\\b|likes?\\s*[:：]?\\s*\\d|คนอื่นๆ\\s*อีก|others?\\s*reacted/i.test(
+        combined
+      )
+    ) {
+      return true;
+    }
+    if (
+      /^(?:ติดตาม|กำลังติดตาม|เพิ่มเพื่อน|ส่งข้อความ|แชร์|ส่ง|คัดลอกลิงก์|บันทึก|ถูกใจ|รักเลย|ห่วงใย|ฮ่าๆ|ว้าว|เศร้า|โกรธ|ปิด|Follow|Following|Add friend|Message|Share|Send|Copy link|Save|Like|Love|Care|Haha|Wow|Sad|Angry|Close)$/i.test(
+        label || ariaLabel
+      )
+    ) {
+      return true;
+    }
+
+    // Reject buttons wrapping reaction counters/icons unless explicitly labeled as comment/reply expanders
+    const hasCmtOrReplyNoun = /ความคิดเห็น|ความเห็น|คอมเมนต์|การตอบกลับ|รายการตอบกลับ|ข้อความตอบกลับ|คำตอบ|comments?|repl(?:y|ies)/i.test(
+      label + ' ' + ariaLabel
+    );
+    if (
+      !hasCmtOrReplyNoun &&
+      el.querySelector &&
+      el.querySelector(
+        '[aria-label*="ความรู้สึก"], [aria-label*="who reacted" i], [aria-label*="reactions" i], img[src*="reaction"], [aria-label^="ถูกใจ:"], [aria-label^="Like:"], [role="toolbar"]'
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   function expandComments(allowModalToggle = false, scrollToButtons = false, skipFilterTriggers = false) {
     let clicked = 0;
     let clickedExpand = 0;
     let clickedSeeMore = 0;
     let switchedFilter = false;
     let openedFilterMenu = false;
+    const dismissedDialogs = dismissBlockingDialogs();
     const skipScroll = !scrollToButtons;
 
     const singleMain = isSinglePostPageUrl() ? document.querySelector('[role="main"]') : null;
@@ -6747,7 +6915,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     // 1. If a comment filter menu ("ความคิดเห็นทั้งหมด" / "All comments" / "ใหม่ล่าสุด") is currently open, select it WITHOUT scrollIntoView so popover stays open
     const smallPopoverDlgs = Array.from(document.querySelectorAll('[role="dialog"]')).filter((dlg) => {
-      if (!dlg.getBoundingClientRect) return false;
+      if (!dlg.getBoundingClientRect || isNonPostBlockingDialog(dlg)) return false;
       const r = dlg.getBoundingClientRect();
       return r.height > 30 && r.height < 760 && r.width < 800;
     });
@@ -6784,10 +6952,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     const nowMs = Date.now();
     for (const mi of menuItems) {
+      if (mi.closest && mi.closest('[role="tablist"], [role="toolbar"]')) continue;
+      if (mi.getAttribute && mi.getAttribute('role') === 'tab') continue;
       const lastExpAt = mi.dataset ? Number(mi.dataset.gplusExpandedAt || '0') : 0;
       if (lastExpAt > 0 && nowMs - lastExpAt < 900) continue;
       const txt = readSpacedDomText(mi);
-      if (/^(?:(?:แสดง|เลือก)\\s*)?(?:ความคิดเห็นทั้งหมด|ความเห็นทั้งหมด|ดูความคิดเห็นทั้งหมด|ทั้งหมด|All comments)(?:\\s|$)/i.test(txt)) {
+      const isAllCommentsOption =
+        /^(?:(?:แสดง|เลือก)\\s*)?(?:ความคิดเห็นทั้งหมด|ความเห็นทั้งหมด|ดูความคิดเห็นทั้งหมด|All comments)(?:\\s|$)/i.test(txt);
+      const isBareAllInMenu =
+        /^ทั้งหมด$/i.test(txt) && Boolean(mi.closest && mi.closest('[role="menu"], [role="listbox"]'));
+      if (isAllCommentsOption || isBareAllInMenu) {
         if (isMenuItemAlreadyChecked(mi)) {
           if (mi.dataset) mi.dataset.gplusExpandedAt = String(nowMs);
           markOpenFilterButtonsDone();
@@ -6808,6 +6982,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           clickedSeeMore,
           switchedFilter,
           openedFilterMenu: false,
+          dismissedDialogs,
           sig: buildExpandProgressSignature(expandScope),
           hasBusy: hasActiveCommentLoader(expandScope)
         };
@@ -6834,6 +7009,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           clickedSeeMore,
           switchedFilter,
           openedFilterMenu: false,
+          dismissedDialogs,
           sig: buildExpandProgressSignature(expandScope),
           hasBusy: hasActiveCommentLoader(expandScope)
         };
@@ -6848,6 +7024,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         clickedSeeMore: 0,
         switchedFilter: false,
         openedFilterMenu: false,
+        dismissedDialogs,
         sig: buildExpandProgressSignature(expandScope),
         hasBusy: hasActiveCommentLoader(expandScope)
       };
@@ -6866,6 +7043,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         /^(?:ใหม่ล่าสุด|ล่าสุด|Newest|Most recent)(?:\\s*[▾▼])?(?:\\s*(?:แสดง|ระบบ|ค่าเริ่มต้น|โดย|Including).*)?$/i.test(rawTxt) &&
         Boolean(btn.closest('[role="article"], [role="dialog"], [role="complementary"], [aria-posinset], [data-pagelet^="FeedUnit_"], [data-pagelet^="TimelineFeedUnit_"]'));
       if (!COMMENT_FILTER_BTN_RE.test(rawTxt) && !isNewestInCommentBox) continue;
+      if (isReactionOrNonCommentControl(btn, rawTxt, btn.getAttribute('aria-label') || '')) continue;
       if (!isElementVisible(btn)) continue;
       if (btn.dataset) btn.dataset.gplusFilterClicks = String(tries + 1);
       window.__gplusLastFilterBtn = btn;
@@ -6909,6 +7087,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (!isSeeMore && !isExp) continue;
       if (!isExp && !isSeeMore && (HIDE_CONTROL_RE.test(txt) || HIDE_CONTROL_RE.test(aria))) continue;
       if (HIDE_CONTROL_RE.test(txt) && (!aria || !EXPAND_CONTROL_RE.test(aria))) continue;
+      if (isReactionOrNonCommentControl(btn, txt, aria)) continue;
       if (!isElementVisible(btn)) continue;
       matchingControls.push({ el: btn, txt, aria, effLabel, spec: controlSpecificity(btn), isSeeMore, isExp });
     }
@@ -6988,8 +7167,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         for (const btn of toggles) {
           if (btn.dataset && btn.dataset.gplusToggleComments === '1') continue;
           if (btn.closest('a[href]') && !btn.closest('[role="dialog"]')) continue;
+          // Never click a wrapper that contains nested buttons/toolbars (e.g. combined stats row with 👍 1 reaction button)
+          if (btn.querySelector && btn.querySelector('[role="button"], button, [role="toolbar"]')) continue;
           const txt = readSpacedDomText(btn);
-          let aria = cleanTimeText(btn.getAttribute('aria-label') || '');
+          const ownAria = cleanTimeText(btn.getAttribute('aria-label') || '');
+          let aria = ownAria;
           if (!aria && btn.querySelectorAll) {
             for (const ch of btn.querySelectorAll('[aria-label]')) {
               const ca = cleanTimeText(ch.getAttribute('aria-label') || '');
@@ -6999,6 +7181,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               }
             }
           }
+          if (isReactionOrNonCommentControl(btn, txt, ownAria || aria)) continue;
           if (
             !(
               /^\\d+(?:[.,]\\d+)?(?:[KkMm](?![A-Za-z])|\\s*(?:พัน|หมื่น|แสน|ล้าน))?\\s*(?:ความคิดเห็น|ความเห็น|Comments?)$/i.test(txt) ||
@@ -7025,6 +7208,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       clickedSeeMore,
       switchedFilter,
       openedFilterMenu,
+      dismissedDialogs,
       sig: buildExpandProgressSignature(expandScope),
       hasBusy: hasActiveCommentLoader(expandScope)
     };
@@ -8171,7 +8355,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         timestampPrecision: ts.precision,
         hasUnexpandedComments: metrics.hasUnexpandedComments || commentCount > comments.length,
         metricsVerified: true,
-        deepSyncedVersion: isPostCmtComplete ? '2.2.12' : null,
+        deepSyncedVersion: isPostCmtComplete ? '2.2.13' : null,
         deepSyncedCommentCount: isPostCmtComplete ? commentCount : null,
         feedOrder: domIdx,
         isPinned,
@@ -8384,7 +8568,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     };
   }
 
-  window.__gplusVersion = '2.2.12';
+  window.__gplusVersion = '2.2.13';
   window.__gplusHoverHydrate = hoverHydrateMetadata;
   window.__gplusEnsureNewestFeedSort = ensureNewestFeedSort;
   window.__gplusExpandComments = expandComments;
@@ -8394,6 +8578,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   window.__gplusInspectPage = inspectPage;
   window.__gplusAuditPostCompleteness = auditPostCompleteness;
   window.__gplusVerifyPostComments = verifyPostComments;
+  window.__gplusDismissBlockingDialogs = dismissBlockingDialogs;
   // Expose pure helpers for automated DOM testing
   window.__gplusInternal = {
     parseFacebookTimestampDetailed,
@@ -8407,6 +8592,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     expandComments,
     findPostContainers,
     isCommentElement,
+    isNonPostBlockingDialog,
+    dismissBlockingDialogs,
+    isReactionOrNonCommentControl,
     isLoginWall,
     auditPostCompleteness,
     verifyPostComments,
@@ -8438,7 +8626,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>G-PLUS Collector v2.2.12</h1>
+  <h1>G-PLUS Collector v2.2.13</h1>
   <p>ดึงโพสต์ โพสต์ขาย คอมเมนต์ รูปภาพ สติกเกอร์ และคำตอบย่อยครบทุกกลุ่มและเพจ (ตั้งค่าจำนวนจอเบื้องหลังได้ 1-15 จอ · ปิดจอเดิมอัตโนมัติ · ตรวจสอบความครบอัตโนมัติ)</p>
 
   <label>G-PLUS Server URL</label>
@@ -8497,7 +8685,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     <button id="syncAllBtn" class="secondary">ซิงค์ทุกกลุ่มที่เปิดใช้งาน</button>
   </div>
 
-  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.12</div>
+  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.13</div>
   <div id="meta" class="meta"></div>
   <script src="popup.js"></script>
 </body>
@@ -8517,7 +8705,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   function renderMeta(cfg) {
     const parts = [];
     const wCount = Math.max(1, Math.min(15, Math.round(Number(cfg.scraperWindowCount) || ${defaultWindowCount})));
-    parts.push('v2.2.12 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน' : 'ปิด'));
+    parts.push('v2.2.13 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน' : 'ปิด'));
     if (cfg.lastSyncAt) {
       parts.push('ล่าสุด: ' + new Date(cfg.lastSyncAt).toLocaleString('th-TH'));
     }
@@ -8631,7 +8819,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.12)
+  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.13)
 (function () {
   if (
     window.location.hostname === 'aistudio.google.com' &&
@@ -8755,7 +8943,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (!chrome.runtime.lastError && diag && diag.ok) {
             emitBridgePayload({
               connected: true,
-              version: diag.version || '2.2.12',
+              version: diag.version || '2.2.13',
               serverUrl: diag.serverUrl || null,
               hasToken: Boolean(diag.hasToken),
               tokenTail: diag.tokenTail || null,
@@ -8799,7 +8987,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             .then((state) => {
               emitBridgePayload({
                 connected: true,
-                version: '2.2.12',
+                version: '2.2.13',
                 serverUrl: state.serverUrl || null,
                 syncState: state.syncState || 'idle',
                 syncProgress: state.syncProgress || '',
@@ -9107,19 +9295,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'manifest.json',
       language: 'json',
-      description: 'Manifest V3 permission and content-script configuration (v2.2.12)',
+      description: 'Manifest V3 permission and content-script configuration (v2.2.13)',
       content: manifestJson,
     },
     {
       filename: 'background.js',
       language: 'javascript',
-      description: 'Auto-Sync v2.2.12 with protected manual comment-only metadata, isolated parallel windows, post/comment completeness audits, and configurable 1-15 concurrent windows',
+      description: 'Auto-Sync v2.2.13 with protected manual comment-only metadata, isolated parallel windows, post/comment completeness audits, and configurable 1-15 concurrent windows',
       content: backgroundJs,
     },
     {
       filename: 'content.js',
       language: 'javascript',
-      description: 'v2.2.12 Facebook DOM extractor with private-group post fix, unhydrated nested reply capture, portal menu reuse cooldown, and completeness verification',
+      description: 'v2.2.13 Facebook DOM extractor with private-group post fix, unhydrated nested reply capture, portal menu reuse cooldown, and completeness verification',
       content: contentJs,
     },
     {
@@ -9137,7 +9325,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'bridge.js',
       language: 'javascript',
-      description: 'Web-to-Extension command bridge forwarding active filters, window count, parallel manual comment status & automatic token synchronization (v2.2.12)',
+      description: 'Web-to-Extension command bridge forwarding active filters, window count, parallel manual comment status & automatic token synchronization (v2.2.13)',
       content: bridgeJs,
     },
   ];
