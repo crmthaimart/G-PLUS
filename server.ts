@@ -237,6 +237,16 @@ function parseGroupInput(
       };
     }
 
+    const peopleMatch = parsed.pathname.match(/^\/people\/[^/?#]+\/(\d+)(?:\/|$)/i);
+    if (peopleMatch && peopleMatch[1]) {
+      const pid = peopleMatch[1].trim();
+      return {
+        groupId: pid,
+        url: `https://www.facebook.com/profile.php?id=${pid}`,
+        sourceKind: 'page',
+      };
+    }
+
     const pageMatch = parsed.pathname.match(/^\/([^/?#]+)/);
     if (pageMatch && pageMatch[1] && pageMatch[1] !== 'groups') {
       const slug = pageMatch[1];
@@ -397,7 +407,7 @@ function computePostCompleteness(post: Pick<FbPost, 'engagementMetrics' | 'comme
   if (expected === 0 && captured === 0) {
     return 'complete';
   }
-  if (captured >= expected && post.deepSyncedVersion === '2.2.13') {
+  if (captured >= expected && post.deepSyncedVersion === '2.2.14') {
     return 'complete';
   }
   return 'unverified';
@@ -962,7 +972,7 @@ async function processIngestedBatch(
       if (postExpectedCmts > postCapturedCmts || existing.hasUnexpandedComments) {
         const syncedCnt = typeof existing.deepSyncedCommentCount === 'number' ? existing.deepSyncedCommentCount : -1;
         // Clear stale deepSyncedVersion whenever new comments arrive beyond deepSyncedCommentCount or on older versions
-        if (existing.deepSyncedVersion !== '2.2.13' || postExpectedCmts > syncedCnt || existing.hasUnexpandedComments) {
+        if (existing.deepSyncedVersion !== '2.2.14' || postExpectedCmts > syncedCnt || existing.hasUnexpandedComments) {
           existing.deepSyncedVersion = null;
         }
       }
@@ -2843,7 +2853,7 @@ app.get('/api/extension/status', requireAuth, (req, res) => {
   const tokenTail = token ? token.slice(-4) : '';
   const latestRun = db.ingestionRuns[0] ?? null;
   res.json({
-    expectedVersion: '2.2.13',
+    expectedVersion: '2.2.14',
     minCompatibleVersion: '2.1.0',
     serverOrigin: origin,
     tokenFingerprint,
@@ -2860,7 +2870,7 @@ app.options('/api/extension/verify', extensionCors);
 app.get('/api/extension/verify', extensionCors, requireExtensionToken, (_req, res) => {
   res.json({
     ok: true,
-    version: '2.2.13',
+    version: '2.2.14',
     serverTime: new Date().toISOString(),
   });
 });

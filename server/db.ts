@@ -1309,6 +1309,10 @@ export function extractGroupKeyFromFacebookUrl(rawUrl: string): string | null {
     if (parsed.pathname.includes('/profile.php') && profileId) {
       return profileId.trim();
     }
+    const peopleMatch = parsed.pathname.match(/^\/people\/[^/?#]+\/(\d+)(?:\/|$)/i);
+    if (peopleMatch && peopleMatch[1]) {
+      return peopleMatch[1].trim();
+    }
     const pageMatch = parsed.pathname.match(/^\/([^/?#]+)/);
     if (pageMatch && pageMatch[1]) {
       const seg = pageMatch[1].trim();
