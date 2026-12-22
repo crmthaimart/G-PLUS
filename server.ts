@@ -407,7 +407,7 @@ function computePostCompleteness(post: Pick<FbPost, 'engagementMetrics' | 'comme
   if (expected === 0 && captured === 0) {
     return 'complete';
   }
-  if (captured >= expected && post.deepSyncedVersion === '2.2.14') {
+  if (captured >= expected && post.deepSyncedVersion === '2.2.15') {
     return 'complete';
   }
   return 'unverified';
@@ -972,7 +972,7 @@ async function processIngestedBatch(
       if (postExpectedCmts > postCapturedCmts || existing.hasUnexpandedComments) {
         const syncedCnt = typeof existing.deepSyncedCommentCount === 'number' ? existing.deepSyncedCommentCount : -1;
         // Clear stale deepSyncedVersion whenever new comments arrive beyond deepSyncedCommentCount or on older versions
-        if (existing.deepSyncedVersion !== '2.2.14' || postExpectedCmts > syncedCnt || existing.hasUnexpandedComments) {
+        if (existing.deepSyncedVersion !== '2.2.15' || postExpectedCmts > syncedCnt || existing.hasUnexpandedComments) {
           existing.deepSyncedVersion = null;
         }
       }
@@ -2753,9 +2753,17 @@ app.get('/api/extension/config', requirePermission('extension', 'view'), (req, r
 
 app.put('/api/extension/settings', requirePermission('extension', 'edit'), asyncHandler(async (req, res) => {
   const db = loadDb();
+  const prevFreq = db.settings.globalFrequencyMinutes;
   const freq = req.body?.globalFrequencyMinutes;
   if (freq === 15 || freq === 30 || freq === 60) {
     db.settings.globalFrequencyMinutes = freq;
+    if (prevFreq !== freq) {
+      for (const g of db.groups) {
+        if (!g.frequencyMinutes || g.frequencyMinutes === prevFreq) {
+          g.frequencyMinutes = freq;
+        }
+      }
+    }
   }
   if (typeof req.body?.engagementUpdateWindowHours === 'number') {
     db.settings.engagementUpdateWindowHours = Math.max(1, Math.min(72, Math.round(req.body.engagementUpdateWindowHours)));
@@ -2853,7 +2861,7 @@ app.get('/api/extension/status', requireAuth, (req, res) => {
   const tokenTail = token ? token.slice(-4) : '';
   const latestRun = db.ingestionRuns[0] ?? null;
   res.json({
-    expectedVersion: '2.2.14',
+    expectedVersion: '2.2.15',
     minCompatibleVersion: '2.1.0',
     serverOrigin: origin,
     tokenFingerprint,
@@ -2870,7 +2878,7 @@ app.options('/api/extension/verify', extensionCors);
 app.get('/api/extension/verify', extensionCors, requireExtensionToken, (_req, res) => {
   res.json({
     ok: true,
-    version: '2.2.14',
+    version: '2.2.15',
     serverTime: new Date().toISOString(),
   });
 });
