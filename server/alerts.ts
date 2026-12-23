@@ -820,7 +820,12 @@ async function sendSingleRequestWithRetry(
       const errBody = await res.text().catch(() => '');
       lastError = `HTTP ${res.status}${errBody ? `: ${errBody.slice(0, 140)}` : ''}`;
     } catch (err) {
+      const isAbort = err instanceof Error && err.name === 'AbortError';
       lastError = err instanceof Error ? err.message : 'Network error';
+      // On request timeout after POST dispatch, the provider (e.g. Lark) may already have delivered the message; do not retry blindly.
+      if (isAbort && channelType === 'lark') {
+        return { ok: false, status: lastStatus, attempts: attempt, error: `Timeout: ${lastError}` };
+      }
     }
 
     if (attempt < maxRetries) {
@@ -993,6 +998,61 @@ async function sendToChannelWithRetry(
   return { ok: true, status: lastStatus, attempts: totalAttempts || 1, error: null };
 }
 
+const inFlightAlertKeys = new Set<string>();
+
+function normalizeAlertPostUrl(rawUrl: string | null | undefined): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  try {
+    const u = new URL(rawUrl.trim());
+    if (!u.hostname.includes('facebook.com')) return u.toString().replace(/\/+$/, '').toLowerCase();
+    const keepParams = new URLSearchParams();
+    for (const k of ['story_fbid', 'fbid', 'multi_permalinks', 'v', 'set']) {
+      const v = u.searchParams.get(k);
+      if (v) keepParams.set(k, v);
+    }
+    const qs = keepParams.toString();
+    return `${u.origin}${u.pathname.replace(/\/+$/, '')}${qs ? `?${qs}` : ''}`.toLowerCase();
+  } catch {
+    return rawUrl.trim().replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+function getPostAlertDedupTokens(postId: string | null | undefined, postUrl: string | null | undefined): string[] {
+  const tokens: string[] = [];
+  const pid = String(postId || '').trim();
+  if (pid && !pid.startsWith('test-')) {
+    tokens.push(`id:${pid.toLowerCase()}`);
+  }
+  const normUrl = normalizeAlertPostUrl(postUrl);
+  // Only dedup by URL when it identifies a specific post, not a bare group/page root
+  if (
+    normUrl &&
+    /(?:\/posts\/|\/permalink\/|permalink\.php|story\.php|story_fbid=|multi_permalinks=|\/photo|fbid=|\/videos\/|\/reel\/|\/watch\/|\/share\/(?:p|r|v)\/|\/commerce\/listing\/|\/marketplace\/item\/|set=(?:pcb|gm|a)\.)/i.test(
+      normUrl
+    )
+  ) {
+    tokens.push(`url:${normUrl}`);
+  }
+  return tokens;
+}
+
+export function hasSentPostAlert(
+  db: ReturnType<typeof loadDb>,
+  postId: string | null | undefined,
+  postUrl: string | null | undefined,
+  channelId?: string
+): boolean {
+  const targetTokens = new Set(getPostAlertDedupTokens(postId, postUrl));
+  if (targetTokens.size === 0) return false;
+  return db.alertLogs.some((log) => {
+    if (log.status !== 'sent') return false;
+    if (log.triggerType === 'manual_test' || log.triggerType === 'pipeline_failure') return false;
+    if (channelId && log.channelId !== channelId) return false;
+    const logTokens = getPostAlertDedupTokens(log.postId, log.postUrl);
+    return logTokens.some((t) => targetTokens.has(t));
+  });
+}
+
 export async function dispatchAlerts(
   input: AlertDispatchInput,
   specificChannelId?: string
@@ -1007,6 +1067,12 @@ export async function dispatchAlerts(
     return true;
   });
 
+  const isDedupablePostAlert =
+    input.triggerType !== 'manual_test' &&
+    input.triggerType !== 'pipeline_failure' &&
+    !specificChannelId;
+  const dedupTokens = isDedupablePostAlert ? getPostAlertDedupTokens(input.postId, input.postUrl) : [];
+
   const createdLogs: AlertLog[] = [];
   const statsSuffix =
     isPostPayload(input) && input.engagementMetrics
@@ -1015,31 +1081,47 @@ export async function dispatchAlerts(
   const logSummary = input.summary.includes('ถูกใจ ') ? input.summary : `${input.summary}${statsSuffix}`;
 
   for (const channel of candidates) {
-    const result = await sendToChannelWithRetry(channel, input, db.settings.maxRetries || 3);
-    const log: AlertLog = {
-      id: `alt-${crypto.randomBytes(6).toString('hex')}`,
-      channelId: channel.id,
-      channelName: channel.name,
-      channelType: channel.channelType,
-      triggerType: input.triggerType,
-      groupName: input.groupName,
-      postId: input.postId,
-      postUrl: input.postUrl,
-      sentiment: input.sentiment,
-      summary: logSummary,
-      status: result.ok ? 'sent' : 'failed',
-      attempts: result.attempts,
-      responseCode: result.status,
-      errorMessage: result.error,
-      createdAt: new Date().toISOString(),
-    };
-    db.alertLogs.unshift(log);
-    createdLogs.push(log);
+    const channelKeys = dedupTokens.map((t) => `${channel.id}|${t}`);
+    if (isDedupablePostAlert && channelKeys.length > 0) {
+      if (channelKeys.some((k) => inFlightAlertKeys.has(k))) {
+        continue;
+      }
+      if (hasSentPostAlert(loadDb(), input.postId, input.postUrl, channel.id)) {
+        continue;
+      }
+      for (const k of channelKeys) inFlightAlertKeys.add(k);
+    }
+
+    try {
+      const result = await sendToChannelWithRetry(channel, input, loadDb().settings.maxRetries || 3);
+      const log: AlertLog = {
+        id: `alt-${crypto.randomBytes(6).toString('hex')}`,
+        channelId: channel.id,
+        channelName: channel.name,
+        channelType: channel.channelType,
+        triggerType: input.triggerType,
+        groupName: input.groupName,
+        postId: input.postId,
+        postUrl: input.postUrl,
+        sentiment: input.sentiment,
+        summary: logSummary,
+        status: result.ok ? 'sent' : 'failed',
+        attempts: result.attempts,
+        responseCode: result.status,
+        errorMessage: result.error,
+        createdAt: new Date().toISOString(),
+      };
+      const latestDb = loadDb();
+      latestDb.alertLogs.unshift(log);
+      if (latestDb.alertLogs.length > 300) {
+        latestDb.alertLogs = latestDb.alertLogs.slice(0, 300);
+      }
+      saveDb(latestDb);
+      createdLogs.push(log);
+    } finally {
+      for (const k of channelKeys) inFlightAlertKeys.delete(k);
+    }
   }
 
-  if (db.alertLogs.length > 300) {
-    db.alertLogs = db.alertLogs.slice(0, 300);
-  }
-  saveDb(db);
   return createdLogs;
 }

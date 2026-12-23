@@ -30,7 +30,7 @@ import {
   isGeminiCooldownActive,
   matchKeywords,
 } from './server/ai.js';
-import { type AlertDispatchInput, dispatchAlerts, validateExternalWebhookUrl } from './server/alerts.js';
+import { type AlertDispatchInput, dispatchAlerts, hasSentPostAlert, validateExternalWebhookUrl } from './server/alerts.js';
 import {
   type AuthenticatedRequest,
   getEnvAdminEmail,
@@ -536,11 +536,18 @@ async function applySentimentResultsAndAlerts(
     analyzedCount++;
 
     if ((post.sentiment === 'Negative' || post.isCrisis) && !post.alertDispatched) {
-      const logs = await dispatchAlerts(
-        buildPostAlertInput(post, post.isCrisis ? 'crisis_keyword' : 'negative_sentiment')
-      );
-      if (logs.length > 0) {
+      if (hasSentPostAlert(loadDb(), post.postId, post.postUrl)) {
         post.alertDispatched = true;
+      } else {
+        post.alertDispatched = true;
+        const logs = await dispatchAlerts(
+          buildPostAlertInput(post, post.isCrisis ? 'crisis_keyword' : 'negative_sentiment')
+        );
+        if (logs.length === 0 && !hasSentPostAlert(loadDb(), post.postId, post.postUrl)) {
+          post.alertDispatched = false;
+        } else if (logs.length > 0 && logs.every((l) => l.status === 'failed') && !hasSentPostAlert(loadDb(), post.postId, post.postUrl)) {
+          post.alertDispatched = false;
+        }
       }
     }
   }
@@ -1172,17 +1179,27 @@ async function processIngestedBatch(
   );
   if (alertCandidates.length > 0) {
     const runAlerts = async () => {
-      let alerted = false;
+      let dbChanged = false;
       for (const post of alertCandidates) {
         if (post.alertDispatched) continue;
+        const liveDb = loadDb();
+        if (hasSentPostAlert(liveDb, post.postId, post.postUrl)) {
+          post.alertDispatched = true;
+          dbChanged = true;
+          continue;
+        }
+        // Claim immediately BEFORE awaiting network webhook so concurrent AI/deep-sync batches cannot double-send
+        post.alertDispatched = true;
+        dbChanged = true;
         const triggerType = post.isCrisis ? 'crisis_keyword' : 'negative_sentiment';
         const logs = await dispatchAlerts(buildPostAlertInput(post, triggerType));
-        if (logs.length > 0) {
-          post.alertDispatched = true;
-          alerted = true;
+        const sentBeforeOrNow =
+          logs.some((l) => l.status === 'sent') || hasSentPostAlert(loadDb(), post.postId, post.postUrl);
+        if (!sentBeforeOrNow) {
+          post.alertDispatched = false;
         }
       }
-      if (alerted) await saveDbAsync(loadDb());
+      if (dbChanged) await saveDbAsync(loadDb());
     };
     if (source === 'chrome_extension') {
       setImmediate(() => {
@@ -1914,12 +1931,20 @@ app.post('/api/posts/:id/analyze', requirePermission('dashboard', 'edit'), async
     await saveDbAsync(db);
 
     if ((post.sentiment === 'Negative' || post.isCrisis) && !post.alertDispatched) {
-      const logs = await dispatchAlerts(
-        buildPostAlertInput(post, post.isCrisis ? 'crisis_keyword' : 'negative_sentiment')
-      );
-      if (logs.length > 0) {
+      if (hasSentPostAlert(loadDb(), post.postId, post.postUrl)) {
         post.alertDispatched = true;
-        await saveDbAsync(db);
+        await saveDbAsync(loadDb());
+      } else {
+        post.alertDispatched = true;
+        const logs = await dispatchAlerts(
+          buildPostAlertInput(post, post.isCrisis ? 'crisis_keyword' : 'negative_sentiment')
+        );
+        const sentBeforeOrNow =
+          logs.some((l) => l.status === 'sent') || hasSentPostAlert(loadDb(), post.postId, post.postUrl);
+        if (!sentBeforeOrNow) {
+          post.alertDispatched = false;
+        }
+        await saveDbAsync(loadDb());
       }
     }
 
