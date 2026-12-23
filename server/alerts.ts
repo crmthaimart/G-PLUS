@@ -1053,10 +1053,35 @@ export function hasSentPostAlert(
   });
 }
 
+const BANGKOK_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Bangkok',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+export function isPostFromTodayInBangkok(
+  postedAt: string | null | undefined,
+  nowMs = Date.now()
+): boolean {
+  if (!postedAt || typeof postedAt !== 'string') return false;
+  const parsedMs = Date.parse(postedAt);
+  if (!Number.isFinite(parsedMs)) return false;
+  return BANGKOK_DATE_FMT.format(new Date(parsedMs)) === BANGKOK_DATE_FMT.format(new Date(nowMs));
+}
+
 export async function dispatchAlerts(
   input: AlertDispatchInput,
   specificChannelId?: string
 ): Promise<AlertLog[]> {
+  // Only send real post alerts for posts dated today (Asia/Bangkok); never back-alert older posts.
+  if (
+    (input.triggerType === 'negative_sentiment' || input.triggerType === 'crisis_keyword') &&
+    !isPostFromTodayInBangkok(input.postedAt)
+  ) {
+    return [];
+  }
+
   const db = loadDb();
   const candidates = db.alertChannels.filter((ch) => {
     if (specificChannelId) return ch.id === specificChannelId;

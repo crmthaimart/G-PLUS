@@ -30,7 +30,7 @@ import {
   isGeminiCooldownActive,
   matchKeywords,
 } from './server/ai.js';
-import { type AlertDispatchInput, dispatchAlerts, hasSentPostAlert, validateExternalWebhookUrl } from './server/alerts.js';
+import { type AlertDispatchInput, dispatchAlerts, hasSentPostAlert, isPostFromTodayInBangkok, validateExternalWebhookUrl } from './server/alerts.js';
 import {
   type AuthenticatedRequest,
   getEnvAdminEmail,
@@ -535,7 +535,11 @@ async function applySentimentResultsAndAlerts(
     post.sentimentError = null;
     analyzedCount++;
 
-    if ((post.sentiment === 'Negative' || post.isCrisis) && !post.alertDispatched) {
+    if (
+      (post.sentiment === 'Negative' || post.isCrisis) &&
+      !post.alertDispatched &&
+      isPostFromTodayInBangkok(post.postedAt)
+    ) {
       if (hasSentPostAlert(loadDb(), post.postId, post.postUrl)) {
         post.alertDispatched = true;
       } else {
@@ -1173,9 +1177,12 @@ async function processIngestedBatch(
     scheduleBackgroundAiQueue();
   }
 
-  // Dispatch Real-Time Alerts for newly inserted Negative or Crisis posts
+  // Dispatch Real-Time Alerts only for today's (Asia/Bangkok) Negative or Crisis posts
   const alertCandidates = processedPosts.filter(
-    (post) => !post.alertDispatched && (post.isCrisis || post.sentiment === 'Negative')
+    (post) =>
+      !post.alertDispatched &&
+      (post.isCrisis || post.sentiment === 'Negative') &&
+      isPostFromTodayInBangkok(post.postedAt)
   );
   if (alertCandidates.length > 0) {
     const runAlerts = async () => {
@@ -1930,7 +1937,11 @@ app.post('/api/posts/:id/analyze', requirePermission('dashboard', 'edit'), async
     post.sentimentError = null;
     await saveDbAsync(db);
 
-    if ((post.sentiment === 'Negative' || post.isCrisis) && !post.alertDispatched) {
+    if (
+      (post.sentiment === 'Negative' || post.isCrisis) &&
+      !post.alertDispatched &&
+      isPostFromTodayInBangkok(post.postedAt)
+    ) {
       if (hasSentPostAlert(loadDb(), post.postId, post.postUrl)) {
         post.alertDispatched = true;
         await saveDbAsync(loadDb());
