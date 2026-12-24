@@ -1072,16 +1072,26 @@ export interface PostAlertMeta {
   groupName?: string | null;
 }
 
-export function getPostAlertDedupTokens(
+function hasRealFacebookPostId(
   postId: string | null | undefined,
-  postUrl: string | null | undefined,
-  meta?: PostAlertMeta
+  postUrl: string | null | undefined
+): boolean {
+  const pid = String(postId || '').trim();
+  if (pid && !pid.startsWith('fb_') && !pid.startsWith('test-') && /^(?:\d{6,}|pfbid[a-z0-9]+)$/i.test(pid)) {
+    return true;
+  }
+  return Boolean(extractCanonicalPostIdFromUrl(postUrl));
+}
+
+function getStrictIdentityTokens(
+  postId: string | null | undefined,
+  postUrl: string | null | undefined
 ): string[] {
   const tokens = new Set<string>();
   const pid = String(postId || '').trim().toLowerCase();
   if (pid && !pid.startsWith('test-')) {
     tokens.add(`id:${pid}`);
-    if (/^(?:\d{6,}|pfbid[a-z0-9]+)$/i.test(pid)) {
+    if (!pid.startsWith('fb_') && /^(?:\d{6,}|pfbid[a-z0-9]+)$/i.test(pid)) {
       tokens.add(`fbid:${pid}`);
     }
   }
@@ -1099,11 +1109,38 @@ export function getPostAlertDedupTokens(
   ) {
     tokens.add(`url:${normUrl}`);
   }
+  return Array.from(tokens);
+}
+
+function getUnidentifiedFingerprintToken(meta?: PostAlertMeta): string {
   const fp = normalizeContentFingerprint(meta?.postContent, meta?.groupId || meta?.groupName);
-  if (fp) {
-    tokens.add(fp);
+  return fp ? `txt_unid:${fp.slice(4)}` : '';
+}
+
+export function getPostAlertDedupTokens(
+  postId: string | null | undefined,
+  postUrl: string | null | undefined,
+  meta?: PostAlertMeta
+): string[] {
+  const tokens = new Set<string>(getStrictIdentityTokens(postId, postUrl));
+  // Only attach a content fingerprint key when the post lacks a real Facebook post ID,
+  // so two distinct real posts sharing the same template/promo text NEVER collide.
+  if (!hasRealFacebookPostId(postId, postUrl)) {
+    const unidFp = getUnidentifiedFingerprintToken(meta);
+    if (unidFp) tokens.add(unidFp);
   }
   return Array.from(tokens);
+}
+
+export function isPostAlertInFlight(
+  postId: string | null | undefined,
+  postUrl: string | null | undefined,
+  meta?: PostAlertMeta
+): boolean {
+  const tokens = getStrictIdentityTokens(postId, postUrl);
+  const unidFp = getUnidentifiedFingerprintToken(meta);
+  if (unidFp) tokens.push(unidFp);
+  return tokens.some((t) => inFlightPostAlertKeys.has(t));
 }
 
 function recordSentPostAlertKeys(db: ReturnType<typeof loadDb>, tokens: string[]): void {
@@ -1115,12 +1152,13 @@ function recordSentPostAlertKeys(db: ReturnType<typeof loadDb>, tokens: string[]
   const tokenSet = new Set(tokens);
   for (const p of db.posts) {
     if (p.alertDispatched) continue;
-    const pTokens = getPostAlertDedupTokens(p.postId, p.postUrl, {
+    const strictTokens = getStrictIdentityTokens(p.postId, p.postUrl);
+    const unidFp = getUnidentifiedFingerprintToken({
       postContent: p.postContent,
       groupId: p.groupId,
       groupName: p.groupName,
     });
-    if (pTokens.some((t) => tokenSet.has(t))) {
+    if (strictTokens.some((t) => tokenSet.has(t)) || (unidFp && tokenSet.has(unidFp))) {
       p.alertDispatched = true;
     }
   }
@@ -1133,38 +1171,26 @@ export function hasSentPostAlert(
   channelId?: string,
   meta?: PostAlertMeta
 ): boolean {
-  const targetTokens = new Set(getPostAlertDedupTokens(postId, postUrl, meta));
-  if (targetTokens.size === 0) return false;
+  const strictTokens = new Set(getStrictIdentityTokens(postId, postUrl));
+  const unidFp = getUnidentifiedFingerprintToken(meta);
+  if (strictTokens.size === 0 && !unidFp) return false;
 
   // 1. Check permanent post-level sent ledger (survives alertLogs rotation and pipeline failures)
+  //    Only trusts real confirmed sends / ambiguous Lark timeouts — NEVER unverified post.alertDispatched flags.
   if (!channelId && Array.isArray(db.sentAlertKeys) && db.sentAlertKeys.length > 0) {
     for (const key of db.sentAlertKeys) {
-      if (targetTokens.has(key)) return true;
+      if (strictTokens.has(key)) return true;
+      if (unidFp && key === unidFp) return true;
     }
   }
 
-  // 2. Check existing db.posts records (catches alias IDs/URLs/content fingerprints already alerted)
-  if (!channelId && Array.isArray(db.posts)) {
-    for (const p of db.posts) {
-      if (!p.alertDispatched) continue;
-      const pTokens = getPostAlertDedupTokens(p.postId, p.postUrl, {
-        postContent: p.postContent,
-        groupId: p.groupId,
-        groupName: p.groupName,
-      });
-      if (pTokens.some((t) => targetTokens.has(t))) return true;
-    }
-  }
-
-  // 3. Check alertLogs (per-channel or global)
+  // 2. Check alertLogs (per-channel or global) for confirmed 'sent' records
   return db.alertLogs.some((log) => {
     if (log.status !== 'sent') return false;
     if (log.triggerType === 'manual_test' || log.triggerType === 'pipeline_failure') return false;
     if (channelId && log.channelId !== channelId) return false;
-    const logTokens = getPostAlertDedupTokens(log.postId, log.postUrl, {
-      groupName: log.groupName,
-    });
-    return logTokens.some((t) => targetTokens.has(t));
+    const logStrictTokens = getStrictIdentityTokens(log.postId, log.postUrl);
+    return logStrictTokens.some((t) => strictTokens.has(t));
   });
 }
 
@@ -1221,16 +1247,26 @@ export async function dispatchAlerts(
   const dedupTokens = isDedupablePostAlert
     ? getPostAlertDedupTokens(input.postId, input.postUrl, dedupMeta)
     : [];
+  const lockTokens = isDedupablePostAlert
+    ? Array.from(
+        new Set([
+          ...dedupTokens,
+          ...(!hasRealFacebookPostId(input.postId, input.postUrl) && getUnidentifiedFingerprintToken(dedupMeta)
+            ? [getUnidentifiedFingerprintToken(dedupMeta)]
+            : []),
+        ])
+      )
+    : [];
 
-  // Strict 1-post = 1-alert guard BEFORE entering channel loop (prevents concurrent & repeat sends)
-  if (isDedupablePostAlert && dedupTokens.length > 0) {
-    if (dedupTokens.some((t) => inFlightPostAlertKeys.has(t))) {
+  // Strict 1-post = 1-alert guard synchronously BEFORE first await (prevents concurrent & repeat sends)
+  if (isDedupablePostAlert && lockTokens.length > 0) {
+    if (lockTokens.some((t) => inFlightPostAlertKeys.has(t))) {
       return [];
     }
     if (hasSentPostAlert(db, input.postId, input.postUrl, undefined, dedupMeta)) {
       return [];
     }
-    for (const t of dedupTokens) inFlightPostAlertKeys.add(t);
+    for (const t of lockTokens) inFlightPostAlertKeys.add(t);
   }
 
   const createdLogs: AlertLog[] = [];
@@ -1297,7 +1333,7 @@ export async function dispatchAlerts(
     }
   } finally {
     if (isDedupablePostAlert) {
-      for (const t of dedupTokens) inFlightPostAlertKeys.delete(t);
+      for (const t of lockTokens) inFlightPostAlertKeys.delete(t);
     }
   }
 

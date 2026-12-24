@@ -30,7 +30,7 @@ import {
   isGeminiCooldownActive,
   matchKeywords,
 } from './server/ai.js';
-import { type AlertDispatchInput, dispatchAlerts, hasSentPostAlert, isPostFromTodayInBangkok, validateExternalWebhookUrl } from './server/alerts.js';
+import { type AlertDispatchInput, dispatchAlerts, hasSentPostAlert, isPostAlertInFlight, isPostFromTodayInBangkok, validateExternalWebhookUrl } from './server/alerts.js';
 import {
   type AuthenticatedRequest,
   getEnvAdminEmail,
@@ -541,32 +541,36 @@ async function applySentimentResultsAndAlerts(
       !post.alertDispatched &&
       isPostFromTodayInBangkok(post.postedAt)
     ) {
-      const alertMeta = {
-        postContent: post.postContent,
-        groupId: post.groupId,
-        groupName: post.groupName,
-      };
-      if (hasSentPostAlert(loadDb(), post.postId, post.postUrl, undefined, alertMeta)) {
-        post.alertDispatched = true;
-      } else {
-        post.alertDispatched = true;
-        const logs = await dispatchAlerts(
-          buildPostAlertInput(post, post.isCrisis ? 'crisis_keyword' : 'negative_sentiment')
-        );
-        const allFailedCleanly =
-          logs.length > 0 &&
-          logs.every(
-            (l) =>
-              l.status === 'failed' &&
-              !(l.channelType === 'lark' && String(l.errorMessage || '').startsWith('Timeout:'))
-          );
-        if (allFailedCleanly && !hasSentPostAlert(loadDb(), post.postId, post.postUrl, undefined, alertMeta)) {
-          post.alertDispatched = false;
-        }
-      }
+      await tryDispatchPostAlert(post);
     }
   }
   return analyzedCount;
+}
+
+async function tryDispatchPostAlert(post: FbPost): Promise<boolean> {
+  const alertMeta = {
+    postContent: post.postContent,
+    groupId: post.groupId,
+    groupName: post.groupName,
+  };
+  if (hasSentPostAlert(loadDb(), post.postId, post.postUrl, undefined, alertMeta)) {
+    post.alertDispatched = true;
+    return true;
+  }
+  if (isPostAlertInFlight(post.postId, post.postUrl, alertMeta)) {
+    return false;
+  }
+  const triggerType = post.isCrisis ? 'crisis_keyword' : 'negative_sentiment';
+  const logs = await dispatchAlerts(buildPostAlertInput(post, triggerType));
+  const confirmedOrAmbiguous =
+    logs.some(
+      (l) =>
+        l.status === 'sent' ||
+        (l.channelType === 'lark' && String(l.errorMessage || '').startsWith('Timeout:'))
+    ) ||
+    hasSentPostAlert(loadDb(), post.postId, post.postUrl, undefined, alertMeta);
+  post.alertDispatched = confirmedOrAmbiguous;
+  return confirmedOrAmbiguous;
 }
 
 function scheduleBackgroundAiQueue() {
@@ -1205,32 +1209,8 @@ async function processIngestedBatch(
       let dbChanged = false;
       for (const post of alertCandidates) {
         if (post.alertDispatched) continue;
-        const alertMeta = {
-          postContent: post.postContent,
-          groupId: post.groupId,
-          groupName: post.groupName,
-        };
-        const liveDb = loadDb();
-        if (hasSentPostAlert(liveDb, post.postId, post.postUrl, undefined, alertMeta)) {
-          post.alertDispatched = true;
-          dbChanged = true;
-          continue;
-        }
-        // Claim immediately BEFORE awaiting network webhook so concurrent AI/deep-sync batches cannot double-send
-        post.alertDispatched = true;
-        dbChanged = true;
-        const triggerType = post.isCrisis ? 'crisis_keyword' : 'negative_sentiment';
-        const logs = await dispatchAlerts(buildPostAlertInput(post, triggerType));
-        const allFailedCleanly =
-          logs.length > 0 &&
-          logs.every(
-            (l) =>
-              l.status === 'failed' &&
-              !(l.channelType === 'lark' && String(l.errorMessage || '').startsWith('Timeout:'))
-          );
-        if (allFailedCleanly && !hasSentPostAlert(loadDb(), post.postId, post.postUrl, undefined, alertMeta)) {
-          post.alertDispatched = false;
-        }
+        const sentNow = await tryDispatchPostAlert(post);
+        if (sentNow) dbChanged = true;
       }
       if (dbChanged) await saveDbAsync(loadDb());
     };
@@ -1754,6 +1734,13 @@ app.get('/api/dashboard', requirePermission('dashboard', 'view'), (req, res) => 
   const responsePosts = lite
     ? slicedPosts.map((p) => ({
         ...p,
+        alertDispatched:
+          Boolean(p.alertDispatched) &&
+          hasSentPostAlert(db, p.postId, p.postUrl, undefined, {
+            postContent: p.postContent,
+            groupId: p.groupId,
+            groupName: p.groupName,
+          }),
         postContent: '',
         mediaUrls: [],
         stickerUrls: [],
@@ -1762,6 +1749,13 @@ app.get('/api/dashboard', requirePermission('dashboard', 'view'), (req, res) => 
       }))
     : slicedPosts.map((p) => ({
         ...p,
+        alertDispatched:
+          Boolean(p.alertDispatched) &&
+          hasSentPostAlert(db, p.postId, p.postUrl, undefined, {
+            postContent: p.postContent,
+            groupId: p.groupId,
+            groupName: p.groupName,
+          }),
         comments: [...(p.comments || [])].sort(compareCommentsTimelineDesc),
       }));
 
@@ -1968,32 +1962,8 @@ app.post('/api/posts/:id/analyze', requirePermission('dashboard', 'edit'), async
       !post.alertDispatched &&
       isPostFromTodayInBangkok(post.postedAt)
     ) {
-      const alertMeta = {
-        postContent: post.postContent,
-        groupId: post.groupId,
-        groupName: post.groupName,
-      };
-      if (hasSentPostAlert(loadDb(), post.postId, post.postUrl, undefined, alertMeta)) {
-        post.alertDispatched = true;
-        await saveDbAsync(loadDb());
-      } else {
-        post.alertDispatched = true;
-        await saveDbAsync(loadDb());
-        const logs = await dispatchAlerts(
-          buildPostAlertInput(post, post.isCrisis ? 'crisis_keyword' : 'negative_sentiment')
-        );
-        const allFailedCleanly =
-          logs.length > 0 &&
-          logs.every(
-            (l) =>
-              l.status === 'failed' &&
-              !(l.channelType === 'lark' && String(l.errorMessage || '').startsWith('Timeout:'))
-          );
-        if (allFailedCleanly && !hasSentPostAlert(loadDb(), post.postId, post.postUrl, undefined, alertMeta)) {
-          post.alertDispatched = false;
-        }
-        await saveDbAsync(loadDb());
-      }
+      await tryDispatchPostAlert(post);
+      await saveDbAsync(loadDb());
     }
 
     res.json({ post });
