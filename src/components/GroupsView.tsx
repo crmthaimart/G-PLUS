@@ -171,7 +171,7 @@ export function GroupsView({
     <div className="space-y-6">
       {!canEdit && (
         <div className="px-4 py-3 text-xs text-slate-700 bg-slate-100 border border-slate-200 rounded-lg">
-          บัญชีของคุณมีสิทธิ์เฉพาะการดูข้อมูล (View Only) ในเมนูจัดการกลุ่มเป้าหมาย
+          บัญชีของคุณมีสิทธิ์ดูข้อมูลและกดส่งคำขอดึงข้อมูลไปยังคิวเครื่อง Admin ได้ (ไม่สามารถเพิ่ม แก้ไข หรือลบกลุ่มได้)
         </div>
       )}
 
@@ -302,7 +302,7 @@ export function GroupsView({
             <h2 className="text-sm font-semibold text-slate-900">รายการกลุ่มและเพจ Facebook ที่ติดตาม</h2>
             <span className="text-xs text-slate-500 font-mono tabular-nums">{groups.length} รายการ</span>
           </div>
-          {canEdit && onTriggerAllSync && (
+          {onTriggerAllSync && (
             <button
               type="button"
               onClick={() => onTriggerAllSync()}
@@ -328,7 +328,9 @@ export function GroupsView({
                 <th className="py-3 px-4">รอบดึงข้อมูล</th>
                 <th className="py-3 px-4">สถานะ</th>
                 <th className="py-3 px-4">ซิงค์ล่าสุด</th>
-                {canEdit && <th className="py-3 px-4 text-right">จัดการ</th>}
+                {(canEdit || onTriggerSingleGroup) && (
+                  <th className="py-3 px-4 text-right">{canEdit ? 'จัดการ' : 'ดึงข้อมูล'}</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-sm">
@@ -406,60 +408,65 @@ export function GroupsView({
                         <div className="text-red-700 font-sans mt-0.5">{g.lastError}</div>
                       )}
                     </td>
-                    {canEdit && (
+                    {(canEdit || onTriggerSingleGroup) && (
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-2">
                           <button
+                            type="button"
                             onClick={() => handleTrigger(g)}
-                            title="สั่ง Chrome Extension ดึงข้อมูลกลุ่ม/เพจนี้ทันที"
+                            title="สั่ง Chrome Extension (เครื่อง Admin) ดึงข้อมูลกลุ่ม/เพจนี้"
                             className="p-1.5 text-slate-600 hover:text-blue-700 cursor-pointer"
                           >
                             <Play className="w-4 h-4" />
                           </button>
-                          <button
-                            onClick={() => {
-                              setEditingId(g.id);
-                              setForm({
-                                urlOrId: g.url,
-                                name: g.name,
-                                sourceKind: g.sourceKind || 'group',
-                                type: g.type,
-                                privacy: g.privacy,
-                                status: g.status,
-                                frequencyMinutes: g.frequencyMinutes,
-                              });
-                            }}
-                            title="แก้ไข"
-                            className="p-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          {confirmDeleteId === g.id ? (
-                            <span className="inline-flex items-center gap-1.5 text-xs whitespace-nowrap">
+                          {canEdit && (
+                            <>
                               <button
-                                type="button"
-                                onClick={() => handleDelete(g.id)}
-                                className="text-red-700 hover:text-red-900 font-semibold cursor-pointer"
+                                onClick={() => {
+                                  setEditingId(g.id);
+                                  setForm({
+                                    urlOrId: g.url,
+                                    name: g.name,
+                                    sourceKind: g.sourceKind || 'group',
+                                    type: g.type,
+                                    privacy: g.privacy,
+                                    status: g.status,
+                                    frequencyMinutes: g.frequencyMinutes,
+                                  });
+                                }}
+                                title="แก้ไข"
+                                className="p-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
                               >
-                                ยืนยันลบ
+                                <Pencil className="w-4 h-4" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(null)}
-                                className="text-slate-500 hover:text-slate-800 cursor-pointer"
-                              >
-                                ยกเลิก
-                              </button>
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(g.id)}
-                              title="ลบกลุ่ม"
-                              className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                              {confirmDeleteId === g.id ? (
+                                <span className="inline-flex items-center gap-1.5 text-xs whitespace-nowrap">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDelete(g.id)}
+                                    className="text-red-700 hover:text-red-900 font-semibold cursor-pointer"
+                                  >
+                                    ยืนยันลบ
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                                  >
+                                    ยกเลิก
+                                  </button>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDelete(g.id)}
+                                  title="ลบกลุ่ม"
+                                  className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </>
                           )}
                         </div>
                       </td>

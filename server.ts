@@ -39,6 +39,7 @@ import {
   hashPassword,
   isSetupNeeded,
   requireAnyEdit,
+  requireAnyView,
   requireAuth,
   requireExtensionToken,
   requirePermission,
@@ -407,7 +408,7 @@ function computePostCompleteness(post: Pick<FbPost, 'engagementMetrics' | 'comme
   if (expected === 0 && captured === 0) {
     return 'complete';
   }
-  if (captured >= expected && post.deepSyncedVersion === '2.2.19') {
+  if (captured >= expected && post.deepSyncedVersion === '2.2.20') {
     return 'complete';
   }
   return 'unverified';
@@ -999,9 +1000,13 @@ async function processIngestedBatch(
       if (postExpectedCmts > postCapturedCmts || existing.hasUnexpandedComments) {
         const syncedCnt = typeof existing.deepSyncedCommentCount === 'number' ? existing.deepSyncedCommentCount : -1;
         // Clear stale deepSyncedVersion whenever new comments arrive beyond deepSyncedCommentCount or on older versions
-        if (existing.deepSyncedVersion !== '2.2.19' || postExpectedCmts > syncedCnt || existing.hasUnexpandedComments) {
+        if (existing.deepSyncedVersion !== '2.2.20' || postExpectedCmts > syncedCnt || existing.hasUnexpandedComments) {
           existing.deepSyncedVersion = null;
         }
+      }
+      if (existing.manualSyncRequestedAt) {
+        existing.manualSyncRequestedAt = null;
+        didUpdate = true;
       }
       existing.commentCompleteness = computePostCompleteness(existing);
 
@@ -2288,7 +2293,7 @@ app.patch('/api/posts/:id/watchlist', requireAnyEdit(['dashboard', 'watchlist'])
   res.json({ item: toWatchlistPostItem(post, Date.now()) });
 }));
 
-app.post('/api/watchlist/force-check', requireAnyEdit(['dashboard', 'watchlist']), asyncHandler(async (req, res) => {
+app.post('/api/watchlist/force-check', requireAnyView(['dashboard', 'watchlist']), asyncHandler(async (req, res) => {
   const db = loadDb();
   const targetPostId = typeof req.body?.postId === 'string' ? req.body.postId.trim() : '';
   let queuedCount = 0;
@@ -2306,7 +2311,7 @@ app.post('/api/watchlist/force-check', requireAnyEdit(['dashboard', 'watchlist']
   });
 }));
 
-app.post('/api/posts/:id/sync', requireAnyEdit(['dashboard', 'watchlist']), asyncHandler(async (req, res) => {
+app.post('/api/posts/:id/sync', requireAnyView(['dashboard', 'watchlist']), asyncHandler(async (req, res) => {
   const db = loadDb();
   const targetId = String(req.params.id || '').trim();
   const post = db.posts.find((p) => p.id === targetId || p.postId === targetId);
@@ -2318,8 +2323,10 @@ app.post('/api/posts/:id/sync', requireAnyEdit(['dashboard', 'watchlist']), asyn
     res.status(400).json({ error: 'โพสต์นี้ไม่มีลิงก์ต้นทางสำหรับเปิดดึงคอมเมนต์' });
     return;
   }
+  const requestedAt = new Date().toISOString();
   post.deepSyncedVersion = null;
   post.hasUnexpandedComments = true;
+  post.manualSyncRequestedAt = requestedAt;
   await saveDbAsync(db);
   res.json({
     ok: true,
@@ -2327,6 +2334,7 @@ app.post('/api/posts/:id/sync', requireAnyEdit(['dashboard', 'watchlist']), asyn
     postId: post.postId,
     groupName: post.groupName,
     postUrl: post.postUrl,
+    requestedAt,
     scraperWindowCount: 1,
   });
 }));
@@ -2444,7 +2452,7 @@ app.delete('/api/groups/:id', requirePermission('groups', 'edit'), asyncHandler(
   res.json({ ok: true });
 }));
 
-app.post('/api/groups/trigger-all', requireAnyEdit(['groups', 'dashboard', 'extension']), asyncHandler(async (req, res) => {
+app.post('/api/groups/trigger-all', requireAnyView(['groups', 'dashboard', 'extension']), asyncHandler(async (req, res) => {
   const db = loadDb();
   const now = new Date().toISOString();
   const syncWindow = resolveSyncWindow(
@@ -2466,8 +2474,10 @@ app.post('/api/groups/trigger-all', requireAnyEdit(['groups', 'dashboard', 'exte
     grp.lastError = null;
     queuedCount++;
   }
-  db.settings.syncAllRequestedAt = now;
-  db.settings.activeSyncWindow = syncWindow;
+  if (!targetGroupId) {
+    db.settings.syncAllRequestedAt = now;
+    db.settings.activeSyncWindow = syncWindow;
+  }
   await saveDbAsync(db);
   res.json({
     queuedCount,
@@ -2477,7 +2487,7 @@ app.post('/api/groups/trigger-all', requireAnyEdit(['groups', 'dashboard', 'exte
   });
 }));
 
-app.post('/api/groups/:id/trigger', requirePermission('groups', 'edit'), asyncHandler(async (req, res) => {
+app.post('/api/groups/:id/trigger', requirePermission('groups', 'view'), asyncHandler(async (req, res) => {
   const db = loadDb();
   const group = db.groups.find((g) => g.id === req.params.id);
   if (!group) {
@@ -2903,7 +2913,7 @@ app.get('/api/extension/status', requireAuth, (req, res) => {
   const tokenTail = token ? token.slice(-4) : '';
   const latestRun = db.ingestionRuns[0] ?? null;
   res.json({
-    expectedVersion: '2.2.19',
+    expectedVersion: '2.2.20',
     minCompatibleVersion: '2.1.0',
     serverOrigin: origin,
     tokenFingerprint,
@@ -2920,7 +2930,7 @@ app.options('/api/extension/verify', extensionCors);
 app.get('/api/extension/verify', extensionCors, requireExtensionToken, (_req, res) => {
   res.json({
     ok: true,
-    version: '2.2.19',
+    version: '2.2.20',
     serverTime: new Date().toISOString(),
   });
 });
@@ -2928,8 +2938,26 @@ app.get('/api/extension/verify', extensionCors, requireExtensionToken, (_req, re
 app.options('/api/extension/groups', extensionCors);
 app.get('/api/extension/groups', extensionCors, requireExtensionToken, (_req, res) => {
   const db = loadDb();
+  const maxQueueAgeMs = 24 * 60 * 60 * 1000;
+  const nowMs = Date.now();
+  const pendingPostSyncs = db.posts
+    .filter((p) => {
+      if (!p.manualSyncRequestedAt || !p.postUrl || !/^https?:\/\//i.test(p.postUrl)) return false;
+      const reqMs = Date.parse(p.manualSyncRequestedAt);
+      return Number.isFinite(reqMs) && nowMs - reqMs <= maxQueueAgeMs;
+    })
+    .sort((a, b) => Date.parse(b.manualSyncRequestedAt || '') - Date.parse(a.manualSyncRequestedAt || ''))
+    .slice(0, 10)
+    .map((p) => ({
+      postId: p.postId,
+      groupId: p.groupId,
+      groupName: p.groupName,
+      postUrl: p.postUrl,
+      requestedAt: p.manualSyncRequestedAt,
+    }));
   res.json({
     groups: db.groups,
+    pendingPostSyncs,
     settings: {
       globalFrequencyMinutes: db.settings.globalFrequencyMinutes,
       engagementUpdateWindowHours: db.settings.engagementUpdateWindowHours,

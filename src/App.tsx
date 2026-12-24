@@ -240,9 +240,13 @@ export default function App() {
   const currentPermission = permissions[activeMenu] ?? 'hidden';
   const canEdit = currentPermission === 'edit';
   const canTriggerAnySync =
+    permissions.dashboard === 'view' ||
     permissions.dashboard === 'edit' ||
+    permissions.watchlist === 'view' ||
     permissions.watchlist === 'edit' ||
+    permissions.groups === 'view' ||
     permissions.groups === 'edit' ||
+    permissions.extension === 'view' ||
     permissions.extension === 'edit';
   const isSyncRunning = triggering || bridge.syncState === 'running';
   const currentNav = NAV_ITEMS.find((n) => n.key === activeMenu);

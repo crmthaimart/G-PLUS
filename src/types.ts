@@ -106,6 +106,7 @@ export interface FbPost {
   deepSyncedCommentCount?: number | null;
   hasUnexpandedComments?: boolean;
   commentCompleteness?: 'complete' | 'incomplete' | 'unverified';
+  manualSyncRequestedAt?: string | null;
   scrapedAt: string;
   lastMetricSyncAt: string;
   engagementMetrics: EngagementMetrics;

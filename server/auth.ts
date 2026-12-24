@@ -206,6 +206,28 @@ export function requireAnyEdit(menus: MenuKey[]) {
   };
 }
 
+export function requireAnyView(menus: MenuKey[]) {
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    const resolved = resolveRequestUser(req);
+    if (!resolved) {
+      res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนใช้งาน (Unauthorized)' });
+      return;
+    }
+    req.authUser = resolved.user;
+    req.authPermissions = resolved.permissions;
+
+    const hasView = menus.some((m) => {
+      const level = resolved.permissions[m] ?? 'hidden';
+      return level === 'view' || level === 'edit';
+    });
+    if (!hasView) {
+      res.status(403).json({ error: 'บัญชีของคุณไม่มีสิทธิ์เข้าถึงคำสั่งนี้' });
+      return;
+    }
+    next();
+  };
+}
+
 export function requireExtensionToken(req: Request, res: Response, next: NextFunction) {
   const provided = String(req.headers['x-extension-token'] || '').trim();
   const db = loadDb();

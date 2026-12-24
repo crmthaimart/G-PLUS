@@ -244,7 +244,7 @@ export function ExtensionView({
         </div>
 
         <div className="flex flex-wrap items-center gap-3 shrink-0">
-          {canEdit && onTriggerAllSync && (
+          {onTriggerAllSync && (
             <button
               type="button"
               onClick={() => onTriggerAllSync()}

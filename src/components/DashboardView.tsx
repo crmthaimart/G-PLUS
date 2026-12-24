@@ -628,7 +628,7 @@ export function DashboardView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {canEdit && onTriggerAllSync && (
+          {onTriggerAllSync && (
             <button
               type="button"
               onClick={() =>
@@ -1189,7 +1189,7 @@ export function DashboardView({
                             </span>
                           )}
                         </div>
-                        {canEdit && onTriggerPostSync && post.engagementMetrics.comments > postComments.length && (
+                        {onTriggerPostSync && post.engagementMetrics.comments > postComments.length && (
                           <button
                             type="button"
                             disabled={syncingPostId === post.id || isSyncTriggering}
@@ -1348,7 +1348,7 @@ export function DashboardView({
                           อัปเดตยอด (24h)
                         </button>
                       )}
-                      {canEdit && onTriggerPostSync && (
+                      {onTriggerPostSync && (
                         <button
                           type="button"
                           onClick={async () => {

@@ -282,7 +282,7 @@ function WatchlistCommentsPanel({
               ? `ยังไม่มีข้อความคอมเมนต์ที่ดึงเก็บไว้ (ยอดบน Facebook ${item.engagementMetrics.comments} รายการ)`
               : 'โพสต์นี้ยังไม่มีความคิดเห็น'}
           </span>
-          {canEdit && onTriggerSync && item.engagementMetrics.comments > 0 && (
+          {onTriggerSync && item.engagementMetrics.comments > 0 && (
             <button
               type="button"
               disabled={isSyncTriggering}
@@ -658,7 +658,7 @@ export function WatchlistView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {canEdit && onTriggerWatchlistSync && watchlisted.length > 0 && (
+          {onTriggerWatchlistSync && watchlisted.length > 0 && (
             <button
               type="button"
               disabled={isSyncTriggering}
@@ -931,7 +931,7 @@ export function WatchlistView({
                         })}
                       </span>
                     )}
-                    {canEdit && (onTriggerPostSync || onTriggerWatchlistSync) && (
+                    {(onTriggerPostSync || onTriggerWatchlistSync) && (
                       <button
                         type="button"
                         disabled={isSyncTriggering}

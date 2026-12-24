@@ -318,7 +318,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
   }, [refreshServerStatus, canSyncConfig, pushConfigToBridge, pingBridge]);
 
   const connectionDiagnostics = useMemo<ExtensionConnectionDiagnostics>(() => {
-    const expectedVersion = serverStatus?.expectedVersion || '2.2.19';
+    const expectedVersion = serverStatus?.expectedVersion || '2.2.20';
     const minCompatVersion = serverStatus?.minCompatibleVersion || '2.1.0';
     const currentOrigin =
       typeof window !== 'undefined' ? window.location.origin.replace(/\/+$/, '') : '';
@@ -546,11 +546,12 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         });
       } else {
         const wasConnectedRecently = lastBridgeReplyAtRef.current > 0;
+        const ver = serverStatus?.expectedVersion || '2.2.20';
         setActionNotice({
-          type: 'warning',
+          type: wasConnectedRecently ? 'warning' : 'info',
           message: wasConnectedRecently
-            ? `ส่งคิวดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการไว้แล้ว แต่การเชื่อมต่อ Extension บนหน้าเว็บนี้ถูกตัดหลัง Reload — กรุณารีเฟรชหน้าเว็บ (F5) 1 ครั้งแล้วลองกดใหม่`
-            : `ส่งคิวดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการไว้แล้ว แต่ยังไม่พบ Extension Bridge บนหน้าเว็บนี้ — กรุณาดาวน์โหลด Chrome Extension v${serverStatus?.expectedVersion || '2.2.19'} กด Reload ใน chrome://extensions แล้วรีเฟรชหน้าเว็บ (F5) 1 ครั้ง`,
+            ? `ส่งคำขอดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการเข้าคิวแล้ว แต่การเชื่อมต่อ Extension บนหน้านี้ถูกตัดหลัง Reload — กรุณารีเฟรชหน้าเว็บ (F5) หรือรอระบบเครื่อง Admin ดึงอัตโนมัติภายใน ~1 นาที`
+            : `ส่งคำขอดึงข้อมูล${rangeLabel} (${serverRes.queuedCount} เป้าหมาย) ไปยังคิวเครื่อง Admin แล้ว — Chrome Extension บนเครื่อง Admin จะรับคำขอและเริ่มดึงข้อมูลอัตโนมัติภายใน ~1 นาที (หากเครื่องนี้เป็นเครื่อง Admin กรุณา Reload Extension v${ver} แล้วรีเฟรชหน้าเว็บ F5)`,
         });
       }
       setSyncCompletedTick((t) => t + 1);
@@ -588,9 +589,10 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
             message: `สั่ง Chrome Extension ดึงข้อมูล "${groupName}" (${usedWindowCount} จอ)${rangeLabel} ทันทีแล้ว...`,
           });
         } else {
+          const ver = serverStatus?.expectedVersion || '2.2.20';
           setActionNotice({
-            type: 'warning',
-            message: `ส่งคิวดึงข้อมูล "${groupName}"${rangeLabel} ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v${serverStatus?.expectedVersion || '2.2.19'} แล้ว Reload ใน chrome://extensions)`,
+            type: 'info',
+            message: `ส่งคำขอดึงข้อมูล "${groupName}"${rangeLabel} ไปยังคิวเครื่อง Admin แล้ว — Chrome Extension บนเครื่อง Admin จะรับคำขอและดึงข้อมูลให้อัตโนมัติภายใน ~1 นาที (หากเครื่องนี้เป็นเครื่อง Admin กรุณา Reload Extension v${ver})`,
           });
         }
         setSyncCompletedTick((t) => t + 1);
@@ -636,9 +638,10 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
             message: `สั่ง Chrome Extension ดึงอัปเดตคอมเมนต์และยอด Engagement ของ ${targetText} ทันทีแล้ว...`,
           });
         } else {
+          const ver = serverStatus?.expectedVersion || '2.2.20';
           setActionNotice({
-            type: 'warning',
-            message: `ตั้งคิวอัปเดต ${targetText} ไว้แล้ว (หากต้องการสั่งงานทันที กรุณาดาวน์โหลด Extension v${serverStatus?.expectedVersion || '2.2.19'} แล้วกด Reload + รีเฟรชหน้าเว็บ)`,
+            type: 'info',
+            message: `ส่งคำขออัปเดต ${targetText} ไปยังคิวเครื่อง Admin แล้ว — Chrome Extension บนเครื่อง Admin จะรับคำขอและดึงข้อมูลให้อัตโนมัติภายใน ~1 นาที (หากเครื่องนี้เป็นเครื่อง Admin กรุณา Reload Extension v${ver} และรีเฟรชหน้าเว็บ)`,
           });
         }
         setSyncCompletedTick((t) => t + 1);
@@ -679,9 +682,10 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
             message: `ไม่สามารถสั่ง Chrome Extension ดึงโพสต์นี้ได้: ${cmdRes.error || 'กรุณา Reload Extension แล้วรีเฟรชหน้าเว็บ 1 ครั้ง'}`,
           });
         } else {
+          const ver = serverStatus?.expectedVersion || '2.2.20';
           setActionNotice({
-            type: 'warning',
-            message: `เตรียมโพสต์ ${targetText} สำหรับดึงใหม่แล้ว แต่ยังไม่พบ Extension Bridge — กรุณาดาวน์โหลด Chrome Extension v${serverStatus?.expectedVersion || '2.2.19'} กด Reload ใน chrome://extensions แล้วรีเฟรชหน้าเว็บ (F5)`,
+            type: 'info',
+            message: `ส่งคำขอดึงคอมเมนต์โพสต์ ${targetText} ไปยังคิวเครื่อง Admin แล้ว — Chrome Extension บนเครื่อง Admin จะรับคำขอและดึงคอมเมนต์ให้อัตโนมัติภายใน ~1 นาที (หากเครื่องนี้เป็นเครื่อง Admin กรุณา Reload Extension v${ver} และรีเฟรชหน้าเว็บ F5)`,
           });
         }
         setSyncCompletedTick((t) => t + 1);
