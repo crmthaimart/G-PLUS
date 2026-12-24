@@ -407,7 +407,7 @@ function computePostCompleteness(post: Pick<FbPost, 'engagementMetrics' | 'comme
   if (expected === 0 && captured === 0) {
     return 'complete';
   }
-  if (captured >= expected && post.deepSyncedVersion === '2.2.15') {
+  if (captured >= expected && post.deepSyncedVersion === '2.2.16') {
     return 'complete';
   }
   return 'unverified';
@@ -632,7 +632,8 @@ async function processIngestedBatch(
   groupNameInput: string,
   incomingPosts: IncomingPostPayload[],
   runAiAnalysis = true,
-  completenessAudit: CompletenessAuditPayload | null = null
+  completenessAudit: CompletenessAuditPayload | null = null,
+  skipGroupScrapedTimestamp = false
 ) {
   const startedAt = Date.now();
   const db = loadDb();
@@ -983,7 +984,7 @@ async function processIngestedBatch(
       if (postExpectedCmts > postCapturedCmts || existing.hasUnexpandedComments) {
         const syncedCnt = typeof existing.deepSyncedCommentCount === 'number' ? existing.deepSyncedCommentCount : -1;
         // Clear stale deepSyncedVersion whenever new comments arrive beyond deepSyncedCommentCount or on older versions
-        if (existing.deepSyncedVersion !== '2.2.15' || postExpectedCmts > syncedCnt || existing.hasUnexpandedComments) {
+        if (existing.deepSyncedVersion !== '2.2.16' || postExpectedCmts > syncedCnt || existing.hasUnexpandedComments) {
           existing.deepSyncedVersion = null;
         }
       }
@@ -1123,7 +1124,7 @@ async function processIngestedBatch(
   // Keep global feed ordered from newest post by real postedAt + deterministic FB ID tie-breaker
   db.posts.sort(comparePostsTimelineDesc);
 
-  if (targetGroup) {
+  if (targetGroup && !skipGroupScrapedTimestamp) {
     targetGroup.lastScrapedAt = new Date().toISOString();
     targetGroup.forceSyncRequestedAt = null;
     targetGroup.lastRunStatus = 'success';
@@ -2897,7 +2898,7 @@ app.get('/api/extension/status', requireAuth, (req, res) => {
   const tokenTail = token ? token.slice(-4) : '';
   const latestRun = db.ingestionRuns[0] ?? null;
   res.json({
-    expectedVersion: '2.2.15',
+    expectedVersion: '2.2.16',
     minCompatibleVersion: '2.1.0',
     serverOrigin: origin,
     tokenFingerprint,
@@ -2914,7 +2915,7 @@ app.options('/api/extension/verify', extensionCors);
 app.get('/api/extension/verify', extensionCors, requireExtensionToken, (_req, res) => {
   res.json({
     ok: true,
-    version: '2.2.15',
+    version: '2.2.16',
     serverTime: new Date().toISOString(),
   });
 });
@@ -3065,13 +3066,15 @@ app.post('/api/ingest', extensionCors, requireExtensionToken, asyncHandler(async
     return;
   }
 
+  const skipGroupScrapedTimestamp = req.body?.skipGroupScrapedTimestamp === true;
   const result = await processIngestedBatch(
     'chrome_extension',
     groupId,
     groupName,
     posts,
     true,
-    completenessAudit
+    completenessAudit,
+    skipGroupScrapedTimestamp
   );
   res.status(201).json(result);
 }));
