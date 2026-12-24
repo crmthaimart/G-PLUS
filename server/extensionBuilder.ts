@@ -52,7 +52,7 @@ export function getExtensionFiles(
     {
       manifest_version: 3,
       name: 'G-PLUS Facebook Group Collector',
-      version: '2.2.18',
+      version: '2.2.19',
       description:
         'ดึงโพสต์ โพสต์ขาย คอมเมนต์ รูปภาพจริง สติกเกอร์จริง และคำตอบย่อยครบทุกกลุ่มและเพจ พร้อมระบบตรวจสอบความครบถ้วนของโพสต์และคอมเมนต์อัตโนมัติ',
       permissions: ['storage', 'alarms', 'tabs', 'scripting', 'windows'],
@@ -62,7 +62,7 @@ export function getExtensionFiles(
       },
       action: {
         default_popup: 'popup.html',
-        default_title: 'G-PLUS Collector v2.2.18',
+        default_title: 'G-PLUS Collector v2.2.19',
       },
       content_scripts: [
         {
@@ -86,7 +86,7 @@ export function getExtensionFiles(
     2
   );
 
-  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.18)
+  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.19)
 const DEFAULT_CONFIG = {
   serverUrl: ${JSON.stringify(cleanOrigin)},
   extensionToken: ${JSON.stringify(extensionToken)},
@@ -721,7 +721,11 @@ async function fetchViaOpenTabFrame(cfg, apiPath, options) {
   let sawAuthRedirect = false;
   let sawTokenMismatch = false;
   let lastServerError = null;
-  const reqTimeoutMs = apiPath.startsWith('/api/ingest') ? 45000 : 28000;
+  const reqTimeoutMs = apiPath.startsWith('/api/ingest')
+    ? 45000
+    : apiPath.startsWith('/api/extension/report-failure')
+      ? 10000
+      : 28000;
 
   const handleProxyResult = async (val, tabId) => {
     if (!val || typeof val !== 'object') return { handled: false };
@@ -865,7 +869,7 @@ async function fetchViaOpenTabFrame(cfg, apiPath, options) {
   }
   if (sawTokenMismatch) {
     const tokenErr = new Error(
-      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.18 ใหม่'
+      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.19 ใหม่'
     );
     tokenErr.isHttpClientError = true;
     throw tokenErr;
@@ -891,7 +895,11 @@ async function apiFetch(cfg, apiPath, options = {}) {
     ...(options.headers || {}),
     'X-Extension-Token': cfg.extensionToken
   };
-  const timeoutMs = apiPath.startsWith('/api/ingest') ? 45000 : 28000;
+  const timeoutMs = apiPath.startsWith('/api/ingest')
+    ? 45000
+    : apiPath.startsWith('/api/extension/report-failure')
+      ? 10000
+      : 28000;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -948,7 +956,8 @@ async function reportFailure(cfg, groupId, groupName, errorMessage) {
       body: JSON.stringify({ groupId, groupName, errorMessage })
     });
   } catch (e) {
-    console.error('Failed to report failure to G-PLUS:', e);
+    // Non-fatal telemetry: use warn so Chrome MV3 doesn't flag a red Errors badge on transient timeouts
+    console.warn('Failed to report failure to G-PLUS:', e && e.message ? e.message : e);
   }
 }
 
@@ -965,7 +974,7 @@ async function isTabAlive(tabId) {
 async function ensureContentScript(tabId) {
   const check = await chrome.scripting.executeScript({
     target: { tabId },
-    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.18'
+    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.19'
   });
   const ready = check && check[0] && check[0].result;
   if (!ready) {
@@ -2184,7 +2193,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
       (finalCommentsList.length > 0 || (finalReturnedExpected === 0 && !stillHasUnexpanded)),
     replaceMediaVerified: matchedExactPost && verifiedMediaSet.size > 0,
     hasUnexpandedComments: stillHasUnexpanded || (finalReturnedExpected > 0 && finalCommentsList.length < finalReturnedExpected),
-    deepSyncedVersion: finalIsExhausted ? '2.2.18' : null,
+    deepSyncedVersion: finalIsExhausted ? '2.2.19' : null,
     deepSyncedCommentCount: finalIsExhausted ? finalReturnedExpected : null,
     metricsVerified: true,
     engagementMetrics: {
@@ -2885,7 +2894,7 @@ async function scrapeTabHistory(
           return true;
         });
       if (expected > 0 && expected <= 3 && captured >= expected && !reconciled.hasUnexpandedComments && allRealIds) {
-        reconciled.deepSyncedVersion = '2.2.18';
+        reconciled.deepSyncedVersion = '2.2.19';
         reconciled.deepSyncedCommentCount = expected;
       } else if (expected > 0 || reconciled.hasUnexpandedComments || !allRealIds) {
         reconciled.deepSyncedVersion = null;
@@ -2899,7 +2908,7 @@ async function scrapeTabHistory(
   const isServerPostAlreadyDeepSynced = (srv, srvCommentsCount, srvCaptured, feedHasUnexpanded = false) => {
     if (!srv || feedHasUnexpanded || srv.hasUnexpandedComments) return false;
     const ver = srv.deepSyncedVersion;
-    if (ver === '2.2.18') {
+    if (ver === '2.2.19') {
       if (srvCaptured >= srvCommentsCount) return true;
       if (
         srvCaptured > 0 &&
@@ -2997,7 +3006,7 @@ async function scrapeTabHistory(
     if (scannedTotalCount === 0) {
       if (!finalInspect) {
         throw new Error(
-          'ไม่สามารถอ่านหน้า Facebook ได้ (Content script ไม่ตอบสนอง) กรุณารีโหลด Extension v2.2.18 และลองใหม่'
+          'ไม่สามารถอ่านหน้า Facebook ได้ (Content script ไม่ตอบสนอง) กรุณารีโหลด Extension v2.2.19 และลองใหม่'
         );
       }
       if (finalInspect.isLoginWall) {
@@ -3012,7 +3021,7 @@ async function scrapeTabHistory(
         throw new Error(
           'ตรวจพบโพสต์บนหน้า Facebook (' +
             visibleDomPosts +
-            ' รายการ) แต่ระบบดึงโพสต์ไม่สำเร็จ กรุณารีโหลด Extension v2.2.18 และลองใหม่'
+            ' รายการ) แต่ระบบดึงโพสต์ไม่สำเร็จ กรุณารีโหลด Extension v2.2.19 และลองใหม่'
         );
       }
       if (!finalInspect.hasFeed) {
@@ -3661,7 +3670,7 @@ async function runDeepCommentPool(
             });
           }
           const entry = groupBuffers.get(bufKey);
-          if (reconciled.deepSyncedVersion === '2.2.18' && !reconciled.hasUnexpandedComments) {
+          if (reconciled.deepSyncedVersion === '2.2.19' && !reconciled.hasUnexpandedComments) {
             verifiedCompleteCount++;
             entry.verifiedCount++;
           } else {
@@ -4735,7 +4744,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         sendResponse({
           ok: true,
-          version: '2.2.18',
+          version: '2.2.19',
           serverUrl: cfg.serverUrl || '',
           hasToken: Boolean(tokenStr),
           tokenTail,
@@ -4781,7 +4790,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.18
+  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.19
 (function () {
   function hashId(str) {
     let h1 = 0xdeadbeef ^ str.length;
@@ -8643,7 +8652,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         timestampPrecision: ts.precision,
         hasUnexpandedComments: metrics.hasUnexpandedComments || commentCount > comments.length,
         metricsVerified: true,
-        deepSyncedVersion: isPostCmtComplete ? '2.2.18' : null,
+        deepSyncedVersion: isPostCmtComplete ? '2.2.19' : null,
         deepSyncedCommentCount: isPostCmtComplete ? commentCount : null,
         feedOrder: domIdx,
         isPinned,
@@ -8856,7 +8865,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     };
   }
 
-  window.__gplusVersion = '2.2.18';
+  window.__gplusVersion = '2.2.19';
   window.__gplusHoverHydrate = hoverHydrateMetadata;
   window.__gplusEnsureNewestFeedSort = ensureNewestFeedSort;
   window.__gplusExpandComments = expandComments;
@@ -8914,7 +8923,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>G-PLUS Collector v2.2.18</h1>
+  <h1>G-PLUS Collector v2.2.19</h1>
   <p>ดึงโพสต์ โพสต์ขาย คอมเมนต์ รูปภาพ สติกเกอร์ และคำตอบย่อยครบทุกกลุ่มและเพจ (ตั้งค่าจำนวนจอเบื้องหลังได้ 1-15 จอ · ปิดจอเดิมอัตโนมัติ · ตรวจสอบความครบอัตโนมัติ)</p>
 
   <label>G-PLUS Server URL</label>
@@ -8973,7 +8982,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     <button id="syncAllBtn" class="secondary">ซิงค์ทุกกลุ่มที่เปิดใช้งาน</button>
   </div>
 
-  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.18</div>
+  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.19</div>
   <div id="meta" class="meta"></div>
   <script src="popup.js"></script>
 </body>
@@ -8994,7 +9003,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const parts = [];
     const wCount = Math.max(1, Math.min(15, Math.round(Number(cfg.scraperWindowCount) || ${defaultWindowCount})));
     const fMin = Number(cfg.frequencyMinutes) || 15;
-    parts.push('v2.2.18 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน (ทุก ' + fMin + ' นาที)' : 'ปิด'));
+    parts.push('v2.2.19 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน (ทุก ' + fMin + ' นาที)' : 'ปิด'));
     if (cfg.lastSyncAt) {
       parts.push('ล่าสุด: ' + new Date(cfg.lastSyncAt).toLocaleString('th-TH'));
     }
@@ -9112,7 +9121,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.18)
+  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.19)
 (function () {
   if (
     window.location.hostname === 'aistudio.google.com' &&
@@ -9236,7 +9245,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (!chrome.runtime.lastError && diag && diag.ok) {
             emitBridgePayload({
               connected: true,
-              version: diag.version || '2.2.18',
+              version: diag.version || '2.2.19',
               serverUrl: diag.serverUrl || null,
               hasToken: Boolean(diag.hasToken),
               tokenTail: diag.tokenTail || null,
@@ -9280,7 +9289,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             .then((state) => {
               emitBridgePayload({
                 connected: true,
-                version: '2.2.18',
+                version: '2.2.19',
                 serverUrl: state.serverUrl || null,
                 syncState: state.syncState || 'idle',
                 syncProgress: state.syncProgress || '',
@@ -9316,7 +9325,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const runFetch = async (tokenToUse) => {
       const headers = { 'X-Extension-Token': tokenToUse || '' };
       if (msg.body) headers['Content-Type'] = 'application/json';
-      const timeoutMs = msg.apiPath && String(msg.apiPath).startsWith('/api/ingest') ? 45000 : 28000;
+      const timeoutMs =
+        msg.apiPath && String(msg.apiPath).startsWith('/api/ingest')
+          ? 45000
+          : msg.apiPath && String(msg.apiPath).startsWith('/api/extension/report-failure')
+            ? 10000
+            : 28000;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
@@ -9588,19 +9602,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'manifest.json',
       language: 'json',
-      description: 'Manifest V3 permission and content-script configuration (v2.2.18)',
+      description: 'Manifest V3 permission and content-script configuration (v2.2.19)',
       content: manifestJson,
     },
     {
       filename: 'background.js',
       language: 'javascript',
-      description: 'Auto-Sync v2.2.18 with protected manual comment-only metadata, isolated parallel windows, post/comment completeness audits, and configurable 1-15 concurrent windows',
+      description: 'Auto-Sync v2.2.19 with protected manual comment-only metadata, isolated parallel windows, post/comment completeness audits, and configurable 1-15 concurrent windows',
       content: backgroundJs,
     },
     {
       filename: 'content.js',
       language: 'javascript',
-      description: 'v2.2.18 Facebook DOM extractor with private-group post fix, unhydrated nested reply capture, portal menu reuse cooldown, and completeness verification',
+      description: 'v2.2.19 Facebook DOM extractor with private-group post fix, unhydrated nested reply capture, portal menu reuse cooldown, and completeness verification',
       content: contentJs,
     },
     {
@@ -9618,7 +9632,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'bridge.js',
       language: 'javascript',
-      description: 'Web-to-Extension command bridge forwarding active filters, window count, parallel manual comment status & automatic token synchronization (v2.2.18)',
+      description: 'Web-to-Extension command bridge forwarding active filters, window count, parallel manual comment status & automatic token synchronization (v2.2.19)',
       content: bridgeJs,
     },
   ];
