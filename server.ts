@@ -495,6 +495,7 @@ function buildPostAlertInput(
   const sortedComments = [...(post.comments || [])].sort(compareCommentsTimelineDesc);
   return {
     triggerType,
+    groupId: post.groupId,
     groupName: post.groupName,
     postId: post.postId,
     postUrl: post.postUrl,
@@ -540,16 +541,26 @@ async function applySentimentResultsAndAlerts(
       !post.alertDispatched &&
       isPostFromTodayInBangkok(post.postedAt)
     ) {
-      if (hasSentPostAlert(loadDb(), post.postId, post.postUrl)) {
+      const alertMeta = {
+        postContent: post.postContent,
+        groupId: post.groupId,
+        groupName: post.groupName,
+      };
+      if (hasSentPostAlert(loadDb(), post.postId, post.postUrl, undefined, alertMeta)) {
         post.alertDispatched = true;
       } else {
         post.alertDispatched = true;
         const logs = await dispatchAlerts(
           buildPostAlertInput(post, post.isCrisis ? 'crisis_keyword' : 'negative_sentiment')
         );
-        if (logs.length === 0 && !hasSentPostAlert(loadDb(), post.postId, post.postUrl)) {
-          post.alertDispatched = false;
-        } else if (logs.length > 0 && logs.every((l) => l.status === 'failed') && !hasSentPostAlert(loadDb(), post.postId, post.postUrl)) {
+        const allFailedCleanly =
+          logs.length > 0 &&
+          logs.every(
+            (l) =>
+              l.status === 'failed' &&
+              !(l.channelType === 'lark' && String(l.errorMessage || '').startsWith('Timeout:'))
+          );
+        if (allFailedCleanly && !hasSentPostAlert(loadDb(), post.postId, post.postUrl, undefined, alertMeta)) {
           post.alertDispatched = false;
         }
       }
@@ -1078,7 +1089,11 @@ async function processIngestedBatch(
       sentimentState: 'pending',
       sentimentError: null,
       aiSummary: null,
-      alertDispatched: false,
+      alertDispatched: hasSentPostAlert(db, postId, typeof item.postUrl === 'string' ? item.postUrl : null, undefined, {
+        postContent: content,
+        groupId: itemGroupId,
+        groupName: itemGroupName,
+      }),
     };
     newPost.commentCompleteness = computePostCompleteness(newPost);
 
@@ -1190,8 +1205,13 @@ async function processIngestedBatch(
       let dbChanged = false;
       for (const post of alertCandidates) {
         if (post.alertDispatched) continue;
+        const alertMeta = {
+          postContent: post.postContent,
+          groupId: post.groupId,
+          groupName: post.groupName,
+        };
         const liveDb = loadDb();
-        if (hasSentPostAlert(liveDb, post.postId, post.postUrl)) {
+        if (hasSentPostAlert(liveDb, post.postId, post.postUrl, undefined, alertMeta)) {
           post.alertDispatched = true;
           dbChanged = true;
           continue;
@@ -1201,9 +1221,14 @@ async function processIngestedBatch(
         dbChanged = true;
         const triggerType = post.isCrisis ? 'crisis_keyword' : 'negative_sentiment';
         const logs = await dispatchAlerts(buildPostAlertInput(post, triggerType));
-        const sentBeforeOrNow =
-          logs.some((l) => l.status === 'sent') || hasSentPostAlert(loadDb(), post.postId, post.postUrl);
-        if (!sentBeforeOrNow) {
+        const allFailedCleanly =
+          logs.length > 0 &&
+          logs.every(
+            (l) =>
+              l.status === 'failed' &&
+              !(l.channelType === 'lark' && String(l.errorMessage || '').startsWith('Timeout:'))
+          );
+        if (allFailedCleanly && !hasSentPostAlert(loadDb(), post.postId, post.postUrl, undefined, alertMeta)) {
           post.alertDispatched = false;
         }
       }
@@ -1943,17 +1968,28 @@ app.post('/api/posts/:id/analyze', requirePermission('dashboard', 'edit'), async
       !post.alertDispatched &&
       isPostFromTodayInBangkok(post.postedAt)
     ) {
-      if (hasSentPostAlert(loadDb(), post.postId, post.postUrl)) {
+      const alertMeta = {
+        postContent: post.postContent,
+        groupId: post.groupId,
+        groupName: post.groupName,
+      };
+      if (hasSentPostAlert(loadDb(), post.postId, post.postUrl, undefined, alertMeta)) {
         post.alertDispatched = true;
         await saveDbAsync(loadDb());
       } else {
         post.alertDispatched = true;
+        await saveDbAsync(loadDb());
         const logs = await dispatchAlerts(
           buildPostAlertInput(post, post.isCrisis ? 'crisis_keyword' : 'negative_sentiment')
         );
-        const sentBeforeOrNow =
-          logs.some((l) => l.status === 'sent') || hasSentPostAlert(loadDb(), post.postId, post.postUrl);
-        if (!sentBeforeOrNow) {
+        const allFailedCleanly =
+          logs.length > 0 &&
+          logs.every(
+            (l) =>
+              l.status === 'failed' &&
+              !(l.channelType === 'lark' && String(l.errorMessage || '').startsWith('Timeout:'))
+          );
+        if (allFailedCleanly && !hasSentPostAlert(loadDb(), post.postId, post.postUrl, undefined, alertMeta)) {
           post.alertDispatched = false;
         }
         await saveDbAsync(loadDb());

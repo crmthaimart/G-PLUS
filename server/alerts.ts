@@ -46,6 +46,7 @@ export function validateExternalWebhookUrl(rawUrl: string): URL {
 
 export interface AlertDispatchInput {
   triggerType: AlertLog['triggerType'];
+  groupId?: string | null;
   groupName: string;
   postId: string | null;
   postUrl: string | null;
@@ -998,30 +999,95 @@ async function sendToChannelWithRetry(
   return { ok: true, status: lastStatus, attempts: totalAttempts || 1, error: null };
 }
 
-const inFlightAlertKeys = new Set<string>();
+const inFlightPostAlertKeys = new Set<string>();
+const MAX_SENT_ALERT_KEYS = 10000;
+
+function extractCanonicalPostIdFromUrl(rawUrl: string | null | undefined): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  let decoded = rawUrl.trim();
+  try {
+    if (decoded.includes('%2F') || decoded.includes('%3D') || decoded.includes('%26')) {
+      decoded = decodeURIComponent(decoded);
+    }
+  } catch {
+    // keep raw
+  }
+  const patterns = [
+    /\/groups\/[^/]+\/(?:posts|permalink)\/([^/?&#]+)/i,
+    /[?&]multi_permalinks=([^&#]+)/i,
+    /\/(?:posts|videos|reel)\/([^/?&#]+)/i,
+    /\/share\/(?:p|r|v)\/([^/?&#]+)/i,
+    /\/(?:commerce\/listing|marketplace\/item)\/([^/?&#]+)/i,
+    /[?&](?:story_fbid|v|fbid)=([^&#]+)/i,
+    /[?&]set=(?:pcb|gm|a)\.([^&#]+)/i,
+  ];
+  for (const re of patterns) {
+    const m = decoded.match(re);
+    if (m && m[1]) {
+      const id = m[1].trim().toLowerCase();
+      if (/^(?:\d{6,}|pfbid[a-z0-9]+)$/i.test(id)) return id;
+    }
+  }
+  return '';
+}
 
 function normalizeAlertPostUrl(rawUrl: string | null | undefined): string {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
   try {
     const u = new URL(rawUrl.trim());
-    if (!u.hostname.includes('facebook.com')) return u.toString().replace(/\/+$/, '').toLowerCase();
-    const keepParams = new URLSearchParams();
-    for (const k of ['story_fbid', 'fbid', 'multi_permalinks', 'v', 'set']) {
-      const v = u.searchParams.get(k);
-      if (v) keepParams.set(k, v);
+    const host = u.hostname.toLowerCase().replace(/^(?:www|m|mbasic|web|mobile)\./, '');
+    if (host.endsWith('facebook.com')) {
+      const keepParams = new URLSearchParams();
+      for (const k of ['story_fbid', 'fbid', 'multi_permalinks', 'v', 'set']) {
+        const v = u.searchParams.get(k);
+        if (v) keepParams.set(k, v);
+      }
+      const qs = keepParams.toString();
+      return `https://${host}${u.pathname.replace(/\/+$/, '')}${qs ? `?${qs}` : ''}`.toLowerCase();
     }
-    const qs = keepParams.toString();
-    return `${u.origin}${u.pathname.replace(/\/+$/, '')}${qs ? `?${qs}` : ''}`.toLowerCase();
+    return u.toString().replace(/\/+$/, '').toLowerCase();
   } catch {
     return rawUrl.trim().replace(/\/+$/, '').toLowerCase();
   }
 }
 
-function getPostAlertDedupTokens(postId: string | null | undefined, postUrl: string | null | undefined): string[] {
-  const tokens: string[] = [];
-  const pid = String(postId || '').trim();
+function normalizeContentFingerprint(
+  postContent: string | null | undefined,
+  groupKey: string | null | undefined
+): string {
+  const clean = String(postContent || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!clean || clean.length < 16 || clean === '(โพสต์รูปภาพ/สื่อ)') return '';
+  const head = clean.slice(0, 140);
+  const g = String(groupKey || '').trim().toLowerCase();
+  const hash = crypto.createHash('sha256').update(`${g}|${head}`).digest('hex').slice(0, 20);
+  return `txt:${hash}`;
+}
+
+export interface PostAlertMeta {
+  postContent?: string | null;
+  groupId?: string | null;
+  groupName?: string | null;
+}
+
+export function getPostAlertDedupTokens(
+  postId: string | null | undefined,
+  postUrl: string | null | undefined,
+  meta?: PostAlertMeta
+): string[] {
+  const tokens = new Set<string>();
+  const pid = String(postId || '').trim().toLowerCase();
   if (pid && !pid.startsWith('test-')) {
-    tokens.push(`id:${pid.toLowerCase()}`);
+    tokens.add(`id:${pid}`);
+    if (/^(?:\d{6,}|pfbid[a-z0-9]+)$/i.test(pid)) {
+      tokens.add(`fbid:${pid}`);
+    }
+  }
+  const urlFbid = extractCanonicalPostIdFromUrl(postUrl);
+  if (urlFbid) {
+    tokens.add(`fbid:${urlFbid}`);
   }
   const normUrl = normalizeAlertPostUrl(postUrl);
   // Only dedup by URL when it identifies a specific post, not a bare group/page root
@@ -1031,24 +1097,73 @@ function getPostAlertDedupTokens(postId: string | null | undefined, postUrl: str
       normUrl
     )
   ) {
-    tokens.push(`url:${normUrl}`);
+    tokens.add(`url:${normUrl}`);
   }
-  return tokens;
+  const fp = normalizeContentFingerprint(meta?.postContent, meta?.groupId || meta?.groupName);
+  if (fp) {
+    tokens.add(fp);
+  }
+  return Array.from(tokens);
+}
+
+function recordSentPostAlertKeys(db: ReturnType<typeof loadDb>, tokens: string[]): void {
+  if (tokens.length === 0) return;
+  const existing = Array.isArray(db.sentAlertKeys) ? db.sentAlertKeys : [];
+  const merged = new Set<string>([...tokens, ...existing]);
+  db.sentAlertKeys = Array.from(merged).slice(0, MAX_SENT_ALERT_KEYS);
+
+  const tokenSet = new Set(tokens);
+  for (const p of db.posts) {
+    if (p.alertDispatched) continue;
+    const pTokens = getPostAlertDedupTokens(p.postId, p.postUrl, {
+      postContent: p.postContent,
+      groupId: p.groupId,
+      groupName: p.groupName,
+    });
+    if (pTokens.some((t) => tokenSet.has(t))) {
+      p.alertDispatched = true;
+    }
+  }
 }
 
 export function hasSentPostAlert(
   db: ReturnType<typeof loadDb>,
   postId: string | null | undefined,
   postUrl: string | null | undefined,
-  channelId?: string
+  channelId?: string,
+  meta?: PostAlertMeta
 ): boolean {
-  const targetTokens = new Set(getPostAlertDedupTokens(postId, postUrl));
+  const targetTokens = new Set(getPostAlertDedupTokens(postId, postUrl, meta));
   if (targetTokens.size === 0) return false;
+
+  // 1. Check permanent post-level sent ledger (survives alertLogs rotation and pipeline failures)
+  if (!channelId && Array.isArray(db.sentAlertKeys) && db.sentAlertKeys.length > 0) {
+    for (const key of db.sentAlertKeys) {
+      if (targetTokens.has(key)) return true;
+    }
+  }
+
+  // 2. Check existing db.posts records (catches alias IDs/URLs/content fingerprints already alerted)
+  if (!channelId && Array.isArray(db.posts)) {
+    for (const p of db.posts) {
+      if (!p.alertDispatched) continue;
+      const pTokens = getPostAlertDedupTokens(p.postId, p.postUrl, {
+        postContent: p.postContent,
+        groupId: p.groupId,
+        groupName: p.groupName,
+      });
+      if (pTokens.some((t) => targetTokens.has(t))) return true;
+    }
+  }
+
+  // 3. Check alertLogs (per-channel or global)
   return db.alertLogs.some((log) => {
     if (log.status !== 'sent') return false;
     if (log.triggerType === 'manual_test' || log.triggerType === 'pipeline_failure') return false;
     if (channelId && log.channelId !== channelId) return false;
-    const logTokens = getPostAlertDedupTokens(log.postId, log.postUrl);
+    const logTokens = getPostAlertDedupTokens(log.postId, log.postUrl, {
+      groupName: log.groupName,
+    });
     return logTokens.some((t) => targetTokens.has(t));
   });
 }
@@ -1092,11 +1207,31 @@ export async function dispatchAlerts(
     return true;
   });
 
+  if (candidates.length === 0) return [];
+
   const isDedupablePostAlert =
     input.triggerType !== 'manual_test' &&
     input.triggerType !== 'pipeline_failure' &&
     !specificChannelId;
-  const dedupTokens = isDedupablePostAlert ? getPostAlertDedupTokens(input.postId, input.postUrl) : [];
+  const dedupMeta: PostAlertMeta = {
+    postContent: input.postContent,
+    groupId: input.groupId,
+    groupName: input.groupName,
+  };
+  const dedupTokens = isDedupablePostAlert
+    ? getPostAlertDedupTokens(input.postId, input.postUrl, dedupMeta)
+    : [];
+
+  // Strict 1-post = 1-alert guard BEFORE entering channel loop (prevents concurrent & repeat sends)
+  if (isDedupablePostAlert && dedupTokens.length > 0) {
+    if (dedupTokens.some((t) => inFlightPostAlertKeys.has(t))) {
+      return [];
+    }
+    if (hasSentPostAlert(db, input.postId, input.postUrl, undefined, dedupMeta)) {
+      return [];
+    }
+    for (const t of dedupTokens) inFlightPostAlertKeys.add(t);
+  }
 
   const createdLogs: AlertLog[] = [];
   const statsSuffix =
@@ -1105,20 +1240,27 @@ export async function dispatchAlerts(
       : '';
   const logSummary = input.summary.includes('ถูกใจ ') ? input.summary : `${input.summary}${statsSuffix}`;
 
-  for (const channel of candidates) {
-    const channelKeys = dedupTokens.map((t) => `${channel.id}|${t}`);
-    if (isDedupablePostAlert && channelKeys.length > 0) {
-      if (channelKeys.some((k) => inFlightAlertKeys.has(k))) {
+  try {
+    let anySentOrAmbiguous = false;
+    for (const channel of candidates) {
+      if (
+        isDedupablePostAlert &&
+        hasSentPostAlert(loadDb(), input.postId, input.postUrl, channel.id, dedupMeta)
+      ) {
+        anySentOrAmbiguous = true;
         continue;
       }
-      if (hasSentPostAlert(loadDb(), input.postId, input.postUrl, channel.id)) {
-        continue;
-      }
-      for (const k of channelKeys) inFlightAlertKeys.add(k);
-    }
 
-    try {
       const result = await sendToChannelWithRetry(channel, input, loadDb().settings.maxRetries || 3);
+      const isAmbiguousLarkTimeout =
+        !result.ok &&
+        channel.channelType === 'lark' &&
+        typeof result.error === 'string' &&
+        result.error.startsWith('Timeout:');
+      if (result.ok || isAmbiguousLarkTimeout) {
+        anySentOrAmbiguous = true;
+      }
+
       const log: AlertLog = {
         id: `alt-${crypto.randomBytes(6).toString('hex')}`,
         channelId: channel.id,
@@ -1138,13 +1280,24 @@ export async function dispatchAlerts(
       };
       const latestDb = loadDb();
       latestDb.alertLogs.unshift(log);
-      if (latestDb.alertLogs.length > 300) {
-        latestDb.alertLogs = latestDb.alertLogs.slice(0, 300);
+      if (latestDb.alertLogs.length > 500) {
+        latestDb.alertLogs = latestDb.alertLogs.slice(0, 500);
+      }
+      if (isDedupablePostAlert && (result.ok || isAmbiguousLarkTimeout)) {
+        recordSentPostAlertKeys(latestDb, dedupTokens);
       }
       saveDb(latestDb);
       createdLogs.push(log);
-    } finally {
-      for (const k of channelKeys) inFlightAlertKeys.delete(k);
+    }
+
+    if (isDedupablePostAlert && anySentOrAmbiguous) {
+      const finalDb = loadDb();
+      recordSentPostAlertKeys(finalDb, dedupTokens);
+      saveDb(finalDb);
+    }
+  } finally {
+    if (isDedupablePostAlert) {
+      for (const t of dedupTokens) inFlightPostAlertKeys.delete(t);
     }
   }
 

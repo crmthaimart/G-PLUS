@@ -76,6 +76,7 @@ export interface GPlusDatabase {
   keywords: KeywordRule[];
   alertChannels: AlertChannelConfig[];
   alertLogs: AlertLog[];
+  sentAlertKeys?: string[];
   ingestionRuns: IngestionRun[];
   settings: PipelineSettings;
   sessionSigningKey?: string;
@@ -1251,6 +1252,7 @@ function createInitialDatabase(): GPlusDatabase {
     keywords: initialKeywords,
     alertChannels: [],
     alertLogs: [],
+    sentAlertKeys: [],
     ingestionRuns: [],
     settings: {
       globalFrequencyMinutes: 15,
@@ -1286,6 +1288,9 @@ function hydrateParsedDb(parsed: Partial<GPlusDatabase>): GPlusDatabase {
         ? { extensionToken: envExtensionToken }
         : {}),
     },
+    sentAlertKeys: Array.isArray(parsed.sentAlertKeys)
+      ? parsed.sentAlertKeys.filter((k): k is string => typeof k === 'string' && k.length > 0).slice(0, 10000)
+      : [],
     sessionSigningKey:
       typeof parsed.sessionSigningKey === 'string' && parsed.sessionSigningKey.length >= 32
         ? parsed.sessionSigningKey
