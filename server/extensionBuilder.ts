@@ -52,7 +52,7 @@ export function getExtensionFiles(
     {
       manifest_version: 3,
       name: 'G-PLUS Facebook Group Collector',
-      version: '2.2.17',
+      version: '2.2.18',
       description:
         'ดึงโพสต์ โพสต์ขาย คอมเมนต์ รูปภาพจริง สติกเกอร์จริง และคำตอบย่อยครบทุกกลุ่มและเพจ พร้อมระบบตรวจสอบความครบถ้วนของโพสต์และคอมเมนต์อัตโนมัติ',
       permissions: ['storage', 'alarms', 'tabs', 'scripting', 'windows'],
@@ -62,7 +62,7 @@ export function getExtensionFiles(
       },
       action: {
         default_popup: 'popup.html',
-        default_title: 'G-PLUS Collector v2.2.17',
+        default_title: 'G-PLUS Collector v2.2.18',
       },
       content_scripts: [
         {
@@ -86,7 +86,7 @@ export function getExtensionFiles(
     2
   );
 
-  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.17)
+  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.18)
 const DEFAULT_CONFIG = {
   serverUrl: ${JSON.stringify(cleanOrigin)},
   extensionToken: ${JSON.stringify(extensionToken)},
@@ -865,7 +865,7 @@ async function fetchViaOpenTabFrame(cfg, apiPath, options) {
   }
   if (sawTokenMismatch) {
     const tokenErr = new Error(
-      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.17 ใหม่'
+      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.18 ใหม่'
     );
     tokenErr.isHttpClientError = true;
     throw tokenErr;
@@ -965,7 +965,7 @@ async function isTabAlive(tabId) {
 async function ensureContentScript(tabId) {
   const check = await chrome.scripting.executeScript({
     target: { tabId },
-    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.17'
+    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.18'
   });
   const ready = check && check[0] && check[0].result;
   if (!ready) {
@@ -2184,7 +2184,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
       (finalCommentsList.length > 0 || (finalReturnedExpected === 0 && !stillHasUnexpanded)),
     replaceMediaVerified: matchedExactPost && verifiedMediaSet.size > 0,
     hasUnexpandedComments: stillHasUnexpanded || (finalReturnedExpected > 0 && finalCommentsList.length < finalReturnedExpected),
-    deepSyncedVersion: finalIsExhausted ? '2.2.17' : null,
+    deepSyncedVersion: finalIsExhausted ? '2.2.18' : null,
     deepSyncedCommentCount: finalIsExhausted ? finalReturnedExpected : null,
     metricsVerified: true,
     engagementMetrics: {
@@ -2338,8 +2338,36 @@ async function scrapeTabHistory(
       : normalizeSyncWindow(null, Number(syncWindowOrDays) || cfg.historyDays || 15);
   const cutoffMs = Number(syncWindow.cutoffMs) || 0;
   const untilMs = Number(syncWindow.untilMs) || 0;
+  const isShortWindow =
+    cutoffMs > 0 &&
+    (syncWindow.range === 'today' || syncWindow.range === '24h' || (Number(syncWindow.days) || 15) <= 2);
   const maxScrollSteps =
-    cutoffMs === 0 ? 1200 : Math.min(1200, Math.max(180, (Number(syncWindow.days) || 15) * 18));
+    cutoffMs === 0
+      ? 1200
+      : isShortWindow
+        ? 60
+        : Math.min(1200, Math.max(120, (Number(syncWindow.days) || 15) * 18));
+  const isPostInSyncWindow = (p) => {
+    if (cutoffMs === 0 && untilMs === 0) return true;
+    if (!p || !p.hasParsedTimestamp) {
+      return (Number(p && p.arrivalOrder) || 0) < 10 && untilMs === 0;
+    }
+    const ts = Date.parse(p.postedAt);
+    if (Number.isNaN(ts)) return false;
+    const prec = Number(p.timestampPrecision) || 0;
+    const lowerTol =
+      syncWindow.range === 'today'
+        ? 5 * 60 * 1000
+        : prec >= 2
+          ? 15 * 60 * 1000
+          : isShortWindow
+            ? 2 * 3600 * 1000
+            : 12 * 3600 * 1000;
+    const upperTol = prec >= 2 ? 15 * 60 * 1000 : 2 * 3600 * 1000;
+    const withinLower = cutoffMs === 0 || ts >= cutoffMs - lowerTol;
+    const withinUpper = untilMs === 0 || ts <= untilMs + upperTol;
+    return withinLower && withinUpper;
+  };
 
   let resolvedGroupId = fallbackGroupId;
   let resolvedGroupName = fallbackGroupName;
@@ -2555,6 +2583,10 @@ async function scrapeTabHistory(
     }
 
     const prevSize = collectedMap.size;
+    const inWindowBefore =
+      cutoffMs > 0 || untilMs > 0
+        ? Array.from(collectedMap.values()).filter(isPostInSyncWindow).length
+        : prevSize;
     let updatedExistingCount = 0;
     const batchOrdered = [...batch].sort((a, b) => (Number(a.feedOrder) || 0) - (Number(b.feedOrder) || 0));
 
@@ -2682,7 +2714,13 @@ async function scrapeTabHistory(
       .filter((p) => p.hasParsedTimestamp && !p.isPinned)
       .sort((a, b) => (a.arrivalOrder || 0) - (b.arrivalOrder || 0));
 
-    const tailWindowSize = sourceKind === 'page' || !switchedSort ? 22 : 18;
+    const inWindowAfter =
+      cutoffMs > 0 || untilMs > 0
+        ? Array.from(collectedMap.values()).filter(isPostInSyncWindow).length
+        : collectedMap.size;
+    const tailWindowSize = isShortWindow
+      ? (sourceKind === 'page' || switchedSort ? 6 : 10)
+      : (sourceKind === 'page' || switchedSort ? 10 : 14);
     let bottomOldestMs = null;
     const tailSlice = domOrderedNonPinned.slice(-tailWindowSize);
     if (tailSlice.length > 0) {
@@ -2697,29 +2735,47 @@ async function scrapeTabHistory(
         bottomOldestMs && !Number.isNaN(bottomOldestMs)
           ? ' (ย้อนถึง ' + new Date(bottomOldestMs).toLocaleDateString('th-TH', { day: 'numeric', month: 'short' }) + ')'
           : '';
-      await reportProgress(progressPrefix + ' · พบ ' + collectedMap.size + ' โพสต์' + dateNote);
+      const countLabel =
+        cutoffMs > 0 || untilMs > 0
+          ? 'ในช่วง ' + inWindowAfter + ' / สแกน ' + collectedMap.size + ' โพสต์'
+          : 'พบ ' + collectedMap.size + ' โพสต์';
+      await reportProgress(progressPrefix + ' · ' + countLabel + dateNote);
     }
 
     const discoveredNewPosts = collectedMap.size > prevSize;
-    const cutoffGraceMs = cutoffMs > 0 ? Math.max(0, cutoffMs - (switchedSort ? 24 : 36) * 3600 * 1000) : 0;
-    const hasUncapturedVisible = Boolean(lastPostAudit && Number(lastPostAudit.uncapturedCards) > 0);
+    const discoveredInWindow = inWindowAfter > inWindowBefore;
+    const cutoffGraceHours = isShortWindow
+      ? (sourceKind === 'page' || switchedSort ? 3 : 12)
+      : (sourceKind === 'page' || switchedSort ? 12 : 24);
+    const cutoffGraceMs = cutoffMs > 0 ? Math.max(0, cutoffMs - cutoffGraceHours * 3600 * 1000) : 0;
+    const minStepsForCutoff = isShortWindow ? 4 : 6;
+    const requiredCutoffSteps = isShortWindow ? 2 : 3;
     const stepMeetsCutoff =
       cutoffGraceMs > 0 &&
-      !discoveredNewPosts &&
-      !hasUncapturedVisible &&
-      step >= 10 &&
+      !discoveredInWindow &&
+      step >= minStepsForCutoff &&
       domOrderedNonPinned.length >= tailWindowSize &&
       tailSlice.length >= tailWindowSize &&
       tailSlice.every((p) => {
         const t = Date.parse(p.postedAt);
         return !Number.isNaN(t) && t < cutoffGraceMs;
       });
-    if (stepMeetsCutoff) {
+    const deepPastCutoff =
+      cutoffGraceMs > 0 &&
+      !discoveredInWindow &&
+      bottomOldestMs !== null &&
+      bottomOldestMs < cutoffMs - (isShortWindow ? 48 : 168) * 3600 * 1000 &&
+      domOrderedNonPinned.length >= tailWindowSize &&
+      tailSlice.every((p) => {
+        const t = Date.parse(p.postedAt);
+        return !Number.isNaN(t) && t < cutoffGraceMs;
+      });
+    if (stepMeetsCutoff || deepPastCutoff) {
       consecutiveCutoffSteps++;
     } else {
       consecutiveCutoffSteps = 0;
     }
-    if (consecutiveCutoffSteps >= 4) {
+    if (consecutiveCutoffSteps >= requiredCutoffSteps) {
       break;
     }
 
@@ -2795,9 +2851,10 @@ async function scrapeTabHistory(
 
     const zeroPostMode = collectedMap.size === 0;
     const sparseNeedMorePatience =
-      collectedMap.size <= 3 && (cutoffMs === 0 || !bottomOldestMs || bottomOldestMs > cutoffMs);
-    const maxNoMoveSteps = zeroPostMode ? 20 : sparseNeedMorePatience ? 16 : 12;
-    const maxMoveNoDataSteps = zeroPostMode ? 22 : sparseNeedMorePatience ? 18 : 14;
+      collectedMap.size <= 3 &&
+      (cutoffMs === 0 || !bottomOldestMs || bottomOldestMs > cutoffMs - (isShortWindow ? 3 : 12) * 3600 * 1000);
+    const maxNoMoveSteps = zeroPostMode ? 20 : sparseNeedMorePatience ? 14 : 10;
+    const maxMoveNoDataSteps = zeroPostMode ? 22 : sparseNeedMorePatience ? 16 : 12;
     if (!scrollBusy && (noDataNoMove >= maxNoMoveSteps || noDataWithMove >= maxMoveNoDataSteps)) {
       break;
     }
@@ -2807,6 +2864,7 @@ async function scrapeTabHistory(
     );
   }
 
+  const scannedTotalCount = collectedMap.size;
   let allPosts = Array.from(collectedMap.values())
     .filter(isPostOwnedByTargetGroup)
     .map((p) => {
@@ -2827,7 +2885,7 @@ async function scrapeTabHistory(
           return true;
         });
       if (expected > 0 && expected <= 3 && captured >= expected && !reconciled.hasUnexpandedComments && allRealIds) {
-        reconciled.deepSyncedVersion = '2.2.17';
+        reconciled.deepSyncedVersion = '2.2.18';
         reconciled.deepSyncedCommentCount = expected;
       } else if (expected > 0 || reconciled.hasUnexpandedComments || !allRealIds) {
         reconciled.deepSyncedVersion = null;
@@ -2835,12 +2893,13 @@ async function scrapeTabHistory(
       }
       return reconciled;
     })
+    .filter(isPostInSyncWindow)
     .sort(comparePostsTimelineDesc);
 
   const isServerPostAlreadyDeepSynced = (srv, srvCommentsCount, srvCaptured, feedHasUnexpanded = false) => {
     if (!srv || feedHasUnexpanded || srv.hasUnexpandedComments) return false;
     const ver = srv.deepSyncedVersion;
-    if (ver === '2.2.17') {
+    if (ver === '2.2.18') {
       if (srvCaptured >= srvCommentsCount) return true;
       if (
         srvCaptured > 0 &&
@@ -2935,30 +2994,32 @@ async function scrapeTabHistory(
   } catch (_e) {}
 
   if (allPosts.length === 0) {
-    if (!finalInspect) {
-      throw new Error(
-        'ไม่สามารถอ่านหน้า Facebook ได้ (Content script ไม่ตอบสนอง) กรุณารีโหลด Extension v2.2.17 และลองใหม่'
+    if (scannedTotalCount === 0) {
+      if (!finalInspect) {
+        throw new Error(
+          'ไม่สามารถอ่านหน้า Facebook ได้ (Content script ไม่ตอบสนอง) กรุณารีโหลด Extension v2.2.18 และลองใหม่'
+        );
+      }
+      if (finalInspect.isLoginWall) {
+        throw new Error('กรุณาล็อกอินบัญชี Facebook ใน Chrome โปรไฟล์นี้ก่อนดึงข้อมูล');
+      }
+      const visibleDomPosts = Math.max(
+        Number(finalInspect && finalInspect.posinsetCount) || 0,
+        Number(finalInspect && finalInspect.containersFound) || 0,
+        Number(finalAudit && finalAudit.domCards) || 0
       );
-    }
-    if (finalInspect.isLoginWall) {
-      throw new Error('กรุณาล็อกอินบัญชี Facebook ใน Chrome โปรไฟล์นี้ก่อนดึงข้อมูล');
-    }
-    const visibleDomPosts = Math.max(
-      Number(finalInspect && finalInspect.posinsetCount) || 0,
-      Number(finalInspect && finalInspect.containersFound) || 0,
-      Number(finalAudit && finalAudit.domCards) || 0
-    );
-    if (visibleDomPosts > 0) {
-      throw new Error(
-        'ตรวจพบโพสต์บนหน้า Facebook (' +
-          visibleDomPosts +
-          ' รายการ) แต่ระบบดึงโพสต์ไม่สำเร็จ กรุณารีโหลด Extension v2.2.17 และลองใหม่'
-      );
-    }
-    if (!finalInspect.hasFeed) {
-      throw new Error(
-        'ไม่พบหน้าฟีดโพสต์บนหน้า Facebook นี้ (อาจโหลดไม่เสร็จหรือถูกจำกัดสิทธิ์การเข้าถึง)'
-      );
+      if (visibleDomPosts > 0) {
+        throw new Error(
+          'ตรวจพบโพสต์บนหน้า Facebook (' +
+            visibleDomPosts +
+            ' รายการ) แต่ระบบดึงโพสต์ไม่สำเร็จ กรุณารีโหลด Extension v2.2.18 และลองใหม่'
+        );
+      }
+      if (!finalInspect.hasFeed) {
+        throw new Error(
+          'ไม่พบหน้าฟีดโพสต์บนหน้า Facebook นี้ (อาจโหลดไม่เสร็จหรือถูกจำกัดสิทธิ์การเข้าถึง)'
+        );
+      }
     }
 
     const emptyRes = await fetchWithRetry(cfg, '/api/ingest', {
@@ -2969,13 +3030,16 @@ async function scrapeTabHistory(
         groupId: resolvedGroupId,
         groupName: resolvedGroupName,
         allowEmpty: true,
-        skipGroupScrapedTimestamp: true,
+        skipGroupScrapedTimestamp: scannedTotalCount === 0,
         posts: [],
         completenessAudit: {
           postsExpectedDom: 0,
           uncapturedDomCards: 0,
           incompleteCommentsCount: 0,
-          note: 'ไม่พบโพสต์ใหม่ในหน้าฟีด (รอตรวจสอบซ้ำรอบถัดไป)'
+          note:
+            scannedTotalCount > 0
+              ? 'สแกน ' + scannedTotalCount + ' โพสต์ แต่ไม่พบโพสต์ในช่วง ' + (syncWindow.label || 'ที่เลือก')
+              : 'ไม่พบโพสต์ใหม่ในหน้าฟีด (รอตรวจสอบซ้ำรอบถัดไป)'
         }
       })
     });
@@ -3597,7 +3661,7 @@ async function runDeepCommentPool(
             });
           }
           const entry = groupBuffers.get(bufKey);
-          if (reconciled.deepSyncedVersion === '2.2.17' && !reconciled.hasUnexpandedComments) {
+          if (reconciled.deepSyncedVersion === '2.2.18' && !reconciled.hasUnexpandedComments) {
             verifiedCompleteCount++;
             entry.verifiedCount++;
           } else {
@@ -4671,7 +4735,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         sendResponse({
           ok: true,
-          version: '2.2.17',
+          version: '2.2.18',
           serverUrl: cfg.serverUrl || '',
           hasToken: Boolean(tokenStr),
           tokenTail,
@@ -4717,7 +4781,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.17
+  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.18
 (function () {
   function hashId(str) {
     let h1 = 0xdeadbeef ^ str.length;
@@ -8579,7 +8643,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         timestampPrecision: ts.precision,
         hasUnexpandedComments: metrics.hasUnexpandedComments || commentCount > comments.length,
         metricsVerified: true,
-        deepSyncedVersion: isPostCmtComplete ? '2.2.17' : null,
+        deepSyncedVersion: isPostCmtComplete ? '2.2.18' : null,
         deepSyncedCommentCount: isPostCmtComplete ? commentCount : null,
         feedOrder: domIdx,
         isPinned,
@@ -8792,7 +8856,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     };
   }
 
-  window.__gplusVersion = '2.2.17';
+  window.__gplusVersion = '2.2.18';
   window.__gplusHoverHydrate = hoverHydrateMetadata;
   window.__gplusEnsureNewestFeedSort = ensureNewestFeedSort;
   window.__gplusExpandComments = expandComments;
@@ -8850,7 +8914,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>G-PLUS Collector v2.2.17</h1>
+  <h1>G-PLUS Collector v2.2.18</h1>
   <p>ดึงโพสต์ โพสต์ขาย คอมเมนต์ รูปภาพ สติกเกอร์ และคำตอบย่อยครบทุกกลุ่มและเพจ (ตั้งค่าจำนวนจอเบื้องหลังได้ 1-15 จอ · ปิดจอเดิมอัตโนมัติ · ตรวจสอบความครบอัตโนมัติ)</p>
 
   <label>G-PLUS Server URL</label>
@@ -8909,7 +8973,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     <button id="syncAllBtn" class="secondary">ซิงค์ทุกกลุ่มที่เปิดใช้งาน</button>
   </div>
 
-  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.17</div>
+  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.18</div>
   <div id="meta" class="meta"></div>
   <script src="popup.js"></script>
 </body>
@@ -8930,7 +8994,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const parts = [];
     const wCount = Math.max(1, Math.min(15, Math.round(Number(cfg.scraperWindowCount) || ${defaultWindowCount})));
     const fMin = Number(cfg.frequencyMinutes) || 15;
-    parts.push('v2.2.17 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน (ทุก ' + fMin + ' นาที)' : 'ปิด'));
+    parts.push('v2.2.18 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน (ทุก ' + fMin + ' นาที)' : 'ปิด'));
     if (cfg.lastSyncAt) {
       parts.push('ล่าสุด: ' + new Date(cfg.lastSyncAt).toLocaleString('th-TH'));
     }
@@ -9048,7 +9112,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.17)
+  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.18)
 (function () {
   if (
     window.location.hostname === 'aistudio.google.com' &&
@@ -9172,7 +9236,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (!chrome.runtime.lastError && diag && diag.ok) {
             emitBridgePayload({
               connected: true,
-              version: diag.version || '2.2.17',
+              version: diag.version || '2.2.18',
               serverUrl: diag.serverUrl || null,
               hasToken: Boolean(diag.hasToken),
               tokenTail: diag.tokenTail || null,
@@ -9216,7 +9280,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             .then((state) => {
               emitBridgePayload({
                 connected: true,
-                version: '2.2.17',
+                version: '2.2.18',
                 serverUrl: state.serverUrl || null,
                 syncState: state.syncState || 'idle',
                 syncProgress: state.syncProgress || '',
@@ -9524,19 +9588,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'manifest.json',
       language: 'json',
-      description: 'Manifest V3 permission and content-script configuration (v2.2.17)',
+      description: 'Manifest V3 permission and content-script configuration (v2.2.18)',
       content: manifestJson,
     },
     {
       filename: 'background.js',
       language: 'javascript',
-      description: 'Auto-Sync v2.2.17 with protected manual comment-only metadata, isolated parallel windows, post/comment completeness audits, and configurable 1-15 concurrent windows',
+      description: 'Auto-Sync v2.2.18 with protected manual comment-only metadata, isolated parallel windows, post/comment completeness audits, and configurable 1-15 concurrent windows',
       content: backgroundJs,
     },
     {
       filename: 'content.js',
       language: 'javascript',
-      description: 'v2.2.17 Facebook DOM extractor with private-group post fix, unhydrated nested reply capture, portal menu reuse cooldown, and completeness verification',
+      description: 'v2.2.18 Facebook DOM extractor with private-group post fix, unhydrated nested reply capture, portal menu reuse cooldown, and completeness verification',
       content: contentJs,
     },
     {
@@ -9554,7 +9618,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'bridge.js',
       language: 'javascript',
-      description: 'Web-to-Extension command bridge forwarding active filters, window count, parallel manual comment status & automatic token synchronization (v2.2.17)',
+      description: 'Web-to-Extension command bridge forwarding active filters, window count, parallel manual comment status & automatic token synchronization (v2.2.18)',
       content: bridgeJs,
     },
   ];
