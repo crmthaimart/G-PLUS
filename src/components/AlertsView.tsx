@@ -1,14 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Bell, CheckCircle2, Plus, Send, Trash2, XCircle } from 'lucide-react';
+import { Activity, Bell, CheckCircle2, Plus, RefreshCw, Send, Trash2, XCircle } from 'lucide-react';
 import {
   type AlertChannelView,
   createAlertChannel,
   deleteAlertChannel,
   fetchAlerts,
+  fetchSpikeStatus,
+  runSpikeCheck,
   testAlertChannel,
   updateAlertChannel,
+  updateSpikeSettings,
 } from '../api';
-import type { AlertChannelConfig, AlertLog } from '../types';
+import type { AlertChannelConfig, AlertLog, SpikeAlertSettings, SpikeStatusResponse } from '../types';
 
 interface AlertsViewProps {
   canEdit: boolean;
@@ -25,6 +28,15 @@ const CHANNEL_LABEL: Record<AlertChannelConfig['channelType'], string> = {
 export function AlertsView({ canEdit }: AlertsViewProps) {
   const [channels, setChannels] = useState<AlertChannelView[]>([]);
   const [logs, setLogs] = useState<AlertLog[]>([]);
+  const [spikeStatus, setSpikeStatus] = useState<SpikeStatusResponse | null>(null);
+  const [spikeForm, setSpikeForm] = useState<SpikeAlertSettings>({
+    enabled: true,
+    multiplier: 2,
+    minPosts: 3,
+    cooldownHours: 6,
+  });
+  const [savingSpike, setSavingSpike] = useState(false);
+  const [checkingSpike, setCheckingSpike] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -44,15 +56,61 @@ export function AlertsView({ canEdit }: AlertsViewProps) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetchAlerts();
+      const [res, spikeRes] = await Promise.all([
+        fetchAlerts(),
+        fetchSpikeStatus().catch(() => null),
+      ]);
       setChannels(res.channels);
       setLogs(res.logs);
+      if (spikeRes) {
+        setSpikeStatus(spikeRes);
+        setSpikeForm(spikeRes.settings);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'ไม่สามารถโหลดการตั้งค่าแจ้งเตือนได้');
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const handleSaveSpikeSettings = async (nextOverride?: Partial<SpikeAlertSettings>) => {
+    setSavingSpike(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const payload = { ...spikeForm, ...(nextOverride ?? {}) };
+      const res = await updateSpikeSettings(payload);
+      setSpikeForm(res.settings);
+      setSpikeStatus(res.status);
+      setNotice('บันทึกเกณฑ์แจ้งเตือนความผิดปกติ (Spike Alert) เรียบร้อยแล้ว');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'บันทึกเกณฑ์ Spike Alert ไม่สำเร็จ');
+    } finally {
+      setSavingSpike(false);
+    }
+  };
+
+  const handleCheckSpikeNow = async () => {
+    setCheckingSpike(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await runSpikeCheck(true);
+      setSpikeStatus(res.status);
+      await load();
+      if (res.dispatchedCount > 0) {
+        setNotice(`ตรวจพบความผิดปกติและส่งแจ้งเตือนแล้ว ${res.dispatchedCount} รายการ`);
+      } else if (res.status.hasActiveSpike) {
+        setNotice('ตรวจพบความผิดปกติ แต่ยังไม่มีช่องทางแจ้งเตือนที่เปิดรับ Negative/Crisis');
+      } else {
+        setNotice('ตรวจสอบเรียบร้อย: ปริมาณโพสต์เชิงลบ/วิกฤตใน 24 ชม. ล่าสุดยังอยู่ในเกณฑ์ปกติ');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'ไม่สามารถตรวจสอบความผิดปกติได้');
+    } finally {
+      setCheckingSpike(false);
+    }
+  };
 
   useEffect(() => {
     load();
@@ -137,6 +195,159 @@ export function AlertsView({ canEdit }: AlertsViewProps) {
           {notice}
         </div>
       )}
+
+      {/* Spike Alert Settings & Live Status */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <Activity className={`w-4 h-4 ${spikeStatus?.hasActiveSpike ? 'text-red-600' : 'text-slate-700'}`} />
+              <h2 className="text-sm font-semibold text-slate-900">
+                แจ้งเตือนความผิดปกติอัตโนมัติ (Spike Alert)
+              </h2>
+              <span
+                className={`px-2 py-0.5 rounded border text-[11px] font-medium ${
+                  spikeStatus?.hasActiveSpike
+                    ? 'bg-red-50 border-red-200 text-red-700'
+                    : spikeForm.enabled
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      : 'bg-slate-100 border-slate-200 text-slate-600'
+                }`}
+              >
+                {spikeStatus?.hasActiveSpike
+                  ? `พบความผิดปกติ (${spikeStatus.events.length})`
+                  : spikeForm.enabled
+                    ? 'เปิดเฝ้าระวังอยู่'
+                    : 'ปิดใช้งาน'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500">
+              เทียบจำนวนโพสต์เชิงลบและวิกฤตใน 24 ชม. ล่าสุดกับค่าเฉลี่ยรายวันย้อนหลัง (สูงสุด 13 วันก่อนหน้า) แล้วแจ้งไปยังช่องทางที่เปิดรับ Negative/Crisis อัตโนมัติ
+            </p>
+          </div>
+
+          {canEdit && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={spikeForm.enabled}
+                disabled={savingSpike}
+                onClick={() => void handleSaveSpikeSettings({ enabled: !spikeForm.enabled })}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                  spikeForm.enabled ? 'bg-emerald-600' : 'bg-slate-300'
+                } disabled:opacity-60`}
+              >
+                <span
+                  className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                    spikeForm.enabled ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+              <button
+                type="button"
+                disabled={checkingSpike}
+                onClick={() => void handleCheckSpikeNow()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer whitespace-nowrap disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingSpike ? 'animate-spin' : ''}`} />
+                <span>{checkingSpike ? 'กำลังตรวจ...' : 'ตรวจสอบทันที'}</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Live 24h vs Baseline Snapshots */}
+        {spikeStatus && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {[
+              { label: 'โพสต์เชิงลบ (24 ชม. ล่าสุด)', data: spikeStatus.negative },
+              { label: 'โพสต์วิกฤต / Crisis (24 ชม. ล่าสุด)', data: spikeStatus.crisis },
+            ].map((item) => (
+              <div
+                key={item.label}
+                className={`p-3.5 rounded-lg border space-y-1.5 ${
+                  item.data.isSpiking ? 'border-red-200 bg-red-50/50' : 'border-slate-200 bg-slate-50/60'
+                }`}
+              >
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-slate-700">{item.label}</span>
+                  <span
+                    className={`font-mono tabular-nums font-semibold ${
+                      item.data.isSpiking ? 'text-red-700' : 'text-slate-600'
+                    }`}
+                  >
+                    {item.data.current24h} โพสต์
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 font-mono tabular-nums">
+                  <span>เฉลี่ยเดิม: {item.data.baselineAvgPerDay.toFixed(1)}/วัน ({spikeStatus.baselineDays} วัน)</span>
+                  <span>เกณฑ์แจ้งเตือน: ≥ {item.data.thresholdCount} โพสต์</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {spikeStatus?.hasActiveSpike && spikeStatus.events.length > 0 && (
+          <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 space-y-1">
+            {spikeStatus.events.map((ev) => (
+              <div key={ev.key}>• <span className="font-semibold">{ev.title}</span> — {ev.summary}</div>
+            ))}
+          </div>
+        )}
+
+        {canEdit && (
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-100 items-end">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">เกณฑ์พุ่งสูง (เท่า)</label>
+              <select
+                value={spikeForm.multiplier}
+                onChange={(e) => setSpikeForm((s) => ({ ...s, multiplier: Number(e.target.value) }))}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-mono tabular-nums"
+              >
+                <option value={1.5}>1.5 เท่าของค่าเฉลี่ย</option>
+                <option value={2}>2.0 เท่า (แนะนำ)</option>
+                <option value={2.5}>2.5 เท่า</option>
+                <option value={3}>3.0 เท่า</option>
+                <option value={4}>4.0 เท่า</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">จำนวนขั้นต่ำ (โพสต์/24 ชม.)</label>
+              <input
+                type="number"
+                min={2}
+                max={50}
+                value={spikeForm.minPosts}
+                onChange={(e) => setSpikeForm((s) => ({ ...s, minPosts: Number(e.target.value) || 2 }))}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-mono tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">ระยะพักส่งซ้ำ (Cooldown)</label>
+              <select
+                value={spikeForm.cooldownHours}
+                onChange={(e) => setSpikeForm((s) => ({ ...s, cooldownHours: Number(e.target.value) }))}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-mono tabular-nums"
+              >
+                <option value={3}>ทุก 3 ชั่วโมง</option>
+                <option value={6}>ทุก 6 ชั่วโมง (แนะนำ)</option>
+                <option value={12}>ทุก 12 ชั่วโมง</option>
+                <option value={24}>ทุก 24 ชั่วโมง</option>
+              </select>
+            </div>
+            <button
+              type="button"
+              disabled={savingSpike}
+              onClick={() => void handleSaveSpikeSettings()}
+              className="py-2 px-4 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer disabled:opacity-60 h-[38px]"
+            >
+              {savingSpike ? 'กำลังบันทึก...' : 'บันทึกเกณฑ์ Spike Alert'}
+            </button>
+          </div>
+        )}
+      </div>
 
       {canEdit && (
         <form onSubmit={handleSubmit} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
@@ -406,7 +617,15 @@ export function AlertsView({ canEdit }: AlertsViewProps) {
                       {new Date(log.createdAt).toLocaleString('th-TH')}
                     </td>
                     <td className="py-3 px-4 font-medium text-slate-900">{log.channelName}</td>
-                    <td className="py-3 px-4 text-slate-700">{log.triggerType}</td>
+                    <td className="py-3 px-4 text-slate-700">
+                      {log.triggerType === 'spike_alert' ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-medium whitespace-nowrap">
+                          Spike Alert
+                        </span>
+                      ) : (
+                        log.triggerType
+                      )}
+                    </td>
                     <td className="py-3 px-4 max-w-md">
                       <div className="font-medium text-slate-900">{log.groupName}</div>
                       <div className="text-slate-600 truncate">{log.summary}</div>

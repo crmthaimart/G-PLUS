@@ -78,6 +78,8 @@ import {
 } from './server/db.js';
 import { buildExtensionZipBuffer, getExtensionFiles } from './server/extensionBuilder.js';
 import { computeInsights } from './server/insights.js';
+import { computeRepeatAndRecurring } from './server/patterns.js';
+import { detectSpikes, normalizeSpikeSettings } from './server/spikeDetector.js';
 import {
   parseBangkokDateEndMs,
   parseBangkokDateStartMs,
@@ -1289,12 +1291,86 @@ async function processIngestedBatch(
     }
   }
 
+  // Evaluate 24h vs baseline Spike Alerts asynchronously after ingest
+  if (source === 'chrome_extension') {
+    setImmediate(() => {
+      void runSpikeAlertCheck().catch((err) => {
+        console.warn('[G-PLUS] Async spike alert check failed:', err);
+      });
+    });
+  }
+
   return {
     inserted,
     updated,
     totalReceived: incomingPosts.length,
     posts: processedPosts,
   };
+}
+
+let spikeCheckRunning = false;
+
+async function runSpikeAlertCheck(options?: { force?: boolean; allowDisabled?: boolean }) {
+  const force = Boolean(options?.force);
+  const allowDisabled = Boolean(options?.allowDisabled);
+  const db = loadDb();
+  const settings = normalizeSpikeSettings(db.settings.spikeAlertSettings);
+  const status = detectSpikes(db.posts, settings);
+
+  if (spikeCheckRunning || (!settings.enabled && !allowDisabled) || !status.hasActiveSpike) {
+    return { status, dispatchedCount: 0, skippedReason: !settings.enabled && !allowDisabled ? 'disabled' : !status.hasActiveSpike ? 'no_spike' : 'busy' };
+  }
+
+  spikeCheckRunning = true;
+  let dispatchedCount = 0;
+  try {
+    const nowMs = Date.now();
+    const cooldownMs = settings.cooldownHours * 3600 * 1000;
+    const cooldowns: Record<string, string> = { ...(db.settings.spikeCooldowns || {}) };
+    let cooldownsDirty = false;
+
+    // Prune stale cooldown entries older than 7 days
+    for (const [k, iso] of Object.entries(cooldowns)) {
+      const ts = Date.parse(iso);
+      if (Number.isNaN(ts) || nowMs - ts > 7 * 24 * 3600 * 1000) {
+        delete cooldowns[k];
+        cooldownsDirty = true;
+      }
+    }
+
+    for (const event of status.events) {
+      const lastSentMs = cooldowns[event.key] ? Date.parse(cooldowns[event.key]) : 0;
+      if (!force && lastSentMs > 0 && nowMs - lastSentMs < cooldownMs) {
+        continue;
+      }
+      const logs = await dispatchAlerts({
+        triggerType: 'spike_alert',
+        groupName: event.groupName || event.topicLabel || 'ภาพรวมทุกกลุ่มเป้าหมาย',
+        postId: null,
+        postUrl: event.samplePostUrl || null,
+        sentiment: 'Negative',
+        summary: `⚠️ [Spike Alert] ${event.title} — ${event.summary}`,
+      });
+      if (logs.length > 0) {
+        const sentAny = logs.some((l) => l.status === 'sent');
+        if (sentAny) {
+          cooldowns[event.key] = new Date(nowMs).toISOString();
+          cooldownsDirty = true;
+          dispatchedCount += 1;
+        }
+      }
+    }
+
+    if (cooldownsDirty) {
+      const latestDb = loadDb();
+      latestDb.settings.spikeCooldowns = cooldowns;
+      await saveDbAsync(latestDb);
+    }
+  } finally {
+    spikeCheckRunning = false;
+  }
+
+  return { status, dispatchedCount, skippedReason: null };
 }
 
 // ---------- Health ----------
@@ -1701,6 +1777,20 @@ app.get('/api/insights', requirePermission('insights', 'view'), (req, res) => {
     groupType,
   });
   res.json(insights);
+});
+
+app.get('/api/insights/patterns', requirePermission('insights', 'view'), (req, res) => {
+  const db = loadDb();
+  const range = String(req.query.range || '14d').trim();
+  const groupType = String(req.query.groupType || 'all').trim();
+  const rawMin = Number(req.query.minRepeats);
+  const minRepeats = Number.isFinite(rawMin) ? rawMin : 2;
+  const patterns = computeRepeatAndRecurring(db.posts, {
+    range,
+    groupType,
+    minRepeats,
+  });
+  res.json(patterns);
 });
 
 // ---------- Dashboard & Live Feed ----------
@@ -3354,6 +3444,35 @@ app.get('/api/alerts', requirePermission('alerts', 'view'), (_req, res) => {
   });
 });
 
+app.get('/api/alerts/spike-status', requireAnyView(['alerts', 'insights', 'dashboard']), (_req, res) => {
+  const db = loadDb();
+  const status = detectSpikes(db.posts, db.settings.spikeAlertSettings);
+  res.json(status);
+});
+
+app.put('/api/alerts/spike-settings', requirePermission('alerts', 'edit'), asyncHandler(async (req, res) => {
+  const db = loadDb();
+  const nextSettings = normalizeSpikeSettings({
+    ...db.settings.spikeAlertSettings,
+    ...(req.body && typeof req.body === 'object' ? req.body : {}),
+  });
+  db.settings.spikeAlertSettings = nextSettings;
+  await saveDbAsync(db);
+  const status = detectSpikes(db.posts, nextSettings);
+  res.json({ ok: true, settings: nextSettings, status });
+}));
+
+app.post('/api/alerts/spike-check', requirePermission('alerts', 'edit'), asyncHandler(async (req, res) => {
+  const force = req.body?.force === true;
+  const result = await runSpikeAlertCheck({ force, allowDisabled: true });
+  res.json({
+    ok: true,
+    dispatchedCount: result.dispatchedCount,
+    skippedReason: result.skippedReason,
+    status: result.status,
+  });
+}));
+
 app.post('/api/alerts/channels', requirePermission('alerts', 'edit'), asyncHandler(async (req, res) => {
   const name = String(req.body?.name || '').trim();
   const channelType = req.body?.channelType as AlertChannelConfig['channelType'];
@@ -4022,6 +4141,11 @@ async function startServer() {
       // Ignore transient cleanup errors
     }
   }, 6 * 60 * 60 * 1000).unref();
+
+  // Periodically check 24h vs baseline Spike Alerts every 30 minutes
+  setInterval(() => {
+    void runSpikeAlertCheck().catch(() => {});
+  }, 30 * 60 * 1000).unref();
 
   if (process.env.NODE_ENV !== 'production') {
     const viteModuleName = 'vite';

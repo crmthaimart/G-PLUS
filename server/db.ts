@@ -1334,6 +1334,10 @@ function hydrateParsedDb(parsed: Partial<GPlusDatabase>): GPlusDatabase {
       historyDays,
       scraperWindowCount,
       autoApproveSyncRequests: Boolean(parsed.settings?.autoApproveSyncRequests),
+      spikeCooldowns:
+        parsed.settings?.spikeCooldowns && typeof parsed.settings.spikeCooldowns === 'object'
+          ? parsed.settings.spikeCooldowns
+          : {},
       ...(envExtensionToken && envExtensionToken.length >= 16
         ? { extensionToken: envExtensionToken }
         : {}),

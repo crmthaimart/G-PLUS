@@ -236,7 +236,7 @@ export interface AlertLog {
   channelId: string;
   channelName: string;
   channelType: AlertChannelType;
-  triggerType: 'negative_sentiment' | 'crisis_keyword' | 'pipeline_failure' | 'manual_test';
+  triggerType: 'negative_sentiment' | 'crisis_keyword' | 'pipeline_failure' | 'spike_alert' | 'manual_test';
   groupName: string;
   postId: string | null;
   postUrl: string | null;
@@ -299,6 +299,8 @@ export interface PipelineSettings {
   watchlistForceRequestedAt?: string | null;
   activeSyncWindow?: ActiveSyncWindow | null;
   autoApproveSyncRequests?: boolean;
+  spikeAlertSettings?: SpikeAlertSettings;
+  spikeCooldowns?: Record<string, string>;
 }
 
 export type SyncRequestType = 'all' | 'group' | 'watchlist' | 'post';
@@ -493,4 +495,98 @@ export interface InsightsResponse {
   topTags: TagInsightRow[];
   topComplaintTopic: { id: string; label: string; count: number; rate: number } | null;
   topPraiseTopic: { id: string; label: string; count: number; rate: number } | null;
+}
+
+export interface RepeatAuthorItem {
+  authorKey: string;
+  authorName: string;
+  authorUrl: string;
+  totalPosts: number;
+  complaintCount: number;
+  crisisCount: number;
+  groupCount: number;
+  groups: Array<{
+    groupId: string;
+    groupName: string;
+    groupType: GroupType;
+    count: number;
+  }>;
+  topTopics: Array<{ label: string; count: number }>;
+  classification: 'single_group_repeat' | 'cross_group_repeat';
+  firstSeenAt: string;
+  lastSeenAt: string;
+  samples: TopicSamplePost[];
+}
+
+export interface RecurringIssueItem {
+  id: string;
+  label: string;
+  kind: 'topic' | 'tag';
+  complaintCount: number;
+  crisisCount: number;
+  distinctAuthors: number;
+  repeatAuthorsCount: number;
+  groupCount: number;
+  topAuthorSharePercent: number;
+  companyCount: number;
+  competitorCount: number;
+  communityCount: number;
+  classification: 'systemic' | 'individual' | 'mixed';
+  samples: TopicSamplePost[];
+}
+
+export interface PatternsResponse {
+  range: string;
+  groupType: GroupType | 'all';
+  generatedAt: string;
+  summary: {
+    totalComplaintPosts: number;
+    repeatAuthorCount: number;
+    crossGroupRepeatAuthorCount: number;
+    systemicIssueCount: number;
+    individualIssueCount: number;
+  };
+  repeatAuthors: RepeatAuthorItem[];
+  recurringIssues: RecurringIssueItem[];
+}
+
+export interface SpikeAlertSettings {
+  enabled: boolean;
+  multiplier: number;
+  minPosts: number;
+  cooldownHours: number;
+}
+
+export interface SpikeMetricSnapshot {
+  current24h: number;
+  baselineTotal: number;
+  baselineAvgPerDay: number;
+  ratio: number;
+  isSpiking: boolean;
+  thresholdCount: number;
+}
+
+export interface SpikeEvent {
+  key: string;
+  scope: 'overall_negative' | 'overall_crisis' | 'group' | 'topic';
+  title: string;
+  summary: string;
+  current24h: number;
+  baselineAvgPerDay: number;
+  ratio: number;
+  severity: 'high' | 'critical';
+  groupName?: string;
+  topicLabel?: string;
+  samplePostUrl?: string | null;
+  samplePostsCount: number;
+}
+
+export interface SpikeStatusResponse {
+  settings: SpikeAlertSettings;
+  checkedAt: string;
+  baselineDays: number;
+  hasActiveSpike: boolean;
+  negative: SpikeMetricSnapshot;
+  crisis: SpikeMetricSnapshot;
+  events: SpikeEvent[];
 }

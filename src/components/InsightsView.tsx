@@ -1,16 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ExternalLink,
   MessageSquare,
   RefreshCw,
+  Repeat,
   Scale,
   ThumbsDown,
   ThumbsUp,
   TrendingUp,
 } from 'lucide-react';
-import { fetchInsights } from '../api';
-import type { GroupType, InsightsResponse, TopicInsight, TopicSamplePost } from '../types';
+import { fetchInsights, fetchInsightsPatterns, fetchSpikeStatus } from '../api';
+import { RepeatIssuesPanel } from './RepeatIssuesPanel';
+import type { GroupType, InsightsResponse, PatternsResponse, SpikeStatusResponse, TopicInsight, TopicSamplePost } from '../types';
 
 const RANGES = [
   { id: '3d', label: '3 วัน' },
@@ -121,7 +124,10 @@ function SampleCard({ sample }: { sample: TopicSamplePost }) {
 }
 
 export function InsightsView({ syncCompletedTick = 0 }: { syncCompletedTick?: number }) {
+  const [activeTab, setActiveTab] = useState<'overview' | 'patterns'>('overview');
   const [data, setData] = useState<InsightsResponse | null>(null);
+  const [patterns, setPatterns] = useState<PatternsResponse | null>(null);
+  const [spikeStatus, setSpikeStatus] = useState<SpikeStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [range, setRange] = useState('14d');
@@ -134,8 +140,14 @@ export function InsightsView({ syncCompletedTick = 0 }: { syncCompletedTick?: nu
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchInsights({ range, groupType, signal });
+      const [res, patternRes, spikeRes] = await Promise.all([
+        fetchInsights({ range, groupType, signal }),
+        fetchInsightsPatterns({ range, groupType, signal }),
+        fetchSpikeStatus(signal).catch(() => null),
+      ]);
       setData(res);
+      setPatterns(patternRes);
+      if (spikeRes) setSpikeStatus(spikeRes);
       setSelectedTopicId((prev) => {
         if (prev && res.topics.some((t) => t.id === prev && t.totalMentions > 0)) {
           return prev;
@@ -264,6 +276,64 @@ export function InsightsView({ syncCompletedTick = 0 }: { syncCompletedTick?: nu
           {error}
         </div>
       )}
+
+      {/* Live Spike Alert Banner */}
+      {spikeStatus?.hasActiveSpike && spikeStatus.events.length > 0 && (
+        <div className="p-4 rounded-xl border border-red-200 bg-red-50 flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-sm font-semibold text-red-800">
+              <Activity className="w-4 h-4 text-red-700" />
+              <span>ตรวจพบความผิดปกติ (Spike Alert) ใน 24 ชั่วโมงล่าสุด</span>
+            </div>
+            <div className="space-y-0.5 text-xs text-red-700">
+              {spikeStatus.events.slice(0, 3).map((ev) => (
+                <div key={ev.key}>• <span className="font-semibold">{ev.title}:</span> {ev.summary}</div>
+              ))}
+            </div>
+          </div>
+          <span className="px-2.5 py-1 rounded-md bg-red-100 text-red-800 text-[11px] font-semibold shrink-0">
+            {spikeStatus.events.length} สัญญาณเตือน
+          </span>
+        </div>
+      )}
+
+      {/* Sub-navigation Tabs */}
+      <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+        <button
+          type="button"
+          onClick={() => setActiveTab('overview')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+            activeTab === 'overview'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Scale className="w-3.5 h-3.5" />
+          <span>ภาพรวมคู่แข่ง & คำชม-บ่น</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('patterns')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+            activeTab === 'patterns'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Repeat className="w-3.5 h-3.5" />
+          <span>ผู้โพสต์ซ้ำ & ปัญหาเชิงระบบ</span>
+          {(patterns?.summary.repeatAuthorCount ?? 0) > 0 && (
+            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-mono tabular-nums text-[10px] font-semibold">
+              {patterns?.summary.repeatAuthorCount}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {activeTab === 'patterns' ? (
+        <RepeatIssuesPanel data={patterns} />
+      ) : (
+      <>
 
       {/* KPI Summary */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -794,6 +864,8 @@ export function InsightsView({ syncCompletedTick = 0 }: { syncCompletedTick?: nu
           </table>
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 }

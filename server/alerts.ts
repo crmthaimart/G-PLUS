@@ -65,6 +65,7 @@ export interface AlertDispatchInput {
 
 function getTriggerLabel(triggerType: AlertLog['triggerType']): string {
   if (triggerType === 'pipeline_failure') return 'Pipeline Failure';
+  if (triggerType === 'spike_alert') return 'Spike Alert';
   if (triggerType === 'crisis_keyword') return 'Crisis Keyword';
   if (triggerType === 'negative_sentiment') return 'Negative Sentiment';
   return 'Test Alert';
@@ -1230,6 +1231,7 @@ export async function dispatchAlerts(
     if (input.triggerType === 'negative_sentiment') return ch.triggerOnNegative;
     if (input.triggerType === 'crisis_keyword') return ch.triggerOnCrisisKeyword;
     if (input.triggerType === 'pipeline_failure') return ch.triggerOnPipelineFailure;
+    if (input.triggerType === 'spike_alert') return ch.triggerOnNegative || ch.triggerOnCrisisKeyword;
     return true;
   });
 
@@ -1238,6 +1240,7 @@ export async function dispatchAlerts(
   const isDedupablePostAlert =
     input.triggerType !== 'manual_test' &&
     input.triggerType !== 'pipeline_failure' &&
+    input.triggerType !== 'spike_alert' &&
     !specificChannelId;
   const dedupMeta: PostAlertMeta = {
     postContent: input.postContent,

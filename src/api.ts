@@ -15,9 +15,12 @@ import type {
   KeywordCategory,
   KeywordRule,
   NewCommentItem,
+  PatternsResponse,
   PipelineSettings,
   PostCommentsResponse,
   RolePermissionMap,
+  SpikeAlertSettings,
+  SpikeStatusResponse,
   SyncRangeFilter,
   SyncRequest,
   UserAccount,
@@ -910,5 +913,46 @@ export function fetchInsights(params: {
   const query = qs.toString();
   return apiRequest<InsightsResponse>(`/api/insights${query ? `?${query}` : ''}`, {
     signal: params.signal,
+  });
+}
+
+export function fetchInsightsPatterns(params: {
+  range?: string;
+  groupType?: string;
+  minRepeats?: number;
+  signal?: AbortSignal;
+}): Promise<PatternsResponse> {
+  const qs = new URLSearchParams();
+  if (params.range) qs.set('range', params.range);
+  if (params.groupType && params.groupType !== 'all') qs.set('groupType', params.groupType);
+  if (typeof params.minRepeats === 'number') qs.set('minRepeats', String(params.minRepeats));
+  const query = qs.toString();
+  return apiRequest<PatternsResponse>(`/api/insights/patterns${query ? `?${query}` : ''}`, {
+    signal: params.signal,
+  });
+}
+
+export function fetchSpikeStatus(signal?: AbortSignal): Promise<SpikeStatusResponse> {
+  return apiRequest<SpikeStatusResponse>('/api/alerts/spike-status', { signal });
+}
+
+export function updateSpikeSettings(
+  payload: Partial<SpikeAlertSettings>
+): Promise<{ ok: boolean; settings: SpikeAlertSettings; status: SpikeStatusResponse }> {
+  return apiRequest('/api/alerts/spike-settings', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function runSpikeCheck(force = false): Promise<{
+  ok: boolean;
+  dispatchedCount: number;
+  skippedReason: string | null;
+  status: SpikeStatusResponse;
+}> {
+  return apiRequest('/api/alerts/spike-check', {
+    method: 'POST',
+    body: JSON.stringify({ force }),
   });
 }
