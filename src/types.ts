@@ -349,7 +349,6 @@ export interface UserPersistenceDiagnostics {
 export interface AuthState {
   needsSetup: boolean;
   envPasscodeConfigured: boolean;
-  larkConfigured?: boolean;
   authenticated: boolean;
   user: UserAccount | null;
   permissions: RolePermissionMap | null;

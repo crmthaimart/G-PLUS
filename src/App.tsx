@@ -73,7 +73,6 @@ export default function App() {
   const [bootError, setBootError] = useState<string | null>(null);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [envPasscodeConfigured, setEnvPasscodeConfigured] = useState(false);
-  const [larkConfigured, setLarkConfigured] = useState(false);
   const [serverlessNoRemoteDb, setServerlessNoRemoteDb] = useState(false);
   const [user, setUser] = useState<UserAccount | null>(null);
   const [permissions, setPermissions] = useState<RolePermissionMap | null>(null);
@@ -133,7 +132,6 @@ export default function App() {
         .then((status) => {
           setNeedsSetup(status.needsSetup);
           setEnvPasscodeConfigured(status.envPasscodeConfigured);
-          setLarkConfigured(Boolean(status.larkConfigured));
           setServerlessNoRemoteDb(Boolean(status.serverlessNoRemoteDb));
         })
         .catch(() => {});
@@ -148,7 +146,6 @@ export default function App() {
       setBootError(null);
       setNeedsSetup(status.needsSetup);
       setEnvPasscodeConfigured(status.envPasscodeConfigured);
-      setLarkConfigured(Boolean(status.larkConfigured));
       setServerlessNoRemoteDb(Boolean(status.serverlessNoRemoteDb));
       if (status.authenticated && status.user && status.permissions) {
         setUser(status.user);
@@ -257,7 +254,6 @@ export default function App() {
       <AuthGate
         needsSetup={needsSetup}
         envPasscodeConfigured={envPasscodeConfigured}
-        larkConfigured={larkConfigured}
         serverlessNoRemoteDb={serverlessNoRemoteDb}
         initialError={bootError}
         onRetryConnection={checkBootAuth}

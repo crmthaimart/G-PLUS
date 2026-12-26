@@ -899,37 +899,6 @@ export function clearSyncRequests(scope: 'finished' | 'all' = 'finished'): Promi
   });
 }
 
-export async function fetchLarkAuthUrl(): Promise<{ url: string }> {
-  const res = await fetch('/api/auth/lark/url', { credentials: 'include' });
-  const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
-  if (!res.ok || !data.url) {
-    throw new Error(data.error || 'ไม่สามารถเริ่มการเข้าสู่ระบบด้วย Lark ได้');
-  }
-  return { url: data.url };
-}
-
-export async function exchangeLarkSession(): Promise<{
-  token: string;
-  user: UserAccount;
-  permissions: RolePermissionMap;
-}> {
-  const res = await fetch('/api/auth/lark/exchange', {
-    method: 'POST',
-    credentials: 'include',
-  });
-  const data = (await res.json().catch(() => ({}))) as {
-    token?: string;
-    user?: UserAccount;
-    permissions?: RolePermissionMap;
-    error?: string;
-  };
-  if (!res.ok || !data.token || !data.user || !data.permissions) {
-    throw new Error(data.error || 'ไม่สามารถรับสิทธิ์จาก Lark ได้');
-  }
-  setAuthToken(data.token);
-  return { token: data.token, user: data.user, permissions: data.permissions };
-}
-
 export function fetchInsights(params: {
   range?: string;
   groupType?: string;
