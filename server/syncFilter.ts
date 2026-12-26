@@ -37,7 +37,7 @@ export function parseBangkokDateEndMs(dateStr: string): number {
 
 export function resolveSyncWindow(
   input: SyncFilterInput | undefined,
-  defaultHistoryDays = 15,
+  defaultHistoryDays = 14,
   nowMs = Date.now()
 ): ResolvedSyncWindow {
   const rawRange = String(input?.range || '').trim();
@@ -48,7 +48,7 @@ export function resolveSyncWindow(
     ? String(input?.toDate).trim()
     : '';
   const groupId = String(input?.groupId || '').trim();
-  const fallbackDays = Math.max(1, Math.min(3650, Math.round(Number(input?.historyDays ?? defaultHistoryDays) || 15)));
+  const fallbackDays = Math.max(1, Math.min(14, Math.round(Number(input?.historyDays ?? defaultHistoryDays) || 14)));
   const requestedAt = new Date(nowMs).toISOString();
 
   if (fromDate || toDate) {

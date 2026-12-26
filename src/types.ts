@@ -14,6 +14,7 @@ export type MenuKey =
   | 'watchlist'
   | 'sync_requests'
   | 'trends'
+  | 'insights'
   | 'groups'
   | 'keywords'
   | 'alerts'
@@ -348,6 +349,7 @@ export interface UserPersistenceDiagnostics {
 export interface AuthState {
   needsSetup: boolean;
   envPasscodeConfigured: boolean;
+  larkConfigured?: boolean;
   authenticated: boolean;
   user: UserAccount | null;
   permissions: RolePermissionMap | null;
@@ -379,4 +381,117 @@ export interface DashboardMetrics {
     tag: string;
     count: number;
   }>;
+}
+
+export interface SegmentInsight {
+  type: GroupType;
+  label: string;
+  groupCount: number;
+  postCount: number;
+  sharePercent: number;
+  positiveCount: number;
+  neutralCount: number;
+  negativeCount: number;
+  pendingCount: number;
+  crisisCount: number;
+  netSentiment: number;
+  negativeRate: number;
+  totalLikes: number;
+  totalComments: number;
+  totalShares: number;
+  totalEngagement: number;
+  avgEngagement: number;
+}
+
+export interface WeeklySegmentPoint {
+  weekKey: string;
+  label: string;
+  companyCount: number;
+  competitorCount: number;
+  communityCount: number;
+  totalCount: number;
+  positiveCount: number;
+  neutralCount: number;
+  negativeCount: number;
+  negativeRate: number;
+}
+
+export interface TopicSamplePost {
+  id: string;
+  postId: string;
+  groupName: string;
+  groupType: GroupType;
+  authorName: string;
+  postedAt: string;
+  snippet: string;
+  sentiment: SentimentLabel | null;
+  isCrisis: boolean;
+  engagementTotal: number;
+  postUrl: string;
+  sourceKind: 'post' | 'comment';
+}
+
+export interface TopicInsight {
+  id: string;
+  label: string;
+  description: string;
+  totalMentions: number;
+  positiveCount: number;
+  neutralCount: number;
+  negativeCount: number;
+  pendingCount: number;
+  crisisCount: number;
+  praiseRate: number;
+  complaintRate: number;
+  netSentiment: number;
+  companyMentions: number;
+  competitorMentions: number;
+  communityMentions: number;
+  praiseSamples: TopicSamplePost[];
+  complaintSamples: TopicSamplePost[];
+  otherSamples: TopicSamplePost[];
+}
+
+export interface GroupInsightRow {
+  groupId: string;
+  groupName: string;
+  groupType: GroupType;
+  postCount: number;
+  positiveCount: number;
+  neutralCount: number;
+  negativeCount: number;
+  pendingCount: number;
+  crisisCount: number;
+  negativeRate: number;
+  netSentiment: number;
+  totalEngagement: number;
+  avgEngagement: number;
+}
+
+export interface TagInsightRow {
+  tag: string;
+  category: string;
+  count: number;
+  positiveCount: number;
+  neutralCount: number;
+  negativeCount: number;
+  crisisCount: number;
+}
+
+export interface InsightsResponse {
+  range: string;
+  groupType: GroupType | 'all';
+  totalPosts: number;
+  totalAllSegmentsPosts: number;
+  totalAnalyzed: number;
+  totalEngagement: number;
+  totalCrisis: number;
+  generatedAt: string;
+  segments: SegmentInsight[];
+  weeklyTrend: WeeklySegmentPoint[];
+  topics: TopicInsight[];
+  groups: GroupInsightRow[];
+  topTags: TagInsightRow[];
+  topComplaintTopic: { id: string; label: string; count: number; rate: number } | null;
+  topPraiseTopic: { id: string; label: string; count: number; rate: number } | null;
 }

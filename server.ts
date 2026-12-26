@@ -68,12 +68,28 @@ import {
   isTransientDbError,
   loadDb,
   parseUsersSeedPayload,
+  POST_RETENTION_DAYS,
+  pruneExpiredPosts,
+  isPostExpiredByRetention,
   reconcilePostGroupMetadata,
   sanitizeRolePermissions,
   saveDb,
   saveDbAsync,
 } from './server/db.js';
 import { buildExtensionZipBuffer, getExtensionFiles } from './server/extensionBuilder.js';
+import { computeInsights } from './server/insights.js';
+import {
+  HANDOFF_COOKIE_NAME,
+  STATE_COOKIE_NAME,
+  consumeOAuthHandoff,
+  consumeOAuthState,
+  createOAuthState,
+  getRedirectUri,
+  isAllowedRequestOrigin,
+  parseCookies,
+  renderOAuthCallbackHtml,
+  saveOAuthHandoff,
+} from './server/oauthHelpers.js';
 import {
   parseBangkokDateEndMs,
   parseBangkokDateStartMs,
@@ -733,6 +749,11 @@ async function processIngestedBatch(
           ? 2
           : 0;
 
+    // Never store newly incoming posts older than the 14-day retention window
+    if (!existing && parsedIncomingPostedAt && isPostExpiredByRetention(parsedIncomingPostedAt)) {
+      continue;
+    }
+
     if (existing) {
       let didUpdate = false;
       const preservePostMeta = item.preservePostMeta === true;
@@ -1247,6 +1268,7 @@ async function processIngestedBatch(
   if (db.ingestionRuns.length > 200) {
     db.ingestionRuns = db.ingestionRuns.slice(0, 200);
   }
+  pruneExpiredPosts(db);
 
   await saveDbAsync(db);
   if (runAiAnalysis) {
@@ -1316,15 +1338,57 @@ app.get('/api/health', async (_req, res) => {
   });
 });
 
+// ---------- Lark OAuth 2.0 Config & Helpers ----------
+function getLarkOAuthConfig() {
+  const appId = (process.env['LARK_APP_ID'] || '').trim();
+  const appSecret = (process.env['LARK_APP_SECRET'] || '').trim();
+  const baseUrl = (process.env['LARK_OAUTH_BASE_URL'] || 'https://open.larksuite.com').trim().replace(/\/+$/, '');
+  const authorizeUrl = (
+    process.env['LARK_AUTHORIZE_URL'] || 'https://accounts.larksuite.com/open-apis/authen/v1/authorize'
+  ).trim();
+  const scope = (process.env['LARK_OAUTH_SCOPE'] || 'contact:user.email:readonly').trim();
+  const allowedDomain = (process.env['LARK_ALLOWED_EMAIL_DOMAIN'] || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '');
+  return {
+    configured: Boolean(appId && appSecret),
+    appId,
+    appSecret,
+    baseUrl,
+    authorizeUrl,
+    tokenUrl: `${baseUrl}/open-apis/authen/v2/oauth/token`,
+    userInfoUrl: `${baseUrl}/open-apis/authen/v1/user_info`,
+    scope,
+    allowedDomain,
+  };
+}
+
+const OAUTH_HANDOFF_COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none' as const,
+  path: '/',
+};
+
+const OAUTH_STATE_COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none' as const,
+  path: '/auth/callback',
+};
+
 // ---------- Auth & Setup ----------
 app.get('/api/auth/status', (req, res) => {
   const needsSetup = isSetupNeeded();
   const envPasscodeConfigured = Boolean(getEnvAdminPasscode());
+  const larkConfigured = getLarkOAuthConfig().configured;
   const resolved = resolveRequestUser(req);
   const remoteDbConfigured = isRemoteDbConfigured();
   res.json({
     needsSetup,
     envPasscodeConfigured,
+    larkConfigured,
     authenticated: Boolean(resolved),
     user: resolved?.user ?? null,
     permissions: resolved?.permissions ?? null,
@@ -1332,6 +1396,221 @@ app.get('/api/auth/status', (req, res) => {
     remoteDbConfigured,
     serverlessNoRemoteDb: IS_SERVERLESS && !remoteDbConfigured,
   });
+});
+
+app.get('/api/auth/lark/url', (_req, res) => {
+  const cfg = getLarkOAuthConfig();
+  if (!cfg.configured) {
+    res.status(500).json({ error: 'ยังไม่ได้ตั้งค่า LARK_APP_ID และ LARK_APP_SECRET ใน Settings > Secrets' });
+    return;
+  }
+
+  const { state, nonce } = createOAuthState();
+  res.cookie(STATE_COOKIE_NAME, nonce, {
+    ...OAUTH_STATE_COOKIE_OPTIONS,
+    maxAge: 10 * 60 * 1000,
+  });
+
+  const params = new URLSearchParams({
+    client_id: cfg.appId,
+    redirect_uri: getRedirectUri('/auth/callback'),
+    response_type: 'code',
+    state,
+  });
+  if (cfg.scope) {
+    params.set('scope', cfg.scope);
+  }
+  res.json({ url: `${cfg.authorizeUrl}?${params.toString()}` });
+});
+
+app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+  const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+  const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+  const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+  const cookies = parseCookies(req.headers.cookie);
+  const stateNonce = cookies[STATE_COOKIE_NAME];
+
+  res.clearCookie(STATE_COOKIE_NAME, OAUTH_STATE_COOKIE_OPTIONS);
+
+  if (error || !code || !consumeOAuthState(state, stateNonce)) {
+    res
+      .status(400)
+      .type('html')
+      .send(renderOAuthCallbackHtml(false, error || 'ไม่สามารถตรวจสอบความถูกต้องของคำขอ (Invalid OAuth state)'));
+    return;
+  }
+
+  const cfg = getLarkOAuthConfig();
+  if (!cfg.configured) {
+    res
+      .status(500)
+      .type('html')
+      .send(renderOAuthCallbackHtml(false, 'ระบบยังไม่ได้ตั้งค่า LARK_APP_ID และ LARK_APP_SECRET'));
+    return;
+  }
+
+  try {
+    const tokenResp = await fetch(cfg.tokenUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+      },
+      body: JSON.stringify({
+        grant_type: 'authorization_code',
+        client_id: cfg.appId,
+        client_secret: cfg.appSecret,
+        code,
+        redirect_uri: getRedirectUri('/auth/callback'),
+      }),
+    });
+
+    const tokenData = (await tokenResp.json().catch(() => ({}))) as {
+      code?: number;
+      error?: string;
+      error_description?: string;
+      access_token?: string;
+      data?: { access_token?: string };
+    };
+    const userAccessToken = tokenData.access_token || tokenData.data?.access_token;
+    if (!tokenResp.ok || !userAccessToken) {
+      throw new Error(tokenData.error_description || tokenData.error || 'Token exchange failed');
+    }
+
+    const profileResp = await fetch(cfg.userInfoUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${userAccessToken}`,
+        'Content-Type': 'application/json; charset=utf-8',
+      },
+    });
+    const profileJson = (await profileResp.json().catch(() => ({}))) as {
+      code?: number;
+      msg?: string;
+      data?: {
+        name?: string;
+        en_name?: string;
+        email?: string;
+        enterprise_email?: string;
+        open_id?: string;
+      };
+    };
+    if (!profileResp.ok || (typeof profileJson.code === 'number' && profileJson.code !== 0) || !profileJson.data) {
+      throw new Error(profileJson.msg || 'Failed to read Lark user profile');
+    }
+
+    const rawEmail = (profileJson.data.enterprise_email || profileJson.data.email || '').trim().toLowerCase();
+    if (!rawEmail || !rawEmail.includes('@')) {
+      res
+        .status(400)
+        .type('html')
+        .send(
+          renderOAuthCallbackHtml(
+            false,
+            'ไม่พบอีเมลจากบัญชี Lark กรุณาตรวจสอบสิทธิ์ contact:user.email:readonly ใน Lark Developer Console'
+          )
+        );
+      return;
+    }
+
+    await ensureRemoteDbSynced(false, false);
+    const db = loadDb();
+    const envAdminEmail = getEnvAdminEmail();
+    const displayName = (profileJson.data.name || profileJson.data.en_name || rawEmail.split('@')[0]).trim();
+
+    let resolvedToken: string;
+    let resolvedUser: UserAccount;
+    let resolvedPermissions: RolePermissionMap;
+
+    const existing = db.users.find((u) => u.email.toLowerCase() === rawEmail);
+    if (existing) {
+      if (!existing.isActive) {
+        res
+          .status(403)
+          .type('html')
+          .send(renderOAuthCallbackHtml(false, 'บัญชีผู้ใช้งานนี้ถูกปิดใช้งาน กรุณาติดต่อ Admin'));
+        return;
+      }
+      existing.lastLoginAt = new Date().toISOString();
+      await saveDbAsync(db);
+      resolvedToken = signSessionToken(existing.id, existing.role);
+      resolvedUser = sanitizeUser(existing);
+      resolvedPermissions = db.rolePermissions[existing.role];
+    } else if (envAdminEmail && rawEmail === envAdminEmail) {
+      resolvedToken = signSessionToken('env-admin', 'admin');
+      resolvedUser = {
+        id: 'env-admin',
+        name: displayName || getEnvAdminName(),
+        email: envAdminEmail,
+        role: 'admin',
+        isActive: true,
+        createdAt: new Date(0).toISOString(),
+        lastLoginAt: new Date().toISOString(),
+      };
+      resolvedPermissions = db.rolePermissions.admin;
+    } else if (cfg.allowedDomain && rawEmail.endsWith(`@${cfg.allowedDomain}`)) {
+      const nowIso = new Date().toISOString();
+      const created = {
+        id: `usr-${crypto.randomBytes(6).toString('hex')}`,
+        name: displayName,
+        email: rawEmail,
+        role: 'viewer' as UserRole,
+        isActive: true,
+        passwordHash: hashPassword(crypto.randomBytes(32).toString('hex')),
+        createdAt: nowIso,
+        lastLoginAt: nowIso,
+      };
+      db.users.push(created);
+      await saveDbAsync(db);
+      resolvedToken = signSessionToken(created.id, created.role);
+      resolvedUser = sanitizeUser(created);
+      resolvedPermissions = db.rolePermissions[created.role];
+    } else {
+      res
+        .status(403)
+        .type('html')
+        .send(
+          renderOAuthCallbackHtml(
+            false,
+            `อีเมล ${rawEmail} ยังไม่มีบัญชีในระบบ กรุณาติดต่อ Admin เพื่อเพิ่มสิทธิ์ในเมนูสิทธิ์ผู้ใช้งาน`
+          )
+        );
+      return;
+    }
+
+    const handoffId = saveOAuthHandoff({
+      token: resolvedToken,
+      user: resolvedUser,
+      permissions: resolvedPermissions,
+    });
+    res.cookie(HANDOFF_COOKIE_NAME, handoffId, {
+      ...OAUTH_HANDOFF_COOKIE_OPTIONS,
+      maxAge: 5 * 60 * 1000,
+    });
+    res.type('html').send(renderOAuthCallbackHtml(true));
+  } catch (err) {
+    console.error('[G-PLUS] Lark OAuth callback error:', err);
+    res
+      .status(500)
+      .type('html')
+      .send(renderOAuthCallbackHtml(false, 'เกิดข้อผิดพลาดในการเชื่อมต่อกับ Lark กรุณาลองใหม่อีกครั้ง'));
+  }
+});
+
+app.post('/api/auth/lark/exchange', (req, res) => {
+  if (!isAllowedRequestOrigin(req.headers.origin)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  const handoffId = cookies[HANDOFF_COOKIE_NAME];
+  res.clearCookie(HANDOFF_COOKIE_NAME, OAUTH_HANDOFF_COOKIE_OPTIONS);
+
+  const entry = consumeOAuthHandoff(handoffId);
+  if (!entry) {
+    res.status(401).json({ error: 'ไม่พบข้อมูลเซสชัน Lark ที่รอรับสิทธิ์ หรือหมดอายุแล้ว' });
+    return;
+  }
+  res.json(entry);
 });
 
 app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -1652,6 +1931,7 @@ app.put('/api/permissions', requirePermission('users', 'edit'), asyncHandler(asy
     'watchlist',
     'sync_requests',
     'trends',
+    'insights',
     'groups',
     'keywords',
     'alerts',
@@ -1679,6 +1959,18 @@ app.put('/api/permissions', requirePermission('users', 'edit'), asyncHandler(asy
   await saveDbAsync(db);
   res.json({ rolePermissions: db.rolePermissions });
 }));
+
+// ---------- Competitor & Topic Insight ----------
+app.get('/api/insights', requirePermission('insights', 'view'), (req, res) => {
+  const db = loadDb();
+  const range = String(req.query.range || '30d').trim();
+  const groupType = String(req.query.groupType || 'all').trim();
+  const insights = computeInsights(db.posts, db.groups, db.keywords, {
+    range,
+    groupType,
+  });
+  res.json(insights);
+});
 
 // ---------- Dashboard & Live Feed ----------
 app.get('/api/dashboard', requirePermission('dashboard', 'view'), (req, res) => {
@@ -3096,7 +3388,7 @@ app.post('/api/groups/trigger-all', requireAnyView(['groups', 'dashboard', 'exte
       toDate: req.body?.toDate,
       groupId: req.body?.groupId,
     },
-    db.settings.historyDays ?? 15
+    Math.min(POST_RETENTION_DAYS, db.settings.historyDays ?? POST_RETENTION_DAYS)
   );
   const targetGroupId = syncWindow.groupId;
   const matchingGroups = db.groups.filter((grp) => {
@@ -3183,7 +3475,7 @@ app.post('/api/groups/:id/trigger', requirePermission('groups', 'view'), asyncHa
       toDate: req.body?.toDate,
       groupId: group.groupId,
     },
-    db.settings.historyDays ?? 15
+    Math.min(POST_RETENTION_DAYS, db.settings.historyDays ?? POST_RETENTION_DAYS)
   );
   const isViewer = req.authUser?.role !== 'admin';
 
@@ -3540,13 +3832,28 @@ app.put('/api/extension/settings', requirePermission('extension', 'edit'), async
     db.settings.maxRetries = Math.max(1, Math.min(5, Math.round(req.body.maxRetries)));
   }
   if (typeof req.body?.historyDays === 'number') {
-    db.settings.historyDays = Math.max(1, Math.min(3650, Math.round(req.body.historyDays)));
+    db.settings.historyDays = Math.max(1, Math.min(POST_RETENTION_DAYS, Math.round(req.body.historyDays)));
   }
   if (typeof req.body?.scraperWindowCount === 'number' && Number.isFinite(req.body.scraperWindowCount)) {
     db.settings.scraperWindowCount = Math.max(1, Math.min(15, Math.round(req.body.scraperWindowCount)));
   }
+  pruneExpiredPosts(db);
   await saveDbAsync(db);
   res.json({ settings: db.settings });
+}));
+
+app.post('/api/posts/prune', requirePermission('extension', 'edit'), asyncHandler(async (_req, res) => {
+  const db = loadDb();
+  const deletedCount = pruneExpiredPosts(db);
+  if (deletedCount > 0) {
+    await saveDbAsync(db);
+  }
+  res.json({
+    ok: true,
+    deletedCount,
+    remainingCount: db.posts.length,
+    retentionDays: POST_RETENTION_DAYS,
+  });
 }));
 
 app.post('/api/extension/rotate-token', requirePermission('extension', 'edit'), asyncHandler(async (_req, res) => {
@@ -3717,7 +4024,7 @@ app.get('/api/extension/groups', extensionCors, requireExtensionToken, (_req, re
       globalFrequencyMinutes: db.settings.globalFrequencyMinutes,
       engagementUpdateWindowHours: db.settings.engagementUpdateWindowHours,
       maxRetries: db.settings.maxRetries,
-      historyDays: db.settings.historyDays ?? 15,
+      historyDays: Math.min(POST_RETENTION_DAYS, db.settings.historyDays ?? POST_RETENTION_DAYS),
       scraperWindowCount: db.settings.scraperWindowCount ?? 3,
       syncAllRequestedAt: db.settings.syncAllRequestedAt ?? null,
       watchlistForceRequestedAt: db.settings.watchlistForceRequestedAt ?? null,
@@ -3948,17 +4255,42 @@ async function startServer() {
   // Ensure database initialized & synced on boot without crashing HTTP listener on transient remote timeout
   try {
     await ensureRemoteDbSynced(true);
+    const bootDb = loadDb();
+    const prunedOnBoot = pruneExpiredPosts(bootDb);
+    if (prunedOnBoot > 0) {
+      await saveDbAsync(bootDb);
+      console.log(`[G-PLUS] Retention cleanup on boot removed ${prunedOnBoot} posts older than ${POST_RETENTION_DAYS} days.`);
+    }
     scheduleBackgroundAiQueue();
   } catch (err) {
     console.error('[G-PLUS] Initial remote DB sync failed on boot (server will stay online and retry):', err);
     setTimeout(() => {
       ensureRemoteDbSynced(true)
-        .then(() => scheduleBackgroundAiQueue())
+        .then(async () => {
+          const retryDb = loadDb();
+          if (pruneExpiredPosts(retryDb) > 0) await saveDbAsync(retryDb);
+          scheduleBackgroundAiQueue();
+        })
         .catch((retryErr) => {
           console.error('[G-PLUS] Background DB recovery retry failed:', retryErr);
         });
     }, 5000).unref();
   }
+
+  // Periodically prune expired posts (> 14 days) even when no new ingest runs
+  setInterval(() => {
+    try {
+      const db = loadDb();
+      const deleted = pruneExpiredPosts(db);
+      if (deleted > 0) {
+        void saveDbAsync(db).then(() => {
+          console.log(`[G-PLUS] Periodic retention cleanup removed ${deleted} expired posts.`);
+        }).catch(() => {});
+      }
+    } catch {
+      // Ignore transient cleanup errors
+    }
+  }, 6 * 60 * 60 * 1000).unref();
 
   if (process.env.NODE_ENV !== 'production') {
     const viteModuleName = 'vite';

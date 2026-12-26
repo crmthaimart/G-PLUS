@@ -108,6 +108,7 @@ const VALID_MENU_KEYS: MenuKey[] = [
   'watchlist',
   'sync_requests',
   'trends',
+  'insights',
   'groups',
   'keywords',
   'alerts',
@@ -120,6 +121,40 @@ const SCRYPT_HASH_REGEX = /^[0-9a-f]{32}:[0-9a-f]{128}$/i;
 const KV_STATE_KEY = 'gplus:app_state:main';
 const KV_VER_KEY = 'gplus:app_state:ver';
 const GZIP_PAYLOAD_PREFIX = 'gz:';
+
+export const POST_RETENTION_DAYS = 14;
+export const POST_RETENTION_MS = POST_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
+export function isPostExpiredByRetention(
+  postedAt: string | null | undefined,
+  scrapedAt?: string | null,
+  nowMs = Date.now(),
+  retentionDays = POST_RETENTION_DAYS
+): boolean {
+  const cutoffMs = nowMs - Math.max(1, retentionDays) * 24 * 60 * 60 * 1000;
+  const postedMs = postedAt ? Date.parse(postedAt) : NaN;
+  if (!Number.isNaN(postedMs) && postedMs > 0) {
+    return postedMs < cutoffMs;
+  }
+  const scrapedMs = scrapedAt ? Date.parse(scrapedAt) : NaN;
+  if (!Number.isNaN(scrapedMs) && scrapedMs > 0) {
+    return scrapedMs < cutoffMs;
+  }
+  return false;
+}
+
+export function pruneExpiredPosts(
+  db: GPlusDatabase,
+  nowMs = Date.now(),
+  retentionDays = POST_RETENTION_DAYS
+): number {
+  if (!Array.isArray(db.posts) || db.posts.length === 0) return 0;
+  const before = db.posts.length;
+  db.posts = db.posts.filter(
+    (post) => !isPostExpiredByRetention(post.postedAt, post.scrapedAt, nowMs, retentionDays)
+  );
+  return before - db.posts.length;
+}
 
 const SEED_DATA_DIR = path.resolve(process.cwd(), 'data');
 const SEED_DB_FILE = path.join(SEED_DATA_DIR, 'gplus-db.json');
@@ -698,6 +733,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, RolePermissionMap> = {
     watchlist: 'edit',
     sync_requests: 'edit',
     trends: 'edit',
+    insights: 'edit',
     groups: 'edit',
     keywords: 'edit',
     alerts: 'edit',
@@ -711,6 +747,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, RolePermissionMap> = {
     watchlist: 'view',
     sync_requests: 'view',
     trends: 'view',
+    insights: 'view',
     groups: 'view',
     keywords: 'view',
     alerts: 'view',
@@ -1264,7 +1301,7 @@ function createInitialDatabase(): GPlusDatabase {
       globalFrequencyMinutes: 15,
       engagementUpdateWindowHours: 24,
       maxRetries: 3,
-      historyDays: 15,
+      historyDays: POST_RETENTION_DAYS,
       scraperWindowCount: 3,
       autoApproveSyncRequests: false,
       extensionToken:
@@ -1283,13 +1320,18 @@ function hydrateParsedDb(parsed: Partial<GPlusDatabase>): GPlusDatabase {
   const scraperWindowCount = Number.isFinite(rawWindowCount) && rawWindowCount >= 1
     ? Math.max(1, Math.min(15, Math.round(rawWindowCount)))
     : 3;
-  return {
+  const rawHistoryDays = Number(parsed.settings?.historyDays);
+  const historyDays = Number.isFinite(rawHistoryDays) && rawHistoryDays >= 1
+    ? Math.max(1, Math.min(POST_RETENTION_DAYS, Math.round(rawHistoryDays)))
+    : POST_RETENTION_DAYS;
+  const hydrated: GPlusDatabase = {
     ...initial,
     ...parsed,
     rolePermissions: sanitizeRolePermissions(parsed.rolePermissions, DEFAULT_ROLE_PERMISSIONS),
     settings: {
       ...initial.settings,
       ...(parsed.settings ?? {}),
+      historyDays,
       scraperWindowCount,
       autoApproveSyncRequests: Boolean(parsed.settings?.autoApproveSyncRequests),
       ...(envExtensionToken && envExtensionToken.length >= 16
@@ -1307,6 +1349,8 @@ function hydrateParsedDb(parsed: Partial<GPlusDatabase>): GPlusDatabase {
         ? parsed.sessionSigningKey
         : initial.sessionSigningKey,
   };
+  pruneExpiredPosts(hydrated);
+  return hydrated;
 }
 
 export function extractGroupKeyFromFacebookUrl(rawUrl: string): string | null {

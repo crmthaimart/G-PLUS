@@ -14,6 +14,7 @@ import {
   Menu,
   MessageSquare,
   RefreshCw,
+  Scale,
   ShieldCheck,
   Tag,
   TrendingUp,
@@ -34,6 +35,7 @@ import { DashboardView } from './components/DashboardView';
 import { DocsView } from './components/DocsView';
 import { ExtensionView } from './components/ExtensionView';
 import { GroupsView } from './components/GroupsView';
+import { InsightsView } from './components/InsightsView';
 import { KeywordsView } from './components/KeywordsView';
 import { NewCommentsView } from './components/NewCommentsView';
 import { SyncRequestsView } from './components/SyncRequestsView';
@@ -57,6 +59,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'watchlist', label: 'Watchlist ร้อนแรง', icon: Flame },
   { key: 'sync_requests', label: 'คำขอดึงข้อมูล', icon: Inbox },
   { key: 'trends', label: 'Trend Analytics', icon: TrendingUp },
+  { key: 'insights', label: 'คู่แข่ง & คำชม-บ่น', icon: Scale },
   { key: 'groups', label: 'กลุ่มเป้าหมาย', icon: FolderKanban },
   { key: 'keywords', label: 'คำสำคัญ & AI', icon: Tag },
   { key: 'alerts', label: 'แจ้งเตือน', icon: Bell },
@@ -70,6 +73,7 @@ export default function App() {
   const [bootError, setBootError] = useState<string | null>(null);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [envPasscodeConfigured, setEnvPasscodeConfigured] = useState(false);
+  const [larkConfigured, setLarkConfigured] = useState(false);
   const [serverlessNoRemoteDb, setServerlessNoRemoteDb] = useState(false);
   const [user, setUser] = useState<UserAccount | null>(null);
   const [permissions, setPermissions] = useState<RolePermissionMap | null>(null);
@@ -129,6 +133,7 @@ export default function App() {
         .then((status) => {
           setNeedsSetup(status.needsSetup);
           setEnvPasscodeConfigured(status.envPasscodeConfigured);
+          setLarkConfigured(Boolean(status.larkConfigured));
           setServerlessNoRemoteDb(Boolean(status.serverlessNoRemoteDb));
         })
         .catch(() => {});
@@ -143,6 +148,7 @@ export default function App() {
       setBootError(null);
       setNeedsSetup(status.needsSetup);
       setEnvPasscodeConfigured(status.envPasscodeConfigured);
+      setLarkConfigured(Boolean(status.larkConfigured));
       setServerlessNoRemoteDb(Boolean(status.serverlessNoRemoteDb));
       if (status.authenticated && status.user && status.permissions) {
         setUser(status.user);
@@ -251,6 +257,7 @@ export default function App() {
       <AuthGate
         needsSetup={needsSetup}
         envPasscodeConfigured={envPasscodeConfigured}
+        larkConfigured={larkConfigured}
         serverlessNoRemoteDb={serverlessNoRemoteDb}
         initialError={bootError}
         onRetryConnection={checkBootAuth}
@@ -856,6 +863,7 @@ export default function App() {
                 />
               )}
               {activeMenu === 'trends' && <TrendsView syncCompletedTick={syncCompletedTick} />}
+              {activeMenu === 'insights' && <InsightsView syncCompletedTick={syncCompletedTick} />}
               {activeMenu === 'groups' && (
                 <GroupsView
                   canEdit={canEdit}
