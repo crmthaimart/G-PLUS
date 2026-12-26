@@ -862,6 +862,18 @@ export function markSyncRequestsDispatched(payload: {
   });
 }
 
+export function completeSyncRequestRound(payload: {
+  kind: 'feed' | 'manual_post';
+  summary?: string;
+  error?: string;
+  lastSyncAt?: string;
+}): Promise<{ ok: boolean; closedCount: number; completedAt: string }> {
+  return apiRequest('/api/sync-requests/complete-round', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function deleteSyncRequest(id: string): Promise<{ ok: boolean; deletedId?: string }> {
   const encoded = encodeURIComponent(id);
   try {

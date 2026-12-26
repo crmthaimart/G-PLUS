@@ -1174,24 +1174,29 @@ async function processIngestedBatch(
         if (sReq.groupId === targetGroup.groupId || sReq.groupDbId === targetGroup.id) {
           sReq.status = 'completed';
           sReq.completedAt = completedAtIso;
+          sReq.note = incomingPosts.length > 0 ? `ดึงสำเร็จ (${incomingPosts.length} โพสต์)` : 'ดึงข้อมูลเรียบร้อยแล้ว';
           completedAnySyncRequest = true;
         }
       } else if (sReq.type === 'post' && sReq.postId && ingestedPostIds.has(sReq.postId)) {
         sReq.status = 'completed';
         sReq.completedAt = completedAtIso;
+        sReq.note = 'อัปเดตคอมเมนต์โพสต์เรียบร้อยแล้ว';
         completedAnySyncRequest = true;
       } else if (sReq.type === 'watchlist' && processedPosts.some((p) => p.isWatchlisted)) {
         sReq.status = 'completed';
         sReq.completedAt = completedAtIso;
+        sReq.note = 'อัปเดตโพสต์ที่ปักหมุดเรียบร้อยแล้ว';
         completedAnySyncRequest = true;
       } else if (sReq.type === 'all' && !skipGroupScrapedTimestamp && activeGroupsList.length > 0 && Number.isFinite(refMs)) {
-        const allSyncedAfter = activeGroupsList.every((g) => {
+        const syncedCount = activeGroupsList.filter((g) => {
           const lm = g.lastScrapedAt ? Date.parse(g.lastScrapedAt) : 0;
           return Number.isFinite(lm) && lm >= refMs;
-        });
-        if (allSyncedAfter) {
+        }).length;
+        if (syncedCount === activeGroupsList.length) {
           sReq.status = 'completed';
           sReq.completedAt = completedAtIso;
+          sReq.note = `ดึงครบ ${syncedCount}/${activeGroupsList.length} กลุ่ม/เพจ`;
+          clearQueuedFlagsIfUnused(db, sReq, db.syncRequests.filter((r) => r.id !== sReq.id));
           completedAnySyncRequest = true;
         }
       }
@@ -2542,6 +2547,48 @@ app.post('/api/sync-requests/mark-dispatched', requirePermission('sync_requests'
     broadcastSyncQueueEvent({ type: 'dispatched', requestedAt: nowIso });
   }
   res.json({ ok: true, updatedCount, dispatchedAt: nowIso });
+}));
+
+app.post('/api/sync-requests/complete-round', requirePermission('sync_requests', 'edit'), asyncHandler(async (req, res) => {
+  const db = loadDb();
+  const list = ensureSyncRequestsList(db);
+  const nowIso = new Date().toISOString();
+  const kind = req.body?.kind === 'manual_post' ? 'manual_post' : 'feed';
+  const summary = typeof req.body?.summary === 'string' ? req.body.summary.trim().slice(0, 240) : '';
+  const errorMsg = typeof req.body?.error === 'string' ? req.body.error.trim().slice(0, 240) : '';
+  const lastSyncAtMs = typeof req.body?.lastSyncAt === 'string' ? Date.parse(req.body.lastSyncAt) : Date.now();
+  const cutoffMs = Number.isFinite(lastSyncAtMs) ? lastSyncAtMs : Date.now();
+  const closedRequests: SyncRequest[] = [];
+
+  for (const sReq of list) {
+    if (sReq.status !== 'approved') continue;
+    if (kind === 'manual_post') {
+      if (sReq.type !== 'post') continue;
+    } else {
+      if (sReq.type === 'post') continue;
+    }
+    if (!sReq.dispatchedAt) continue;
+    const dispMs = Date.parse(sReq.dispatchedAt);
+    // Do not close a brand-new request that was dispatched after the round ended
+    if (Number.isFinite(dispMs) && dispMs > cutoffMs + 1500) continue;
+
+    sReq.status = errorMsg ? 'failed' : 'completed';
+    sReq.completedAt = nowIso;
+    sReq.note = errorMsg || summary || (errorMsg ? 'ดึงข้อมูลไม่สำเร็จ' : 'จบงานรอบนี้เรียบร้อยแล้ว');
+    closedRequests.push(sReq);
+  }
+
+  if (closedRequests.length > 0) {
+    for (const closed of closedRequests) {
+      // Pass a view of remaining requests so shared flags are cleared once no other active approved request needs them
+      const remaining = list.filter((r) => r.status === 'approved');
+      clearQueuedFlagsIfUnused(db, { ...closed, status: 'approved' }, remaining);
+    }
+    await saveDbAsync(db);
+    broadcastSyncQueueEvent({ type: 'updated', requestedAt: nowIso });
+  }
+
+  res.json({ ok: true, closedCount: closedRequests.length, completedAt: nowIso });
 }));
 
 app.get('/api/sync-requests/count', requirePermission('sync_requests', 'view'), (req: AuthenticatedRequest, res) => {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  completeSyncRequestRound,
   type ExtensionStatusResponse,
   fetchExtensionConfig,
   fetchExtensionStatus,
@@ -244,9 +245,23 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
           data.payload.syncState === 'running' ? 'running' : 'idle';
         if (prevSyncStateRef.current === 'running' && nextState === 'idle') {
           setSyncCompletedTick((t) => t + 1);
-          window.setTimeout(() => remotePollTriggerRef.current?.(), 400);
           const summary = typeof data.payload.lastSyncSummary === 'string' ? data.payload.lastSyncSummary.trim() : '';
           const lastErr = typeof data.payload.lastError === 'string' ? data.payload.lastError.trim() : '';
+          if (canSyncConfig) {
+            void completeSyncRequestRound({
+              kind: 'feed',
+              summary: summary || undefined,
+              error: lastErr || undefined,
+              lastSyncAt: typeof data.payload.lastSyncAt === 'string' ? data.payload.lastSyncAt : undefined,
+            })
+              .then(() => setRequestTick((t) => t + 1))
+              .catch(() => {})
+              .finally(() => {
+                window.setTimeout(() => remotePollTriggerRef.current?.(), 300);
+              });
+          } else {
+            window.setTimeout(() => remotePollTriggerRef.current?.(), 400);
+          }
           if (lastErr) {
             setActionNotice({ type: 'error', message: `ซิงก์ไม่สำเร็จ: ${lastErr}` });
           } else if (summary) {
@@ -283,6 +298,16 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
             typeof data.payload.lastManualCommentError === 'string'
               ? data.payload.lastManualCommentError.trim()
               : '';
+          if (canSyncConfig) {
+            void completeSyncRequestRound({
+              kind: 'manual_post',
+              summary: mSummary || undefined,
+              error: mErr || undefined,
+              lastSyncAt: nextManualAt,
+            })
+              .then(() => setRequestTick((t) => t + 1))
+              .catch(() => {});
+          }
           if (mErr) {
             setActionNotice({ type: 'error', message: `แยกจอดึงคอมเมนต์ไม่สำเร็จ: ${mErr}` });
           } else if (mSummary) {

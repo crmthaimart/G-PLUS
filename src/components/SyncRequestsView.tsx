@@ -448,6 +448,7 @@ export function SyncRequestsView({
             { key: 'approved', label: 'อนุมัติแล้ว' },
             { key: 'completed', label: 'เสร็จสิ้น' },
             { key: 'rejected', label: 'ปฏิเสธแล้ว' },
+            ...(counts.failed > 0 ? [{ key: 'failed' as const, label: 'ไม่สำเร็จ' }] : []),
           ] as Array<{ key: 'all' | SyncRequestStatus; label: string }>
         ).map((tab) => {
           const active = filterStatus === tab.key;
@@ -595,11 +596,29 @@ export function SyncRequestsView({
                           </div>
                         )}
                         {item.completedAt && (
-                          <div className="text-[11px] text-emerald-700 font-mono mt-0.5">
-                            เสร็จ {new Date(item.completedAt).toLocaleTimeString('th-TH', {
+                          <div
+                            className={`text-[11px] font-mono mt-0.5 ${
+                              item.status === 'failed' ? 'text-red-700' : 'text-emerald-700'
+                            }`}
+                          >
+                            {item.status === 'failed' ? 'จบงาน (พบปัญหา)' : 'เสร็จ'}{' '}
+                            {new Date(item.completedAt).toLocaleTimeString('th-TH', {
                               hour: '2-digit',
                               minute: '2-digit',
                             })}
+                          </div>
+                        )}
+                        {item.note && (
+                          <div
+                            className={`text-[11px] mt-0.5 max-w-[260px] leading-snug ${
+                              item.status === 'failed'
+                                ? 'text-red-700'
+                                : item.note.includes('ไม่สำเร็จ') || item.note.includes('ค้าง ')
+                                  ? 'text-amber-700'
+                                  : 'text-slate-500'
+                            }`}
+                          >
+                            {item.note}
                           </div>
                         )}
                       </td>
