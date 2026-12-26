@@ -41,6 +41,7 @@ const MENU_ROWS: Array<{ key: MenuKey; label: string; description: string }> = [
   { key: 'dashboard', label: 'Dashboard & Live Feed', description: 'ภาพรวมสถิติ ฟีดโพสต์ วิเคราะห์ AI และ Export' },
   { key: 'new_comments', label: 'คอมเมนต์ใหม่ (New Comments)', description: 'รวมคอมเมนต์ล่าสุดจากทุกโพสต์และเพจเป้าหมาย เรียงตามเวลาที่ตรวจพบเพื่อป้องกันคอมเมนต์ตกหล่น' },
   { key: 'watchlist', label: 'ติดตามโพสต์ร้อนแรง (Watchlist)', description: 'ปักหมุดโพสต์สำคัญให้ดึงอัปเดตคอมเมนต์และยอด Engagement ถี่พิเศษทุก 5 นาที' },
+  { key: 'sync_requests', label: 'คำขอดึงข้อมูล (Sync Requests)', description: 'รับคำขอดึงข้อมูลจากบัญชี Viewer ให้ Admin กดอนุมัติหรือเปิดโหมด Auto-Approve อัตโนมัติ' },
   { key: 'trends', label: 'Trend Analytics', description: 'วิเคราะห์แนวโน้ม Sentiment, Crisis Timeline และกลุ่มยอดนิยม' },
   { key: 'groups', label: 'จัดการกลุ่มเป้าหมาย', description: 'เพิ่ม แก้ไข ลบ และเปิด-ปิดการดึงข้อมูลกลุ่ม Facebook' },
   { key: 'keywords', label: 'คำสำคัญและกฎ AI', description: 'กำหนดคำสำคัญสำหรับติดแท็กและตรวจจับวิกฤต' },

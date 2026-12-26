@@ -4,6 +4,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import type {
+  ActiveSyncWindow,
   AlertChannelConfig,
   DashboardMetrics,
   FbGroup,
@@ -19,6 +20,9 @@ import type {
   PostComment,
   RolePermissionMap,
   SourceKind,
+  SyncRequest,
+  SyncRequestType,
+  UserAccount,
   UserRole,
 } from './src/types.js';
 import {
@@ -1155,6 +1159,40 @@ async function processIngestedBatch(
     targetGroup.lastError = null;
   }
 
+  // Auto-mark matching approved Sync Requests as completed once data arrives
+  if (Array.isArray(db.syncRequests) && db.syncRequests.length > 0) {
+    const completedAtIso = new Date().toISOString();
+    const ingestedPostIds = new Set(
+      processedPosts.map((p) => p.postId).filter((id): id is string => Boolean(id))
+    );
+    const activeGroupsList = db.groups.filter((g) => g.status === 'active');
+    for (const sReq of db.syncRequests) {
+      if (sReq.status !== 'approved') continue;
+      const refMs = Date.parse(sReq.reviewedAt || sReq.requestedAt || '');
+      if (sReq.type === 'group' && targetGroup && !skipGroupScrapedTimestamp) {
+        if (sReq.groupId === targetGroup.groupId || sReq.groupDbId === targetGroup.id) {
+          sReq.status = 'completed';
+          sReq.completedAt = completedAtIso;
+        }
+      } else if (sReq.type === 'post' && sReq.postId && ingestedPostIds.has(sReq.postId)) {
+        sReq.status = 'completed';
+        sReq.completedAt = completedAtIso;
+      } else if (sReq.type === 'watchlist' && processedPosts.some((p) => p.isWatchlisted)) {
+        sReq.status = 'completed';
+        sReq.completedAt = completedAtIso;
+      } else if (sReq.type === 'all' && !skipGroupScrapedTimestamp && activeGroupsList.length > 0 && Number.isFinite(refMs)) {
+        const allSyncedAfter = activeGroupsList.every((g) => {
+          const lm = g.lastScrapedAt ? Date.parse(g.lastScrapedAt) : 0;
+          return Number.isFinite(lm) && lm >= refMs;
+        });
+        if (allSyncedAfter) {
+          sReq.status = 'completed';
+          sReq.completedAt = completedAtIso;
+        }
+      }
+    }
+  }
+
   db.ingestionRuns.unshift({
     id: `run-${crypto.randomBytes(6).toString('hex')}`,
     source,
@@ -1598,6 +1636,8 @@ app.put('/api/permissions', requirePermission('users', 'edit'), asyncHandler(asy
   const validMenus: MenuKey[] = [
     'dashboard',
     'new_comments',
+    'watchlist',
+    'sync_requests',
     'trends',
     'groups',
     'keywords',
@@ -2293,10 +2333,309 @@ app.patch('/api/posts/:id/watchlist', requireAnyEdit(['dashboard', 'watchlist'])
   res.json({ item: toWatchlistPostItem(post, Date.now()) });
 }));
 
-app.post('/api/watchlist/force-check', requireAnyView(['dashboard', 'watchlist']), asyncHandler(async (req, res) => {
+// ---------- Sync Request Queue & Auto-Approve Helpers ----------
+function ensureSyncRequestsList(db: ReturnType<typeof loadDb>): SyncRequest[] {
+  if (!Array.isArray(db.syncRequests)) {
+    db.syncRequests = [];
+  }
+  return db.syncRequests;
+}
+
+function enqueueSyncRequestTarget(
+  db: ReturnType<typeof loadDb>,
+  sReq: SyncRequest,
+  nowIso: string
+): { queuedCount: number } {
+  let queuedCount = 0;
+  if (sReq.type === 'all') {
+    const targetGroupId = sReq.syncWindow?.groupId || sReq.groupId || null;
+    for (const grp of db.groups) {
+      if (grp.status !== 'active') continue;
+      if (targetGroupId && grp.groupId !== targetGroupId && grp.id !== targetGroupId) continue;
+      grp.forceSyncRequestedAt = nowIso;
+      grp.lastError = null;
+      queuedCount++;
+    }
+    if (!targetGroupId) {
+      db.settings.syncAllRequestedAt = nowIso;
+      if (sReq.syncWindow) {
+        db.settings.activeSyncWindow = sReq.syncWindow;
+      }
+    }
+  } else if (sReq.type === 'group') {
+    const grp = db.groups.find(
+      (g) => (sReq.groupDbId && g.id === sReq.groupDbId) || (sReq.groupId && g.groupId === sReq.groupId)
+    );
+    if (grp) {
+      grp.forceSyncRequestedAt = nowIso;
+      grp.lastError = null;
+      queuedCount = 1;
+    }
+  } else if (sReq.type === 'watchlist') {
+    for (const post of db.posts) {
+      if (!post.isWatchlisted) continue;
+      if (sReq.postId && post.id !== sReq.postId && post.postId !== sReq.postId) continue;
+      post.watchLastCheckedAt = null;
+      if (sReq.postId && post.postUrl && /^https?:\/\//i.test(post.postUrl)) {
+        post.manualSyncRequestedAt = nowIso;
+      }
+      queuedCount++;
+    }
+    if (!sReq.postId && queuedCount > 0) {
+      db.settings.watchlistForceRequestedAt = nowIso;
+    }
+  } else if (sReq.type === 'post') {
+    const post = db.posts.find(
+      (p) => (sReq.postDbId && p.id === sReq.postDbId) || (sReq.postId && p.postId === sReq.postId)
+    );
+    if (post && post.postUrl && /^https?:\/\//i.test(post.postUrl)) {
+      post.deepSyncedVersion = null;
+      post.hasUnexpandedComments = true;
+      post.manualSyncRequestedAt = nowIso;
+      queuedCount = 1;
+    }
+  }
+  return { queuedCount };
+}
+
+function createOrQueueViewerSyncRequest(
+  db: ReturnType<typeof loadDb>,
+  user: UserAccount,
+  params: {
+    type: SyncRequestType;
+    targetLabel: string;
+    groupId?: string | null;
+    groupDbId?: string | null;
+    postId?: string | null;
+    postDbId?: string | null;
+    syncWindow?: ActiveSyncWindow | null;
+  },
+  nowIso: string
+): { request: SyncRequest; autoApproved: boolean; queuedCount: number } {
+  const list = ensureSyncRequestsList(db);
+  const nowMs = Date.parse(nowIso);
+  const autoApprove = Boolean(db.settings.autoApproveSyncRequests);
+
+  // Deduplicate identical pending request from the same user within 60 seconds
+  if (!autoApprove) {
+    const dup = list.find(
+      (r) =>
+        r.status === 'pending' &&
+        r.requestedById === user.id &&
+        r.type === params.type &&
+        (r.groupId || null) === (params.groupId || null) &&
+        (r.postId || null) === (params.postId || null) &&
+        nowMs - Date.parse(r.requestedAt) < 60 * 1000
+    );
+    if (dup) {
+      return { request: dup, autoApproved: false, queuedCount: 0 };
+    }
+  }
+
+  const reqItem: SyncRequest = {
+    id: `sreq-${crypto.randomBytes(6).toString('hex')}`,
+    type: params.type,
+    status: autoApprove ? 'approved' : 'pending',
+    targetLabel: params.targetLabel.slice(0, 160),
+    groupId: params.groupId || null,
+    groupDbId: params.groupDbId || null,
+    postId: params.postId || null,
+    postDbId: params.postDbId || null,
+    syncWindow: params.syncWindow || null,
+    requestedById: user.id,
+    requestedByName: user.name,
+    requestedByEmail: user.email,
+    requestedByRole: user.role,
+    requestedAt: nowIso,
+    autoApproved: autoApprove,
+    reviewedByName: autoApprove ? 'Auto-Approve' : null,
+    reviewedAt: autoApprove ? nowIso : null,
+    rejectReason: null,
+    completedAt: null,
+  };
+
+  let queuedCount = 0;
+  if (autoApprove) {
+    queuedCount = enqueueSyncRequestTarget(db, reqItem, nowIso).queuedCount;
+  }
+
+  list.unshift(reqItem);
+  if (list.length > 200) {
+    db.syncRequests = list.slice(0, 200);
+  }
+  return { request: reqItem, autoApproved: autoApprove, queuedCount };
+}
+
+app.get('/api/sync-requests/count', requirePermission('sync_requests', 'view'), (req: AuthenticatedRequest, res) => {
+  const db = loadDb();
+  const list = Array.isArray(db.syncRequests) ? db.syncRequests : [];
+  const isAdmin = req.authUser?.role === 'admin' || req.authPermissions?.sync_requests === 'edit';
+  const scoped = isAdmin ? list : list.filter((r) => r.requestedById === req.authUser?.id);
+  res.json({
+    pendingCount: scoped.filter((r) => r.status === 'pending').length,
+    approvedCount: scoped.filter((r) => r.status === 'approved').length,
+    autoApproveEnabled: Boolean(db.settings.autoApproveSyncRequests),
+  });
+});
+
+app.get('/api/sync-requests', requirePermission('sync_requests', 'view'), (req: AuthenticatedRequest, res) => {
+  const db = loadDb();
+  const list = Array.isArray(db.syncRequests) ? db.syncRequests : [];
+  const canApprove = req.authPermissions?.sync_requests === 'edit';
+  const requests = canApprove
+    ? list
+    : list.filter((r) => r.requestedById === req.authUser?.id);
+  res.json({
+    requests,
+    pendingCount: requests.filter((r) => r.status === 'pending').length,
+    autoApproveEnabled: Boolean(db.settings.autoApproveSyncRequests),
+    canApprove,
+  });
+});
+
+app.patch('/api/sync-requests/settings', requirePermission('sync_requests', 'edit'), asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const db = loadDb();
+  const enabled = Boolean(req.body?.autoApproveEnabled);
+  db.settings.autoApproveSyncRequests = enabled;
+  let autoApprovedPendingCount = 0;
+
+  if (enabled) {
+    const nowIso = new Date().toISOString();
+    const list = ensureSyncRequestsList(db);
+    for (const sReq of list) {
+      if (sReq.status !== 'pending') continue;
+      sReq.status = 'approved';
+      sReq.autoApproved = true;
+      sReq.reviewedByName = `${req.authUser?.name || 'Admin'} (Auto-Approve)`;
+      sReq.reviewedAt = nowIso;
+      enqueueSyncRequestTarget(db, sReq, nowIso);
+      autoApprovedPendingCount++;
+    }
+  }
+
+  await saveDbAsync(db);
+  res.json({
+    ok: true,
+    autoApproveEnabled: enabled,
+    autoApprovedPendingCount,
+  });
+}));
+
+app.post('/api/sync-requests/approve-all', requirePermission('sync_requests', 'edit'), asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const db = loadDb();
+  const nowIso = new Date().toISOString();
+  const list = ensureSyncRequestsList(db);
+  let approvedCount = 0;
+  for (const sReq of list) {
+    if (sReq.status !== 'pending') continue;
+    sReq.status = 'approved';
+    sReq.autoApproved = false;
+    sReq.reviewedByName = req.authUser?.name || 'Admin';
+    sReq.reviewedAt = nowIso;
+    enqueueSyncRequestTarget(db, sReq, nowIso);
+    approvedCount++;
+  }
+  await saveDbAsync(db);
+  res.json({ ok: true, approvedCount });
+}));
+
+app.post('/api/sync-requests/:id/approve', requirePermission('sync_requests', 'edit'), asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const db = loadDb();
+  const list = ensureSyncRequestsList(db);
+  const sReq = list.find((r) => r.id === req.params.id);
+  if (!sReq) {
+    res.status(404).json({ error: 'ไม่พบคำขอที่ต้องการอนุมัติ' });
+    return;
+  }
+  if (sReq.status !== 'pending') {
+    res.status(400).json({ error: 'คำขอนี้ไม่ได้อยู่ในสถานะรออนุมัติแล้ว' });
+    return;
+  }
+  const nowIso = new Date().toISOString();
+  sReq.status = 'approved';
+  sReq.autoApproved = false;
+  sReq.reviewedByName = req.authUser?.name || 'Admin';
+  sReq.reviewedAt = nowIso;
+  const { queuedCount } = enqueueSyncRequestTarget(db, sReq, nowIso);
+  await saveDbAsync(db);
+  res.json({ ok: true, request: sReq, queuedCount });
+}));
+
+app.post('/api/sync-requests/:id/reject', requirePermission('sync_requests', 'edit'), asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const db = loadDb();
+  const list = ensureSyncRequestsList(db);
+  const sReq = list.find((r) => r.id === req.params.id);
+  if (!sReq) {
+    res.status(404).json({ error: 'ไม่พบคำขอที่ต้องการปฏิเสธ' });
+    return;
+  }
+  if (sReq.status !== 'pending') {
+    res.status(400).json({ error: 'คำขอนี้ไม่ได้อยู่ในสถานะรออนุมัติแล้ว' });
+    return;
+  }
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 240) : '';
+  sReq.status = 'rejected';
+  sReq.reviewedByName = req.authUser?.name || 'Admin';
+  sReq.reviewedAt = new Date().toISOString();
+  sReq.rejectReason = reason || null;
+  await saveDbAsync(db);
+  res.json({ ok: true, request: sReq });
+}));
+
+app.delete('/api/sync-requests/:id', requirePermission('sync_requests', 'edit'), asyncHandler(async (req, res) => {
+  const db = loadDb();
+  const list = ensureSyncRequestsList(db);
+  const idx = list.findIndex((r) => r.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: 'ไม่พบคำขอที่ต้องการลบ' });
+    return;
+  }
+  list.splice(idx, 1);
+  await saveDbAsync(db);
+  res.json({ ok: true });
+}));
+
+app.post('/api/watchlist/force-check', requireAnyView(['dashboard', 'watchlist']), asyncHandler(async (req: AuthenticatedRequest, res) => {
   const db = loadDb();
   const targetPostId = typeof req.body?.postId === 'string' ? req.body.postId.trim() : '';
   const requestedAt = new Date().toISOString();
+  const isViewer = req.authUser?.role !== 'admin';
+
+  if (isViewer && req.authUser) {
+    const watchCount = db.posts.filter(
+      (p) => p.isWatchlisted && (!targetPostId || p.id === targetPostId || p.postId === targetPostId)
+    ).length;
+    if (watchCount === 0) {
+      res.json({ queuedCount: 0, requestedAt, scraperWindowCount: db.settings.scraperWindowCount ?? 3 });
+      return;
+    }
+    const targetPost = targetPostId
+      ? db.posts.find((p) => p.id === targetPostId || p.postId === targetPostId)
+      : null;
+    const result = createOrQueueViewerSyncRequest(
+      db,
+      req.authUser,
+      {
+        type: 'watchlist',
+        targetLabel: targetPost ? `Watchlist: ${targetPost.groupName}` : `โพสต์ที่ปักหมุด (${watchCount} โพสต์)`,
+        postId: targetPost?.postId || targetPostId || null,
+        postDbId: targetPost?.id || null,
+      },
+      requestedAt
+    );
+    await saveDbAsync(db);
+    res.json({
+      queuedCount: result.autoApproved ? result.queuedCount : 0,
+      requestedAt,
+      scraperWindowCount: db.settings.scraperWindowCount ?? 3,
+      targetPostId: targetPostId || undefined,
+      requiresApproval: !result.autoApproved,
+      autoApproved: result.autoApproved,
+      request: result.request,
+    });
+    return;
+  }
+
   let queuedCount = 0;
   for (const post of db.posts) {
     if (!post.isWatchlisted) continue;
@@ -2319,7 +2658,7 @@ app.post('/api/watchlist/force-check', requireAnyView(['dashboard', 'watchlist']
   });
 }));
 
-app.post('/api/posts/:id/sync', requireAnyView(['dashboard', 'watchlist']), asyncHandler(async (req, res) => {
+app.post('/api/posts/:id/sync', requireAnyView(['dashboard', 'watchlist']), asyncHandler(async (req: AuthenticatedRequest, res) => {
   const db = loadDb();
   const targetId = String(req.params.id || '').trim();
   const post = db.posts.find((p) => p.id === targetId || p.postId === targetId);
@@ -2332,6 +2671,38 @@ app.post('/api/posts/:id/sync', requireAnyView(['dashboard', 'watchlist']), asyn
     return;
   }
   const requestedAt = new Date().toISOString();
+  const isViewer = req.authUser?.role !== 'admin';
+
+  if (isViewer && req.authUser) {
+    const snippet = (post.postContent || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    const result = createOrQueueViewerSyncRequest(
+      db,
+      req.authUser,
+      {
+        type: 'post',
+        targetLabel: `คอมเมนต์โพสต์ · ${post.groupName}${snippet ? ` (${snippet}...)` : ''}`,
+        groupId: post.groupId,
+        postId: post.postId,
+        postDbId: post.id,
+      },
+      requestedAt
+    );
+    await saveDbAsync(db);
+    res.json({
+      ok: true,
+      id: post.id,
+      postId: post.postId,
+      groupName: post.groupName,
+      postUrl: post.postUrl,
+      requestedAt,
+      scraperWindowCount: 1,
+      requiresApproval: !result.autoApproved,
+      autoApproved: result.autoApproved,
+      request: result.request,
+    });
+    return;
+  }
+
   post.deepSyncedVersion = null;
   post.hasUnexpandedComments = true;
   post.manualSyncRequestedAt = requestedAt;
@@ -2460,7 +2831,7 @@ app.delete('/api/groups/:id', requirePermission('groups', 'edit'), asyncHandler(
   res.json({ ok: true });
 }));
 
-app.post('/api/groups/trigger-all', requireAnyView(['groups', 'dashboard', 'extension']), asyncHandler(async (req, res) => {
+app.post('/api/groups/trigger-all', requireAnyView(['groups', 'dashboard', 'extension']), asyncHandler(async (req: AuthenticatedRequest, res) => {
   const db = loadDb();
   const now = new Date().toISOString();
   const syncWindow = resolveSyncWindow(
@@ -2473,11 +2844,53 @@ app.post('/api/groups/trigger-all', requireAnyView(['groups', 'dashboard', 'exte
     db.settings.historyDays ?? 15
   );
   const targetGroupId = syncWindow.groupId;
+  const matchingGroups = db.groups.filter((grp) => {
+    if (grp.status !== 'active') return false;
+    if (targetGroupId && grp.groupId !== targetGroupId && grp.id !== targetGroupId) return false;
+    return true;
+  });
+  const isViewer = req.authUser?.role !== 'admin';
+
+  if (isViewer && req.authUser) {
+    if (matchingGroups.length === 0) {
+      res.json({
+        queuedCount: 0,
+        requestedAt: now,
+        syncWindow,
+        scraperWindowCount: db.settings.scraperWindowCount ?? 3,
+      });
+      return;
+    }
+    const label = targetGroupId
+      ? `กลุ่ม/เพจ: ${matchingGroups[0].name}`
+      : `ทุกกลุ่ม/เพจ (${matchingGroups.length} เป้าหมาย)`;
+    const result = createOrQueueViewerSyncRequest(
+      db,
+      req.authUser,
+      {
+        type: targetGroupId ? 'group' : 'all',
+        targetLabel: label,
+        groupId: targetGroupId ? matchingGroups[0].groupId : null,
+        groupDbId: targetGroupId ? matchingGroups[0].id : null,
+        syncWindow,
+      },
+      now
+    );
+    await saveDbAsync(db);
+    res.json({
+      queuedCount: result.autoApproved ? result.queuedCount : matchingGroups.length,
+      requestedAt: now,
+      syncWindow,
+      scraperWindowCount: db.settings.scraperWindowCount ?? 3,
+      requiresApproval: !result.autoApproved,
+      autoApproved: result.autoApproved,
+      request: result.request,
+    });
+    return;
+  }
 
   let queuedCount = 0;
-  for (const grp of db.groups) {
-    if (grp.status !== 'active') continue;
-    if (targetGroupId && grp.groupId !== targetGroupId && grp.id !== targetGroupId) continue;
+  for (const grp of matchingGroups) {
     grp.forceSyncRequestedAt = now;
     grp.lastError = null;
     queuedCount++;
@@ -2495,7 +2908,7 @@ app.post('/api/groups/trigger-all', requireAnyView(['groups', 'dashboard', 'exte
   });
 }));
 
-app.post('/api/groups/:id/trigger', requirePermission('groups', 'view'), asyncHandler(async (req, res) => {
+app.post('/api/groups/:id/trigger', requirePermission('groups', 'view'), asyncHandler(async (req: AuthenticatedRequest, res) => {
   const db = loadDb();
   const group = db.groups.find((g) => g.id === req.params.id);
   if (!group) {
@@ -2512,6 +2925,35 @@ app.post('/api/groups/:id/trigger', requirePermission('groups', 'view'), asyncHa
     },
     db.settings.historyDays ?? 15
   );
+  const isViewer = req.authUser?.role !== 'admin';
+
+  if (isViewer && req.authUser) {
+    const result = createOrQueueViewerSyncRequest(
+      db,
+      req.authUser,
+      {
+        type: 'group',
+        targetLabel: `กลุ่ม/เพจ: ${group.name}`,
+        groupId: group.groupId,
+        groupDbId: group.id,
+        syncWindow,
+      },
+      now
+    );
+    await saveDbAsync(db);
+    res.json({
+      group,
+      queued: result.autoApproved,
+      requestedAt: now,
+      syncWindow,
+      scraperWindowCount: db.settings.scraperWindowCount ?? 3,
+      requiresApproval: !result.autoApproved,
+      autoApproved: result.autoApproved,
+      request: result.request,
+    });
+    return;
+  }
+
   group.forceSyncRequestedAt = now;
   group.lastError = null;
   await saveDbAsync(db);
@@ -2964,6 +3406,10 @@ app.get('/api/extension/status', requireAuth, (req, res) => {
     syncAllRequestedAt: db.settings.syncAllRequestedAt ?? null,
     activeSyncWindow: db.settings.activeSyncWindow ?? null,
     watchlistForceRequestedAt: db.settings.watchlistForceRequestedAt ?? null,
+    autoApproveSyncRequests: Boolean(db.settings.autoApproveSyncRequests),
+    pendingRequestCount: Array.isArray(db.syncRequests)
+      ? db.syncRequests.filter((r) => r.status === 'pending').length
+      : 0,
     pendingGroupSyncs,
     pendingPostSyncs,
   });

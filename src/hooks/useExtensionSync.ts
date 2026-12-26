@@ -98,6 +98,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
     message: string;
   } | null>(null);
   const [syncCompletedTick, setSyncCompletedTick] = useState(0);
+  const [requestTick, setRequestTick] = useState(0);
 
   const prevSyncStateRef = useRef<'idle' | 'running'>('idle');
   const prevManualCommentAtRef = useRef<string | null>(null);
@@ -110,6 +111,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
   const bridgeStateRef = useRef<ExtensionBridgeStatus>(INITIAL_BRIDGE);
   const remoteDispatchBusyRef = useRef(false);
   const remoteBaselineReadyRef = useRef(false);
+  const remotePollTriggerRef = useRef<(() => void) | null>(null);
   const dispatchedRemoteRef = useRef<{
     syncAllAt: string | null;
     watchlistAt: string | null;
@@ -559,6 +561,25 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
     setActionNotice(null);
     try {
       const serverRes = await triggerAllGroupsSync(filter);
+      const reqRangeLabel = serverRes.syncWindow?.label ? ` (${serverRes.syncWindow.label})` : '';
+      if (serverRes.requiresApproval) {
+        setRequestTick((t) => t + 1);
+        setActionNotice({
+          type: 'info',
+          message: `ส่งคำขอดึงข้อมูลทุกกลุ่ม/เพจ${reqRangeLabel} ไปที่เมนู "คำขอดึงข้อมูล" แล้ว — รอ Admin อนุมัติหรือเปิดโหมด Auto-Approve`,
+        });
+        return;
+      }
+      if (serverRes.autoApproved) {
+        setRequestTick((t) => t + 1);
+        if (!canSyncConfig) {
+          setActionNotice({
+            type: 'info',
+            message: `อนุมัติอัตโนมัติแล้ว — ส่งคำขอดึงข้อมูลทุกกลุ่ม/เพจ${reqRangeLabel} ไปยังคิวเครื่อง Admin แล้ว ระบบจะเริ่มดึงข้อมูลภายใน ~10 วินาที - 1 นาที`,
+          });
+          return;
+        }
+      }
       if (serverRes.queuedCount === 0) {
         setActionNotice({
           type: 'warning',
@@ -618,15 +639,34 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
     } finally {
       setTriggering(false);
     }
-  }, [sendBridgeCommand, pushConfigToBridge, persistDispatchedRemote, configuredWindowCount, serverStatus?.expectedVersion]);
+  }, [sendBridgeCommand, pushConfigToBridge, persistDispatchedRemote, configuredWindowCount, serverStatus?.expectedVersion, canSyncConfig]);
 
   const triggerSingleGroupSync = useCallback(
     async (dbId: string, fbGroupId: string, groupName: string, filter?: SyncRangeFilter) => {
       setTriggering(true);
       setActionNotice(null);
       try {
-        await pushConfigToBridge(true);
         const serverRes = await triggerGroupSync(dbId, filter);
+        const reqRangeLabel = serverRes.syncWindow?.label ? ` (${serverRes.syncWindow.label})` : '';
+        if (serverRes.requiresApproval) {
+          setRequestTick((t) => t + 1);
+          setActionNotice({
+            type: 'info',
+            message: `ส่งคำขอดึงข้อมูล "${groupName}"${reqRangeLabel} ไปที่เมนู "คำขอดึงข้อมูล" แล้ว — รอ Admin อนุมัติหรือเปิดโหมด Auto-Approve`,
+          });
+          return;
+        }
+        if (serverRes.autoApproved) {
+          setRequestTick((t) => t + 1);
+          if (!canSyncConfig) {
+            setActionNotice({
+              type: 'info',
+              message: `อนุมัติอัตโนมัติแล้ว — ส่งคำขอดึงข้อมูล "${groupName}"${reqRangeLabel} ไปยังคิวเครื่อง Admin แล้ว ระบบจะเริ่มดึงข้อมูลภายใน ~10 วินาที - 1 นาที`,
+            });
+            return;
+          }
+        }
+        await pushConfigToBridge(true);
         if (serverRes.requestedAt) {
           dispatchedRemoteRef.current.groups[fbGroupId] = serverRes.requestedAt;
           persistDispatchedRemote();
@@ -664,7 +704,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         setTriggering(false);
       }
     },
-    [sendBridgeCommand, pushConfigToBridge, persistDispatchedRemote, configuredWindowCount, serverStatus?.expectedVersion]
+    [sendBridgeCommand, pushConfigToBridge, persistDispatchedRemote, configuredWindowCount, serverStatus?.expectedVersion, canSyncConfig]
   );
 
   const triggerWatchlistSync = useCallback(
@@ -672,8 +712,27 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
       setTriggering(true);
       setActionNotice(null);
       try {
-        await pushConfigToBridge(true);
         const serverRes = await forceWatchlistCheck(postId);
+        const targetLabel = label ? `"${label}"` : 'โพสต์ที่ปักหมุด Watchlist';
+        if (serverRes.requiresApproval) {
+          setRequestTick((t) => t + 1);
+          setActionNotice({
+            type: 'info',
+            message: `ส่งคำขออัปเดต ${targetLabel} ไปที่เมนู "คำขอดึงข้อมูล" แล้ว — รอ Admin อนุมัติหรือเปิดโหมด Auto-Approve`,
+          });
+          return;
+        }
+        if (serverRes.autoApproved) {
+          setRequestTick((t) => t + 1);
+          if (!canSyncConfig) {
+            setActionNotice({
+              type: 'info',
+              message: `อนุมัติอัตโนมัติแล้ว — ส่งคำขออัปเดต ${targetLabel} ไปยังคิวเครื่อง Admin แล้ว ระบบจะเริ่มดึงข้อมูลภายใน ~10 วินาที - 1 นาที`,
+            });
+            return;
+          }
+        }
+        await pushConfigToBridge(true);
         if (serverRes.requestedAt) {
           if (postId) {
             dispatchedRemoteRef.current.posts[postId] = serverRes.requestedAt;
@@ -721,7 +780,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         setTriggering(false);
       }
     },
-    [sendBridgeCommand, pushConfigToBridge, persistDispatchedRemote, configuredWindowCount, serverStatus?.expectedVersion]
+    [sendBridgeCommand, pushConfigToBridge, persistDispatchedRemote, configuredWindowCount, serverStatus?.expectedVersion, canSyncConfig]
   );
 
   const triggerPostSync = useCallback(
@@ -729,8 +788,27 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
       setTriggering(true);
       setActionNotice(null);
       try {
-        await pushConfigToBridge(true);
         const serverRes = await triggerSinglePostSync(postIdOrDbId);
+        const reqTargetText = label ? `"${label}"` : `"${serverRes.groupName}"`;
+        if (serverRes.requiresApproval) {
+          setRequestTick((t) => t + 1);
+          setActionNotice({
+            type: 'info',
+            message: `ส่งคำขอดึงคอมเมนต์โพสต์ ${reqTargetText} ไปที่เมนู "คำขอดึงข้อมูล" แล้ว — รอ Admin อนุมัติหรือเปิดโหมด Auto-Approve`,
+          });
+          return;
+        }
+        if (serverRes.autoApproved) {
+          setRequestTick((t) => t + 1);
+          if (!canSyncConfig) {
+            setActionNotice({
+              type: 'info',
+              message: `อนุมัติอัตโนมัติแล้ว — ส่งคำขอดึงคอมเมนต์โพสต์ ${reqTargetText} ไปยังคิวเครื่อง Admin แล้ว ระบบจะเริ่มดึงข้อมูลภายใน ~10 วินาที - 1 นาที`,
+            });
+            return;
+          }
+        }
+        await pushConfigToBridge(true);
         if (serverRes.requestedAt) {
           dispatchedRemoteRef.current.posts[serverRes.postId] = serverRes.requestedAt;
           persistDispatchedRemote();
@@ -769,7 +847,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         setTriggering(false);
       }
     },
-    [sendBridgeCommand, pushConfigToBridge, persistDispatchedRemote, serverStatus?.expectedVersion]
+    [sendBridgeCommand, pushConfigToBridge, persistDispatchedRemote, serverStatus?.expectedVersion, canSyncConfig]
   );
 
   // Instant Admin-side remote queue watcher: picks up Viewer sync requests within ~10s
@@ -828,6 +906,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
             scraperWindowCount: 1,
           });
           if (cmdRes.delivered && cmdRes.ok) {
+            setRequestTick((t) => t + 1);
             setActionNotice({
               type: 'info',
               message: `รับคำขอดึงคอมเมนต์โพสต์ "${pItem.groupName || 'Facebook'}" จากคิวแล้ว — กำลังเปิดหน้าต่างแยกดึงข้อมูล...`,
@@ -868,6 +947,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
               scraperWindowCount: usedWindowCount,
             });
             if (cmdRes.delivered && cmdRes.ok) {
+              setRequestTick((t) => t + 1);
               setActionNotice({
                 type: 'info',
                 message: `รับคำขอดึงข้อมูลทุกกลุ่ม/เพจจากคิว (${pendingGroups.length} เป้าหมาย${safeWin?.label ? ' · ' + safeWin.label : ''}) แล้ว — สั่ง Chrome Extension เริ่มทำงานทันที`,
@@ -904,6 +984,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
               scraperWindowCount: usedWindowCount,
             });
             if (cmdRes.delivered && cmdRes.ok) {
+              setRequestTick((t) => t + 1);
               setActionNotice({
                 type: 'info',
                 message: `รับคำขอดึงข้อมูลกลุ่ม/เพจ "${g.name}" จากคิวแล้ว — สั่ง Chrome Extension เริ่มทำงานทันที`,
@@ -923,6 +1004,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
             scraperWindowCount: usedWindowCount,
           });
           if (cmdRes.delivered && cmdRes.ok) {
+            setRequestTick((t) => t + 1);
             setActionNotice({
               type: 'info',
               message: `รับคำขอดึงข้อมูลจากคิว (${unstartedGroups.length} กลุ่ม/เพจ) แล้ว — สั่ง Chrome Extension เริ่มทำงานทันที`,
@@ -951,6 +1033,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
               scraperWindowCount: usedWindowCount,
             });
             if (cmdRes.delivered && cmdRes.ok) {
+              setRequestTick((t) => t + 1);
               setActionNotice({
                 type: 'info',
                 message: 'รับคำขออัปเดตโพสต์ที่ปักหมุดจากคิวแล้ว — สั่ง Chrome Extension เริ่มทำงานทันที',
@@ -968,6 +1051,9 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
       }
     };
 
+    remotePollTriggerRef.current = () => {
+      void pollRemoteQueue();
+    };
     const timer = window.setInterval(() => void pollRemoteQueue(), 10000);
     const onFocus = () => void pollRemoteQueue();
     const onVisible = () => {
@@ -978,12 +1064,17 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
     const initTimer = window.setTimeout(() => void pollRemoteQueue(), 2500);
 
     return () => {
+      remotePollTriggerRef.current = null;
       window.clearTimeout(initTimer);
       window.clearInterval(timer);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [enabled, canSyncConfig, bridge.connected, configuredWindowCount, sendBridgeCommand, persistDispatchedRemote]);
+
+  const triggerRemoteQueuePoll = useCallback(() => {
+    remotePollTriggerRef.current?.();
+  }, []);
 
   const dismissNotice = useCallback(() => setActionNotice(null), []);
 
@@ -1008,6 +1099,8 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
     triggering,
     actionNotice,
     syncCompletedTick,
+    requestTick,
+    triggerRemoteQueuePoll,
     triggerAllSync,
     triggerSingleGroupSync,
     triggerWatchlistSync,

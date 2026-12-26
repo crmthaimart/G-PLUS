@@ -16,6 +16,7 @@ import {
   PermissionLevel,
   PipelineSettings,
   RolePermissionMap,
+  SyncRequest,
   UserAccount,
   UserRole,
 } from '../src/types.js';
@@ -77,6 +78,7 @@ export interface GPlusDatabase {
   alertChannels: AlertChannelConfig[];
   alertLogs: AlertLog[];
   sentAlertKeys?: string[];
+  syncRequests?: SyncRequest[];
   ingestionRuns: IngestionRun[];
   settings: PipelineSettings;
   sessionSigningKey?: string;
@@ -104,6 +106,7 @@ const VALID_MENU_KEYS: MenuKey[] = [
   'dashboard',
   'new_comments',
   'watchlist',
+  'sync_requests',
   'trends',
   'groups',
   'keywords',
@@ -693,6 +696,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, RolePermissionMap> = {
     dashboard: 'edit',
     new_comments: 'edit',
     watchlist: 'edit',
+    sync_requests: 'edit',
     trends: 'edit',
     groups: 'edit',
     keywords: 'edit',
@@ -705,6 +709,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, RolePermissionMap> = {
     dashboard: 'view',
     new_comments: 'view',
     watchlist: 'view',
+    sync_requests: 'view',
     trends: 'view',
     groups: 'view',
     keywords: 'view',
@@ -1253,6 +1258,7 @@ function createInitialDatabase(): GPlusDatabase {
     alertChannels: [],
     alertLogs: [],
     sentAlertKeys: [],
+    syncRequests: [],
     ingestionRuns: [],
     settings: {
       globalFrequencyMinutes: 15,
@@ -1260,6 +1266,7 @@ function createInitialDatabase(): GPlusDatabase {
       maxRetries: 3,
       historyDays: 15,
       scraperWindowCount: 3,
+      autoApproveSyncRequests: false,
       extensionToken:
         envExtensionToken && envExtensionToken.length >= 16
           ? envExtensionToken
@@ -1284,12 +1291,16 @@ function hydrateParsedDb(parsed: Partial<GPlusDatabase>): GPlusDatabase {
       ...initial.settings,
       ...(parsed.settings ?? {}),
       scraperWindowCount,
+      autoApproveSyncRequests: Boolean(parsed.settings?.autoApproveSyncRequests),
       ...(envExtensionToken && envExtensionToken.length >= 16
         ? { extensionToken: envExtensionToken }
         : {}),
     },
     sentAlertKeys: Array.isArray(parsed.sentAlertKeys)
       ? parsed.sentAlertKeys.filter((k): k is string => typeof k === 'string' && k.length > 0).slice(0, 10000)
+      : [],
+    syncRequests: Array.isArray(parsed.syncRequests)
+      ? parsed.syncRequests.filter((r): r is SyncRequest => Boolean(r && typeof r === 'object' && r.id)).slice(0, 200)
       : [],
     sessionSigningKey:
       typeof parsed.sessionSigningKey === 'string' && parsed.sessionSigningKey.length >= 32

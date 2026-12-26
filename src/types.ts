@@ -12,6 +12,7 @@ export type MenuKey =
   | 'dashboard'
   | 'new_comments'
   | 'watchlist'
+  | 'sync_requests'
   | 'trends'
   | 'groups'
   | 'keywords'
@@ -296,6 +297,33 @@ export interface PipelineSettings {
   syncAllRequestedAt?: string | null;
   watchlistForceRequestedAt?: string | null;
   activeSyncWindow?: ActiveSyncWindow | null;
+  autoApproveSyncRequests?: boolean;
+}
+
+export type SyncRequestType = 'all' | 'group' | 'watchlist' | 'post';
+export type SyncRequestStatus = 'pending' | 'approved' | 'rejected' | 'completed' | 'failed';
+
+export interface SyncRequest {
+  id: string;
+  type: SyncRequestType;
+  status: SyncRequestStatus;
+  targetLabel: string;
+  groupId?: string | null;
+  groupDbId?: string | null;
+  postId?: string | null;
+  postDbId?: string | null;
+  syncWindow?: ActiveSyncWindow | null;
+  requestedById: string;
+  requestedByName: string;
+  requestedByEmail: string;
+  requestedByRole: UserRole;
+  requestedAt: string;
+  autoApproved?: boolean;
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  rejectReason?: string | null;
+  completedAt?: string | null;
+  note?: string | null;
 }
 
 export type StorageDriverType = 'postgres' | 'upstash_kv' | 'sqlite';

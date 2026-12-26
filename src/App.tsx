@@ -8,6 +8,7 @@ import {
   Chrome,
   Flame,
   FolderKanban,
+  Inbox,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -22,6 +23,7 @@ import {
 import {
   fetchAuthStatus,
   fetchNewCommentsCount,
+  fetchSyncRequestsCount,
   fetchWatchlistCount,
   setAuthToken,
   setOnUnauthorizedHandler,
@@ -34,6 +36,7 @@ import { ExtensionView } from './components/ExtensionView';
 import { GroupsView } from './components/GroupsView';
 import { KeywordsView } from './components/KeywordsView';
 import { NewCommentsView } from './components/NewCommentsView';
+import { SyncRequestsView } from './components/SyncRequestsView';
 import { TrendsView } from './components/TrendsView';
 import { UsersPermissionsView } from './components/UsersPermissionsView';
 import { WatchlistView } from './components/WatchlistView';
@@ -52,6 +55,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { key: 'new_comments', label: 'คอมเมนต์ใหม่', icon: MessageSquare },
   { key: 'watchlist', label: 'Watchlist ร้อนแรง', icon: Flame },
+  { key: 'sync_requests', label: 'คำขอดึงข้อมูล', icon: Inbox },
   { key: 'trends', label: 'Trend Analytics', icon: TrendingUp },
   { key: 'groups', label: 'กลุ่มเป้าหมาย', icon: FolderKanban },
   { key: 'keywords', label: 'คำสำคัญ & AI', icon: Tag },
@@ -73,6 +77,7 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [todayCommentCount, setTodayCommentCount] = useState(0);
   const [watchlistCount, setWatchlistCount] = useState(0);
+  const [pendingRequestCount, setPendingRequestCount] = useState(0);
   const [activeViewFilter, setActiveViewFilter] = useState<SyncRangeFilter | undefined>(undefined);
   const [extPopoverOpen, setExtPopoverOpen] = useState(false);
   const [savingWindowCount, setSavingWindowCount] = useState(false);
@@ -86,6 +91,8 @@ export default function App() {
     triggering,
     actionNotice,
     syncCompletedTick,
+    requestTick,
+    triggerRemoteQueuePoll,
     triggerAllSync,
     triggerSingleGroupSync,
     triggerWatchlistSync,
@@ -181,6 +188,21 @@ export default function App() {
       .catch(() => {});
   }, [user, permissions, syncCompletedTick]);
 
+  useEffect(() => {
+    if (!user || !permissions || permissions.sync_requests === 'hidden') {
+      setPendingRequestCount(0);
+      return;
+    }
+    const loadCount = () => {
+      fetchSyncRequestsCount()
+        .then((res) => setPendingRequestCount(res.pendingCount))
+        .catch(() => {});
+    };
+    loadCount();
+    const timer = window.setInterval(loadCount, 15000);
+    return () => window.clearInterval(timer);
+  }, [user, permissions, syncCompletedTick, requestTick]);
+
   const visibleNavItems = useMemo(() => {
     if (!permissions) return [];
     return NAV_ITEMS.filter((item) => permissions[item.key] !== 'hidden');
@@ -273,6 +295,7 @@ export default function App() {
             const active = activeMenu === item.key;
             const showTodayCount = item.key === 'new_comments' && todayCommentCount > 0;
             const showWatchCount = item.key === 'watchlist' && watchlistCount > 0;
+            const showRequestCount = item.key === 'sync_requests' && pendingRequestCount > 0;
             return (
               <button
                 key={item.key}
@@ -301,6 +324,15 @@ export default function App() {
                     }`}
                   >
                     {watchlistCount}
+                  </span>
+                )}
+                {showRequestCount && (
+                  <span
+                    className={`ml-auto px-1.5 py-0.5 rounded text-[11px] font-mono tabular-nums font-semibold shrink-0 ${
+                      active ? 'bg-white text-slate-900' : 'bg-amber-500 text-white'
+                    }`}
+                  >
+                    {pendingRequestCount}
                   </span>
                 )}
               </button>
@@ -355,6 +387,7 @@ export default function App() {
                 const active = activeMenu === item.key;
                 const showTodayCount = item.key === 'new_comments' && todayCommentCount > 0;
                 const showWatchCount = item.key === 'watchlist' && watchlistCount > 0;
+                const showRequestCount = item.key === 'sync_requests' && pendingRequestCount > 0;
                 return (
                   <button
                     key={item.key}
@@ -384,6 +417,15 @@ export default function App() {
                         }`}
                       >
                         {watchlistCount}
+                      </span>
+                    )}
+                    {showRequestCount && (
+                      <span
+                        className={`ml-auto px-1.5 py-0.5 rounded text-[11px] font-mono tabular-nums font-semibold shrink-0 ${
+                          active ? 'bg-white text-slate-900' : 'bg-amber-500 text-white'
+                        }`}
+                      >
+                        {pendingRequestCount}
                       </span>
                     )}
                   </button>
@@ -799,6 +841,15 @@ export default function App() {
                   isSyncRunning={isSyncRunning}
                   isSyncTriggering={triggering}
                   onWatchCountChange={setWatchlistCount}
+                />
+              )}
+              {activeMenu === 'sync_requests' && (
+                <SyncRequestsView
+                  canEdit={canEdit}
+                  syncCompletedTick={syncCompletedTick}
+                  requestTick={requestTick}
+                  onPendingCountChange={setPendingRequestCount}
+                  onRequestApproved={triggerRemoteQueuePoll}
                 />
               )}
               {activeMenu === 'trends' && <TrendsView syncCompletedTick={syncCompletedTick} />}

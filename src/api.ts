@@ -18,6 +18,7 @@ import type {
   PostCommentsResponse,
   RolePermissionMap,
   SyncRangeFilter,
+  SyncRequest,
   UserAccount,
   UserPersistenceDiagnostics,
   UserRole,
@@ -367,8 +368,17 @@ export function deleteGroup(id: string): Promise<{ ok: boolean }> {
 export function triggerGroupSync(
   id: string,
   filter?: SyncRangeFilter
-): Promise<{ group: FbGroup; queued?: boolean; requestedAt?: string; syncWindow?: ActiveSyncWindow; scraperWindowCount?: number }> {
-  return apiRequest<{ group: FbGroup; queued?: boolean; requestedAt?: string; syncWindow?: ActiveSyncWindow; scraperWindowCount?: number }>(
+): Promise<{
+  group: FbGroup;
+  queued?: boolean;
+  requestedAt?: string;
+  syncWindow?: ActiveSyncWindow;
+  scraperWindowCount?: number;
+  requiresApproval?: boolean;
+  autoApproved?: boolean;
+  request?: SyncRequest;
+}> {
+  return apiRequest(
     `/api/groups/${encodeURIComponent(id)}/trigger`,
     {
       method: 'POST',
@@ -379,8 +389,16 @@ export function triggerGroupSync(
 
 export function triggerAllGroupsSync(
   filter?: SyncRangeFilter
-): Promise<{ queuedCount: number; requestedAt: string; syncWindow?: ActiveSyncWindow; scraperWindowCount?: number }> {
-  return apiRequest<{ queuedCount: number; requestedAt: string; syncWindow?: ActiveSyncWindow; scraperWindowCount?: number }>(
+): Promise<{
+  queuedCount: number;
+  requestedAt: string;
+  syncWindow?: ActiveSyncWindow;
+  scraperWindowCount?: number;
+  requiresApproval?: boolean;
+  autoApproved?: boolean;
+  request?: SyncRequest;
+}> {
+  return apiRequest(
     '/api/groups/trigger-all',
     {
       method: 'POST',
@@ -498,6 +516,8 @@ export interface ExtensionStatusResponse {
   syncAllRequestedAt?: string | null;
   activeSyncWindow?: ActiveSyncWindow | null;
   watchlistForceRequestedAt?: string | null;
+  autoApproveSyncRequests?: boolean;
+  pendingRequestCount?: number;
   pendingGroupSyncs?: Array<{
     id: string;
     groupId: string;
@@ -728,13 +748,11 @@ export function forceWatchlistCheck(postId?: string): Promise<{
   scraperWindowCount: number;
   targetPostId?: string;
   requestedAt?: string;
+  requiresApproval?: boolean;
+  autoApproved?: boolean;
+  request?: SyncRequest;
 }> {
-  return apiRequest<{
-    queuedCount: number;
-    scraperWindowCount: number;
-    targetPostId?: string;
-    requestedAt?: string;
-  }>('/api/watchlist/force-check', {
+  return apiRequest('/api/watchlist/force-check', {
     method: 'POST',
     body: JSON.stringify(postId ? { postId } : {}),
   });
@@ -748,15 +766,76 @@ export function triggerSinglePostSync(postIdOrDbId: string): Promise<{
   postUrl: string;
   requestedAt?: string;
   scraperWindowCount: number;
+  requiresApproval?: boolean;
+  autoApproved?: boolean;
+  request?: SyncRequest;
 }> {
-  return apiRequest<{
-    ok: boolean;
-    id: string;
-    postId: string;
-    groupName: string;
-    postUrl: string;
-    scraperWindowCount: number;
-  }>(`/api/posts/${encodeURIComponent(postIdOrDbId)}/sync`, {
+  return apiRequest(`/api/posts/${encodeURIComponent(postIdOrDbId)}/sync`, {
     method: 'POST',
+  });
+}
+
+export interface SyncRequestsResponse {
+  requests: SyncRequest[];
+  pendingCount: number;
+  autoApproveEnabled: boolean;
+  canApprove: boolean;
+}
+
+export function fetchSyncRequests(): Promise<SyncRequestsResponse> {
+  return apiRequest<SyncRequestsResponse>('/api/sync-requests');
+}
+
+export function fetchSyncRequestsCount(): Promise<{
+  pendingCount: number;
+  approvedCount: number;
+  autoApproveEnabled: boolean;
+}> {
+  return apiRequest('/api/sync-requests/count');
+}
+
+export function updateSyncRequestSettings(autoApproveEnabled: boolean): Promise<{
+  ok: boolean;
+  autoApproveEnabled: boolean;
+  autoApprovedPendingCount: number;
+}> {
+  return apiRequest('/api/sync-requests/settings', {
+    method: 'PATCH',
+    body: JSON.stringify({ autoApproveEnabled }),
+  });
+}
+
+export function approveSyncRequest(id: string): Promise<{
+  ok: boolean;
+  request: SyncRequest;
+  queuedCount: number;
+}> {
+  return apiRequest(`/api/sync-requests/${encodeURIComponent(id)}/approve`, {
+    method: 'POST',
+  });
+}
+
+export function approveAllSyncRequests(): Promise<{
+  ok: boolean;
+  approvedCount: number;
+}> {
+  return apiRequest('/api/sync-requests/approve-all', {
+    method: 'POST',
+  });
+}
+
+export function rejectSyncRequest(id: string, reason?: string): Promise<{
+  ok: boolean;
+  request: SyncRequest;
+}> {
+  return apiRequest(`/api/sync-requests/${encodeURIComponent(id)}/reject`, {
+    method: 'POST',
+    body: JSON.stringify({ reason: reason || '' }),
+  });
+}
+
+export function deleteSyncRequest(id: string): Promise<{ ok: boolean }> {
+  return apiRequest(`/api/sync-requests/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
   });
 }
