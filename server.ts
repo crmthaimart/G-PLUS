@@ -2502,6 +2502,7 @@ app.patch('/api/sync-requests/settings', requirePermission('sync_requests', 'edi
   if (enabled) {
     const nowIso = new Date().toISOString();
     const list = ensureSyncRequestsList(db);
+    const approvedRequests: SyncRequest[] = [];
     for (const sReq of list) {
       if (sReq.status !== 'pending') continue;
       sReq.status = 'approved';
@@ -2509,8 +2510,18 @@ app.patch('/api/sync-requests/settings', requirePermission('sync_requests', 'edi
       sReq.reviewedByName = `${req.authUser?.name || 'Admin'} (Auto-Approve)`;
       sReq.reviewedAt = nowIso;
       enqueueSyncRequestTarget(db, sReq, nowIso);
+      approvedRequests.push(sReq);
       autoApprovedPendingCount++;
     }
+    await saveDbAsync(db);
+    res.json({
+      ok: true,
+      autoApproveEnabled: enabled,
+      autoApprovedPendingCount,
+      approvedRequests,
+      requestedAt: autoApprovedPendingCount > 0 ? nowIso : undefined,
+    });
+    return;
   }
 
   await saveDbAsync(db);
@@ -2518,6 +2529,7 @@ app.patch('/api/sync-requests/settings', requirePermission('sync_requests', 'edi
     ok: true,
     autoApproveEnabled: enabled,
     autoApprovedPendingCount,
+    approvedRequests: [],
   });
 }));
 
@@ -2525,6 +2537,7 @@ app.post('/api/sync-requests/approve-all', requirePermission('sync_requests', 'e
   const db = loadDb();
   const nowIso = new Date().toISOString();
   const list = ensureSyncRequestsList(db);
+  const approvedRequests: SyncRequest[] = [];
   let approvedCount = 0;
   for (const sReq of list) {
     if (sReq.status !== 'pending') continue;
@@ -2533,10 +2546,16 @@ app.post('/api/sync-requests/approve-all', requirePermission('sync_requests', 'e
     sReq.reviewedByName = req.authUser?.name || 'Admin';
     sReq.reviewedAt = nowIso;
     enqueueSyncRequestTarget(db, sReq, nowIso);
+    approvedRequests.push(sReq);
     approvedCount++;
   }
   await saveDbAsync(db);
-  res.json({ ok: true, approvedCount });
+  res.json({
+    ok: true,
+    approvedCount,
+    approvedRequests,
+    requestedAt: approvedCount > 0 ? nowIso : undefined,
+  });
 }));
 
 app.post('/api/sync-requests/:id/approve', requirePermission('sync_requests', 'edit'), asyncHandler(async (req: AuthenticatedRequest, res) => {
@@ -2558,7 +2577,25 @@ app.post('/api/sync-requests/:id/approve', requirePermission('sync_requests', 'e
   sReq.reviewedAt = nowIso;
   const { queuedCount } = enqueueSyncRequestTarget(db, sReq, nowIso);
   await saveDbAsync(db);
-  res.json({ ok: true, request: sReq, queuedCount });
+  res.json({ ok: true, request: sReq, queuedCount, requestedAt: nowIso });
+}));
+
+app.post('/api/sync-requests/:id/dispatch', requirePermission('sync_requests', 'edit'), asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const db = loadDb();
+  const list = ensureSyncRequestsList(db);
+  const sReq = list.find((r) => r.id === req.params.id);
+  if (!sReq) {
+    res.status(404).json({ error: 'ไม่พบคำขอที่ต้องการส่งดึงข้อมูล' });
+    return;
+  }
+  if (sReq.status !== 'approved') {
+    res.status(400).json({ error: 'สามารถสั่งดึงซ้ำได้เฉพาะคำขอที่อยู่ในสถานะอนุมัติแล้วเท่านั้น' });
+    return;
+  }
+  const nowIso = new Date().toISOString();
+  const { queuedCount } = enqueueSyncRequestTarget(db, sReq, nowIso);
+  await saveDbAsync(db);
+  res.json({ ok: true, request: sReq, queuedCount, requestedAt: nowIso });
 }));
 
 app.post('/api/sync-requests/:id/reject', requirePermission('sync_requests', 'edit'), asyncHandler(async (req: AuthenticatedRequest, res) => {

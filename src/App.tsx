@@ -848,6 +848,9 @@ export default function App() {
                   canEdit={canEdit}
                   syncCompletedTick={syncCompletedTick}
                   requestTick={requestTick}
+                  extensionConnected={bridge.connected}
+                  extensionRunning={bridge.syncState === 'running'}
+                  extensionVersion={bridge.version}
                   onPendingCountChange={setPendingRequestCount}
                   onRequestApproved={triggerRemoteQueuePoll}
                 />

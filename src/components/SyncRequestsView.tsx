@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Clock,
   Inbox,
+  Play,
   RefreshCw,
   ShieldCheck,
   Trash2,
@@ -12,6 +13,7 @@ import {
   approveAllSyncRequests,
   approveSyncRequest,
   deleteSyncRequest,
+  dispatchSyncRequest,
   fetchSyncRequests,
   rejectSyncRequest,
   updateSyncRequestSettings,
@@ -22,8 +24,11 @@ interface SyncRequestsViewProps {
   canEdit: boolean;
   syncCompletedTick: number;
   requestTick: number;
+  extensionConnected?: boolean;
+  extensionRunning?: boolean;
+  extensionVersion?: string | null;
   onPendingCountChange?: (count: number) => void;
-  onRequestApproved?: () => void;
+  onRequestApproved?: (opts?: { force?: boolean; request?: SyncRequest; requestedAt?: string }) => void;
 }
 
 const TYPE_LABEL: Record<SyncRequestType, string> = {
@@ -68,6 +73,9 @@ export function SyncRequestsView({
   canEdit,
   syncCompletedTick,
   requestTick,
+  extensionConnected = false,
+  extensionRunning = false,
+  extensionVersion = null,
   onPendingCountChange,
   onRequestApproved,
 }: SyncRequestsViewProps) {
@@ -151,7 +159,15 @@ export function SyncRequestsView({
       });
       await loadRequests(true);
       if (next && res.autoApprovedPendingCount > 0) {
-        onRequestApproved?.();
+        if (res.approvedRequests && res.approvedRequests.length === 1) {
+          onRequestApproved?.({
+            force: true,
+            request: res.approvedRequests[0],
+            requestedAt: res.requestedAt,
+          });
+        } else {
+          onRequestApproved?.({ force: true });
+        }
       }
     } catch (err) {
       setNotice({
@@ -167,17 +183,40 @@ export function SyncRequestsView({
     setBusyId(item.id);
     setNotice(null);
     try {
-      await approveSyncRequest(item.id);
+      const res = await approveSyncRequest(item.id);
       setNotice({
         type: 'info',
-        message: `อนุมัติคำขอ "${item.targetLabel}" แล้ว — ระบบจะส่งให้ Chrome Extension บนเครื่อง Admin ดึงข้อมูลอัตโนมัติ`,
+        message: `อนุมัติคำขอ "${item.targetLabel}" แล้ว — กำลังสั่ง Chrome Extension ดึงข้อมูลทันที`,
       });
       await loadRequests(true);
-      onRequestApproved?.();
+      onRequestApproved?.({ force: true, request: res.request, requestedAt: res.requestedAt });
     } catch (err) {
       setNotice({
         type: 'error',
         message: err instanceof Error ? err.message : 'อนุมัติคำขอไม่สำเร็จ',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDispatchNow = async (item: SyncRequest) => {
+    setBusyId(item.id);
+    setNotice(null);
+    try {
+      const res = await dispatchSyncRequest(item.id);
+      setNotice({
+        type: 'info',
+        message: extensionConnected
+          ? `ส่งคำสั่งดึงข้อมูล "${item.targetLabel}" ไปที่ Chrome Extension ทันทีแล้ว`
+          : `รีเฟรชคิว "${item.targetLabel}" แล้ว — แต่ยังไม่พบ Chrome Extension บนหน้านี้ กรุณารีเฟรชหน้าเว็บ (F5) บนเครื่อง Admin`,
+      });
+      await loadRequests(true);
+      onRequestApproved?.({ force: true, request: res.request, requestedAt: res.requestedAt });
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'สั่งดึงข้อมูลไม่สำเร็จ',
       });
     } finally {
       setBusyId(null);
@@ -191,11 +230,19 @@ export function SyncRequestsView({
       const res = await approveAllSyncRequests();
       setNotice({
         type: 'info',
-        message: `อนุมัติคำขอทั้งหมด ${res.approvedCount} รายการแล้ว — กำลังส่งเข้าคิวเครื่อง Admin`,
+        message: `อนุมัติคำขอทั้งหมด ${res.approvedCount} รายการแล้ว — กำลังสั่ง Chrome Extension ดึงข้อมูลทันที`,
       });
       await loadRequests(true);
       if (res.approvedCount > 0) {
-        onRequestApproved?.();
+        if (res.approvedRequests && res.approvedRequests.length === 1) {
+          onRequestApproved?.({
+            force: true,
+            request: res.approvedRequests[0],
+            requestedAt: res.requestedAt,
+          });
+        } else {
+          onRequestApproved?.({ force: true });
+        }
       }
     } catch (err) {
       setNotice({
@@ -273,6 +320,34 @@ export function SyncRequestsView({
                 ? 'เมื่อ Viewer กดดึงข้อมูล ระบบจะอนุมัติให้อัตโนมัติและส่งให้ Chrome Extension บนเครื่อง Admin ดึงข้อมูลทันที'
                 : 'เมื่อ Viewer กดดึงข้อมูล คำขอจะเข้ามาแสดงด้านล่างเพื่อรอ Admin กดอนุมัติก่อนสั่ง Chrome Extension ดึงข้อมูล'}
             </p>
+            {canApprove && (
+              <div className="flex items-center gap-1.5 text-[11px] pt-0.5">
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    extensionRunning
+                      ? 'bg-blue-600 animate-pulse'
+                      : extensionConnected
+                        ? 'bg-emerald-600'
+                        : 'bg-amber-500'
+                  }`}
+                />
+                <span
+                  className={
+                    extensionRunning
+                      ? 'text-blue-700 font-medium'
+                      : extensionConnected
+                        ? 'text-emerald-700 font-medium'
+                        : 'text-amber-700 font-medium'
+                  }
+                >
+                  {extensionRunning
+                    ? 'Extension กำลังดึงข้อมูลอยู่ในขณะนี้'
+                    : extensionConnected
+                      ? `Chrome Extension พร้อมรับคำสั่งทันที${extensionVersion ? ` (v${extensionVersion})` : ''}`
+                      : 'ยังไม่พบ Chrome Extension บนหน้านี้ (กรุณารีเฟรช F5 หรือเปิดเครื่อง Admin)'}
+                </span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -513,15 +588,29 @@ export function SyncRequestsView({
                               </div>
                             )
                           ) : (
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => void handleDelete(item.id)}
-                              title="ลบประวัติคำขอนี้"
-                              className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer disabled:opacity-50"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            <div className="inline-flex items-center gap-1.5 justify-end">
+                              {item.status === 'approved' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleDispatchNow(item)}
+                                  title="ส่งคำสั่งให้ Chrome Extension ดึงข้อมูลทันที"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer disabled:opacity-60"
+                                >
+                                  <Play className="w-3 h-3" />
+                                  <span>{isBusy ? 'กำลังส่ง...' : 'ดึงทันที'}</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleDelete(item.id)}
+                                title="ลบประวัติคำขอนี้"
+                                className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer disabled:opacity-50"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
                           )}
                         </td>
                       )}

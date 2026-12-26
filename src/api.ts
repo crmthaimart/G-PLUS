@@ -798,6 +798,8 @@ export function updateSyncRequestSettings(autoApproveEnabled: boolean): Promise<
   ok: boolean;
   autoApproveEnabled: boolean;
   autoApprovedPendingCount: number;
+  approvedRequests?: SyncRequest[];
+  requestedAt?: string;
 }> {
   return apiRequest('/api/sync-requests/settings', {
     method: 'PATCH',
@@ -809,8 +811,20 @@ export function approveSyncRequest(id: string): Promise<{
   ok: boolean;
   request: SyncRequest;
   queuedCount: number;
+  requestedAt?: string;
 }> {
   return apiRequest(`/api/sync-requests/${encodeURIComponent(id)}/approve`, {
+    method: 'POST',
+  });
+}
+
+export function dispatchSyncRequest(id: string): Promise<{
+  ok: boolean;
+  request: SyncRequest;
+  queuedCount: number;
+  requestedAt?: string;
+}> {
+  return apiRequest(`/api/sync-requests/${encodeURIComponent(id)}/dispatch`, {
     method: 'POST',
   });
 }
@@ -818,6 +832,8 @@ export function approveSyncRequest(id: string): Promise<{
 export function approveAllSyncRequests(): Promise<{
   ok: boolean;
   approvedCount: number;
+  approvedRequests?: SyncRequest[];
+  requestedAt?: string;
 }> {
   return apiRequest('/api/sync-requests/approve-all', {
     method: 'POST',
