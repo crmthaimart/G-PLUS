@@ -107,6 +107,52 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
   );
   const lastConfigSyncAtRef = useRef(0);
   const lastBridgeReplyAtRef = useRef(0);
+  const bridgeStateRef = useRef<ExtensionBridgeStatus>(INITIAL_BRIDGE);
+  const remoteDispatchBusyRef = useRef(false);
+  const remoteBaselineReadyRef = useRef(false);
+  const dispatchedRemoteRef = useRef<{
+    syncAllAt: string | null;
+    watchlistAt: string | null;
+    groups: Record<string, string>;
+    posts: Record<string, string>;
+  }>((() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem('gplus_admin_remote_dispatched_v1') : null;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return {
+            syncAllAt: typeof parsed.syncAllAt === 'string' ? parsed.syncAllAt : null,
+            watchlistAt: typeof parsed.watchlistAt === 'string' ? parsed.watchlistAt : null,
+            groups: parsed.groups && typeof parsed.groups === 'object' ? parsed.groups : {},
+            posts: parsed.posts && typeof parsed.posts === 'object' ? parsed.posts : {},
+          };
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return { syncAllAt: null, watchlistAt: null, groups: {}, posts: {} };
+  })());
+
+  const persistDispatchedRemote = useCallback(() => {
+    try {
+      const cur = dispatchedRemoteRef.current;
+      const trimMap = (m: Record<string, string>, max = 80) => {
+        const entries = Object.entries(m);
+        return entries.length > max ? Object.fromEntries(entries.slice(entries.length - max)) : m;
+      };
+      cur.groups = trimMap(cur.groups, 80);
+      cur.posts = trimMap(cur.posts, 80);
+      window.localStorage.setItem('gplus_admin_remote_dispatched_v1', JSON.stringify(cur));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    bridgeStateRef.current = bridge;
+  }, [bridge]);
 
   const refreshServerStatus = useCallback(async () => {
     if (!enabled) return;
@@ -199,7 +245,9 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
               summary.includes('ตัวกรองยังเป็น') ||
               summary.includes('พบปุ่มขยาย') ||
               summary.includes('พบในหน้าโพสต์') ||
-              summary.includes('แสดงในหน้าโพสต์จริงเพียง');
+              summary.includes('แสดงในหน้าโพสต์จริงเพียง') ||
+              summary.includes('ค้าง ') ||
+              summary.includes('ไม่สำเร็จ');
             setActionNotice({
               type: isIncompleteDiag ? 'warning' : 'info',
               message: summary,
@@ -318,7 +366,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
   }, [refreshServerStatus, canSyncConfig, pushConfigToBridge, pingBridge]);
 
   const connectionDiagnostics = useMemo<ExtensionConnectionDiagnostics>(() => {
-    const expectedVersion = serverStatus?.expectedVersion || '2.2.20';
+    const expectedVersion = serverStatus?.expectedVersion || '2.2.21';
     const minCompatVersion = serverStatus?.minCompatibleVersion || '2.1.0';
     const currentOrigin =
       typeof window !== 'undefined' ? window.location.origin.replace(/\/+$/, '') : '';
@@ -521,6 +569,13 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         return;
       }
 
+      if (serverRes.requestedAt) {
+        dispatchedRemoteRef.current.syncAllAt = serverRes.requestedAt;
+        if (!filter?.groupId) {
+          // Mark current direct click so the 10s remote poller won't double-fire it
+          persistDispatchedRemote();
+        }
+      }
       await pushConfigToBridge(true);
       const targetGroupId = filter?.groupId ? String(filter.groupId).trim() : undefined;
       const usedWindowCount = Math.max(
@@ -546,12 +601,12 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         });
       } else {
         const wasConnectedRecently = lastBridgeReplyAtRef.current > 0;
-        const ver = serverStatus?.expectedVersion || '2.2.20';
+        const ver = serverStatus?.expectedVersion || '2.2.21';
         setActionNotice({
           type: wasConnectedRecently ? 'warning' : 'info',
           message: wasConnectedRecently
-            ? `ส่งคำขอดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการเข้าคิวแล้ว แต่การเชื่อมต่อ Extension บนหน้านี้ถูกตัดหลัง Reload — กรุณารีเฟรชหน้าเว็บ (F5) หรือรอระบบเครื่อง Admin ดึงอัตโนมัติภายใน ~1 นาที`
-            : `ส่งคำขอดึงข้อมูล${rangeLabel} (${serverRes.queuedCount} เป้าหมาย) ไปยังคิวเครื่อง Admin แล้ว — Chrome Extension บนเครื่อง Admin จะรับคำขอและเริ่มดึงข้อมูลอัตโนมัติภายใน ~1 นาที (หากเครื่องนี้เป็นเครื่อง Admin กรุณา Reload Extension v${ver} แล้วรีเฟรชหน้าเว็บ F5)`,
+            ? `ส่งคำขอดึงข้อมูล${rangeLabel} ${serverRes.queuedCount} รายการเข้าคิวแล้ว แต่การเชื่อมต่อ Extension บนหน้านี้ถูกตัดหลัง Reload — กรุณารีเฟรชหน้าเว็บ (F5) หรือรอระบบเครื่อง Admin ดึงอัตโนมัติ`
+            : `ส่งคำขอดึงข้อมูล${rangeLabel} (${serverRes.queuedCount} เป้าหมาย) ไปยังคิวเครื่อง Admin แล้ว — หากหน้าเว็บ G-PLUS บนเครื่อง Admin เปิดอยู่ ระบบจะรับคำขอและเริ่มดึงข้อมูลให้อัตโนมัติภายใน ~10 วินาที (หรือภายใน 1 นาทีเมื่อทำงานเบื้องหลัง · หากเครื่องนี้เป็นเครื่อง Admin กรุณา Reload Extension v${ver} แล้วรีเฟรชหน้าเว็บ F5)`,
         });
       }
       setSyncCompletedTick((t) => t + 1);
@@ -563,7 +618,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
     } finally {
       setTriggering(false);
     }
-  }, [sendBridgeCommand, pushConfigToBridge, configuredWindowCount, serverStatus?.expectedVersion]);
+  }, [sendBridgeCommand, pushConfigToBridge, persistDispatchedRemote, configuredWindowCount, serverStatus?.expectedVersion]);
 
   const triggerSingleGroupSync = useCallback(
     async (dbId: string, fbGroupId: string, groupName: string, filter?: SyncRangeFilter) => {
@@ -572,6 +627,10 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
       try {
         await pushConfigToBridge(true);
         const serverRes = await triggerGroupSync(dbId, filter);
+        if (serverRes.requestedAt) {
+          dispatchedRemoteRef.current.groups[fbGroupId] = serverRes.requestedAt;
+          persistDispatchedRemote();
+        }
         const usedWindowCount = Math.max(
           1,
           Math.min(15, Math.round(Number(serverRes.scraperWindowCount) || configuredWindowCount))
@@ -589,10 +648,10 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
             message: `สั่ง Chrome Extension ดึงข้อมูล "${groupName}" (${usedWindowCount} จอ)${rangeLabel} ทันทีแล้ว...`,
           });
         } else {
-          const ver = serverStatus?.expectedVersion || '2.2.20';
+          const ver = serverStatus?.expectedVersion || '2.2.21';
           setActionNotice({
             type: 'info',
-            message: `ส่งคำขอดึงข้อมูล "${groupName}"${rangeLabel} ไปยังคิวเครื่อง Admin แล้ว — Chrome Extension บนเครื่อง Admin จะรับคำขอและดึงข้อมูลให้อัตโนมัติภายใน ~1 นาที (หากเครื่องนี้เป็นเครื่อง Admin กรุณา Reload Extension v${ver})`,
+            message: `ส่งคำขอดึงข้อมูล "${groupName}"${rangeLabel} ไปยังคิวเครื่อง Admin แล้ว — ระบบจะรับคำขอและดึงข้อมูลให้อัตโนมัติภายใน ~10 วินาที - 1 นาที (หากเครื่องนี้เป็นเครื่อง Admin กรุณา Reload Extension v${ver})`,
           });
         }
         setSyncCompletedTick((t) => t + 1);
@@ -605,7 +664,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         setTriggering(false);
       }
     },
-    [sendBridgeCommand, pushConfigToBridge, configuredWindowCount, serverStatus?.expectedVersion]
+    [sendBridgeCommand, pushConfigToBridge, persistDispatchedRemote, configuredWindowCount, serverStatus?.expectedVersion]
   );
 
   const triggerWatchlistSync = useCallback(
@@ -615,6 +674,14 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
       try {
         await pushConfigToBridge(true);
         const serverRes = await forceWatchlistCheck(postId);
+        if (serverRes.requestedAt) {
+          if (postId) {
+            dispatchedRemoteRef.current.posts[postId] = serverRes.requestedAt;
+          } else {
+            dispatchedRemoteRef.current.watchlistAt = serverRes.requestedAt;
+          }
+          persistDispatchedRemote();
+        }
         if (serverRes.queuedCount === 0) {
           setActionNotice({
             type: 'warning',
@@ -638,10 +705,10 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
             message: `สั่ง Chrome Extension ดึงอัปเดตคอมเมนต์และยอด Engagement ของ ${targetText} ทันทีแล้ว...`,
           });
         } else {
-          const ver = serverStatus?.expectedVersion || '2.2.20';
+          const ver = serverStatus?.expectedVersion || '2.2.21';
           setActionNotice({
             type: 'info',
-            message: `ส่งคำขออัปเดต ${targetText} ไปยังคิวเครื่อง Admin แล้ว — Chrome Extension บนเครื่อง Admin จะรับคำขอและดึงข้อมูลให้อัตโนมัติภายใน ~1 นาที (หากเครื่องนี้เป็นเครื่อง Admin กรุณา Reload Extension v${ver} และรีเฟรชหน้าเว็บ)`,
+            message: `ส่งคำขออัปเดต ${targetText} ไปยังคิวเครื่อง Admin แล้ว — ระบบจะรับคำขอและดึงข้อมูลให้อัตโนมัติภายใน ~10 วินาที - 1 นาที (หากเครื่องนี้เป็นเครื่อง Admin กรุณา Reload Extension v${ver} และรีเฟรชหน้าเว็บ)`,
           });
         }
         setSyncCompletedTick((t) => t + 1);
@@ -654,7 +721,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         setTriggering(false);
       }
     },
-    [sendBridgeCommand, pushConfigToBridge, configuredWindowCount, serverStatus?.expectedVersion]
+    [sendBridgeCommand, pushConfigToBridge, persistDispatchedRemote, configuredWindowCount, serverStatus?.expectedVersion]
   );
 
   const triggerPostSync = useCallback(
@@ -664,6 +731,10 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
       try {
         await pushConfigToBridge(true);
         const serverRes = await triggerSinglePostSync(postIdOrDbId);
+        if (serverRes.requestedAt) {
+          dispatchedRemoteRef.current.posts[serverRes.postId] = serverRes.requestedAt;
+          persistDispatchedRemote();
+        }
         const cmdRes = await sendBridgeCommand({
           type: 'CMD_SYNC_WATCHLIST',
           postId: serverRes.postId,
@@ -682,10 +753,10 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
             message: `ไม่สามารถสั่ง Chrome Extension ดึงโพสต์นี้ได้: ${cmdRes.error || 'กรุณา Reload Extension แล้วรีเฟรชหน้าเว็บ 1 ครั้ง'}`,
           });
         } else {
-          const ver = serverStatus?.expectedVersion || '2.2.20';
+          const ver = serverStatus?.expectedVersion || '2.2.21';
           setActionNotice({
             type: 'info',
-            message: `ส่งคำขอดึงคอมเมนต์โพสต์ ${targetText} ไปยังคิวเครื่อง Admin แล้ว — Chrome Extension บนเครื่อง Admin จะรับคำขอและดึงคอมเมนต์ให้อัตโนมัติภายใน ~1 นาที (หากเครื่องนี้เป็นเครื่อง Admin กรุณา Reload Extension v${ver} และรีเฟรชหน้าเว็บ F5)`,
+            message: `ส่งคำขอดึงคอมเมนต์โพสต์ ${targetText} ไปยังคิวเครื่อง Admin แล้ว — ระบบจะรับคำขอและดึงคอมเมนต์ให้อัตโนมัติภายใน ~10 วินาที - 1 นาที (หากเครื่องนี้เป็นเครื่อง Admin กรุณา Reload Extension v${ver} และรีเฟรชหน้าเว็บ F5)`,
           });
         }
         setSyncCompletedTick((t) => t + 1);
@@ -698,8 +769,221 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
         setTriggering(false);
       }
     },
-    [sendBridgeCommand, pushConfigToBridge, serverStatus?.expectedVersion]
+    [sendBridgeCommand, pushConfigToBridge, persistDispatchedRemote, serverStatus?.expectedVersion]
   );
+
+  // Instant Admin-side remote queue watcher: picks up Viewer sync requests within ~10s
+  // directly over bridge.js (works even if Chrome MV3 alarms sleep or auto-sync is off)
+  useEffect(() => {
+    if (!enabled || !canSyncConfig) return;
+
+    const pollRemoteQueue = async () => {
+      if (remoteDispatchBusyRef.current) return;
+      const curBridge = bridgeStateRef.current;
+      if (!curBridge.connected) return;
+
+      remoteDispatchBusyRef.current = true;
+      try {
+        const status = await fetchExtensionStatus();
+        setServerStatus(status);
+        const nowMs = Date.now();
+        const dispatched = dispatchedRemoteRef.current;
+
+        const pendingPosts = Array.isArray(status.pendingPostSyncs) ? status.pendingPostSyncs : [];
+        const pendingGroups = Array.isArray(status.pendingGroupSyncs) ? status.pendingGroupSyncs : [];
+        const serverSyncAllAt = status.syncAllRequestedAt || null;
+        const serverWatchlistAt = status.watchlistForceRequestedAt || null;
+
+        // First poll after load only skips stale timestamps (>30m for watchlist/syncAll)
+        if (!remoteBaselineReadyRef.current) {
+          remoteBaselineReadyRef.current = true;
+          if (!dispatched.syncAllAt && serverSyncAllAt) {
+            const ageMs = nowMs - Date.parse(serverSyncAllAt);
+            if (!Number.isFinite(ageMs) || ageMs > 30 * 60 * 1000 || pendingGroups.length === 0) {
+              dispatched.syncAllAt = serverSyncAllAt;
+            }
+          }
+          if (!dispatched.watchlistAt && serverWatchlistAt) {
+            const ageMs = nowMs - Date.parse(serverWatchlistAt);
+            if (!Number.isFinite(ageMs) || ageMs > 30 * 60 * 1000) {
+              dispatched.watchlistAt = serverWatchlistAt;
+            }
+          }
+          persistDispatchedRemote();
+        }
+
+        // 1. Dispatch single-post comment requests immediately in parallel (never waits on feed sync!)
+        for (const pItem of pendingPosts) {
+          if (!pItem.postId || !pItem.requestedAt) continue;
+          const reqMs = Date.parse(pItem.requestedAt);
+          if (!Number.isFinite(reqMs) || nowMs - reqMs > 24 * 60 * 60 * 1000) continue;
+          if (dispatched.posts[pItem.postId] === pItem.requestedAt) continue;
+
+          dispatched.posts[pItem.postId] = pItem.requestedAt;
+          persistDispatchedRemote();
+          const cmdRes = await sendBridgeCommand({
+            type: 'CMD_SYNC_WATCHLIST',
+            postId: pItem.postId,
+            includeAny: true,
+            scraperWindowCount: 1,
+          });
+          if (cmdRes.delivered && cmdRes.ok) {
+            setActionNotice({
+              type: 'info',
+              message: `รับคำขอดึงคอมเมนต์โพสต์ "${pItem.groupName || 'Facebook'}" จากคิวแล้ว — กำลังเปิดหน้าต่างแยกดึงข้อมูล...`,
+            });
+          } else {
+            delete dispatched.posts[pItem.postId];
+            persistDispatchedRemote();
+          }
+          return;
+        }
+
+        // Don't interrupt an already-running feed/watchlist sync on the Admin machine
+        if (bridgeStateRef.current.syncState === 'running') return;
+
+        // 2. Dispatch queued "Sync All" request if groups are still pending
+        if (
+          serverSyncAllAt &&
+          serverSyncAllAt !== dispatched.syncAllAt &&
+          pendingGroups.length > 0
+        ) {
+          const reqMs = Date.parse(serverSyncAllAt);
+          if (Number.isFinite(reqMs) && nowMs - reqMs <= 2 * 60 * 60 * 1000) {
+            const srvWin = status.activeSyncWindow;
+            const safeWin =
+              srvWin && !srvWin.groupId && !(Number(srvWin.untilMs) > 0) ? srvWin : undefined;
+            const usedWindowCount = Math.max(
+              1,
+              Math.min(15, Math.round(Number(status.scraperWindowCount) || configuredWindowCount))
+            );
+            dispatched.syncAllAt = serverSyncAllAt;
+            for (const g of pendingGroups) {
+              dispatched.groups[g.groupId] = g.requestedAt;
+            }
+            persistDispatchedRemote();
+            const cmdRes = await sendBridgeCommand({
+              type: 'CMD_SYNC_ALL',
+              syncWindow: safeWin,
+              scraperWindowCount: usedWindowCount,
+            });
+            if (cmdRes.delivered && cmdRes.ok) {
+              setActionNotice({
+                type: 'info',
+                message: `รับคำขอดึงข้อมูลทุกกลุ่ม/เพจจากคิว (${pendingGroups.length} เป้าหมาย${safeWin?.label ? ' · ' + safeWin.label : ''}) แล้ว — สั่ง Chrome Extension เริ่มทำงานทันที`,
+              });
+            } else {
+              dispatched.syncAllAt = null;
+              persistDispatchedRemote();
+            }
+            return;
+          }
+        }
+
+        // 3. Dispatch queued single-group (or filtered subset) requests
+        const unstartedGroups = pendingGroups.filter((g) => {
+          const reqMs = Date.parse(g.requestedAt);
+          return (
+            Number.isFinite(reqMs) &&
+            nowMs - reqMs <= 6 * 60 * 60 * 1000 &&
+            dispatched.groups[g.groupId] !== g.requestedAt
+          );
+        });
+        if (unstartedGroups.length > 0) {
+          const usedWindowCount = Math.max(
+            1,
+            Math.min(15, Math.round(Number(status.scraperWindowCount) || configuredWindowCount))
+          );
+          if (unstartedGroups.length === 1) {
+            const g = unstartedGroups[0];
+            dispatched.groups[g.groupId] = g.requestedAt;
+            persistDispatchedRemote();
+            const cmdRes = await sendBridgeCommand({
+              type: 'CMD_SYNC_GROUP',
+              groupId: g.groupId,
+              scraperWindowCount: usedWindowCount,
+            });
+            if (cmdRes.delivered && cmdRes.ok) {
+              setActionNotice({
+                type: 'info',
+                message: `รับคำขอดึงข้อมูลกลุ่ม/เพจ "${g.name}" จากคิวแล้ว — สั่ง Chrome Extension เริ่มทำงานทันที`,
+              });
+            } else {
+              delete dispatched.groups[g.groupId];
+              persistDispatchedRemote();
+            }
+            return;
+          }
+          for (const g of unstartedGroups) {
+            dispatched.groups[g.groupId] = g.requestedAt;
+          }
+          persistDispatchedRemote();
+          const cmdRes = await sendBridgeCommand({
+            type: 'CMD_SYNC_ALL',
+            scraperWindowCount: usedWindowCount,
+          });
+          if (cmdRes.delivered && cmdRes.ok) {
+            setActionNotice({
+              type: 'info',
+              message: `รับคำขอดึงข้อมูลจากคิว (${unstartedGroups.length} กลุ่ม/เพจ) แล้ว — สั่ง Chrome Extension เริ่มทำงานทันที`,
+            });
+          } else {
+            for (const g of unstartedGroups) {
+              delete dispatched.groups[g.groupId];
+            }
+            persistDispatchedRemote();
+          }
+          return;
+        }
+
+        // 4. Dispatch queued watchlist force-check request
+        if (serverWatchlistAt && serverWatchlistAt !== dispatched.watchlistAt) {
+          const reqMs = Date.parse(serverWatchlistAt);
+          if (Number.isFinite(reqMs) && nowMs - reqMs <= 30 * 60 * 1000) {
+            const usedWindowCount = Math.max(
+              1,
+              Math.min(15, Math.round(Number(status.scraperWindowCount) || configuredWindowCount))
+            );
+            dispatched.watchlistAt = serverWatchlistAt;
+            persistDispatchedRemote();
+            const cmdRes = await sendBridgeCommand({
+              type: 'CMD_SYNC_WATCHLIST',
+              scraperWindowCount: usedWindowCount,
+            });
+            if (cmdRes.delivered && cmdRes.ok) {
+              setActionNotice({
+                type: 'info',
+                message: 'รับคำขออัปเดตโพสต์ที่ปักหมุดจากคิวแล้ว — สั่ง Chrome Extension เริ่มทำงานทันที',
+              });
+            } else {
+              dispatched.watchlistAt = null;
+              persistDispatchedRemote();
+            }
+          }
+        }
+      } catch {
+        // ignore transient poll errors
+      } finally {
+        remoteDispatchBusyRef.current = false;
+      }
+    };
+
+    const timer = window.setInterval(() => void pollRemoteQueue(), 10000);
+    const onFocus = () => void pollRemoteQueue();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void pollRemoteQueue();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisible);
+    const initTimer = window.setTimeout(() => void pollRemoteQueue(), 2500);
+
+    return () => {
+      window.clearTimeout(initTimer);
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [enabled, canSyncConfig, bridge.connected, configuredWindowCount, sendBridgeCommand, persistDispatchedRemote]);
 
   const dismissNotice = useCallback(() => setActionNotice(null), []);
 

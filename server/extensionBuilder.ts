@@ -52,7 +52,7 @@ export function getExtensionFiles(
     {
       manifest_version: 3,
       name: 'G-PLUS Facebook Group Collector',
-      version: '2.2.20',
+      version: '2.2.21',
       description:
         'ดึงโพสต์ โพสต์ขาย คอมเมนต์ รูปภาพจริง สติกเกอร์จริง และคำตอบย่อยครบทุกกลุ่มและเพจ พร้อมระบบตรวจสอบความครบถ้วนของโพสต์และคอมเมนต์อัตโนมัติ',
       permissions: ['storage', 'alarms', 'tabs', 'scripting', 'windows'],
@@ -62,7 +62,7 @@ export function getExtensionFiles(
       },
       action: {
         default_popup: 'popup.html',
-        default_title: 'G-PLUS Collector v2.2.20',
+        default_title: 'G-PLUS Collector v2.2.21',
       },
       content_scripts: [
         {
@@ -86,7 +86,7 @@ export function getExtensionFiles(
     2
   );
 
-  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.20)
+  const backgroundJs = `// G-PLUS Background Scheduler (Manifest V3 - v2.2.21)
 const DEFAULT_CONFIG = {
   serverUrl: ${JSON.stringify(cleanOrigin)},
   extensionToken: ${JSON.stringify(extensionToken)},
@@ -96,7 +96,7 @@ const DEFAULT_CONFIG = {
   autoEnabled: true
 };
 
-const SYNC_STALE_MS = 60 * 60 * 1000;
+const SYNC_STALE_MS = 15 * 60 * 1000;
 let isSyncRunning = false;
 let syncStartedAtMs = 0;
 let activeSyncRunId = 0;
@@ -568,9 +568,6 @@ chrome.runtime.onStartup.addListener(async () => {
 });
 
 async function runPendingPostSyncs() {
-  if (isSyncRunning && syncStartedAtMs && Date.now() - syncStartedAtMs <= SYNC_STALE_MS) {
-    return { skipped: true };
-  }
   const cfg = await getConfig();
   if (!cfg.serverUrl || !cfg.extensionToken) {
     return { skipped: true };
@@ -603,24 +600,70 @@ async function runPendingPostSyncs() {
   const trimmedMap =
     entries.length > 100 ? Object.fromEntries(entries.slice(entries.length - 100)) : processedMap;
   await chrome.storage.local.set({ processedManualPostSyncs: trimmedMap });
-  await runWatchlistSync(true, nextItem.postId, 1, false, true);
+  // Run in isolated parallel lane so manual/Viewer single-post requests never wait behind feed syncs
+  void runDedicatedSinglePostCommentSync(nextItem.postId).catch(() => {});
   return { ok: true, processed: 1, postId: nextItem.postId };
+}
+
+async function runPendingRemoteQueueWhenAutoOff() {
+  if (isSyncRunning && syncStartedAtMs && Date.now() - syncStartedAtMs <= SYNC_STALE_MS) {
+    return { skipped: true };
+  }
+  const cfg = await getConfig();
+  if (!cfg.serverUrl || !cfg.extensionToken) return { skipped: true };
+  const data = await fetchWithRetry(cfg, '/api/extension/groups', { method: 'GET' });
+  const nowMs = Date.now();
+  const syncAllReqMs =
+    data.settings && data.settings.syncAllRequestedAt
+      ? Date.parse(data.settings.syncAllRequestedAt)
+      : 0;
+  const hasQueuedGroup = (data.groups || []).some((g) => {
+    if (!g || g.status !== 'active') return false;
+    const lastMs = g.lastScrapedAt ? Date.parse(g.lastScrapedAt) : 0;
+    const reqMs = g.forceSyncRequestedAt ? Date.parse(g.forceSyncRequestedAt) : 0;
+    if (reqMs && nowMs - reqMs <= 6 * 60 * 60 * 1000 && (!lastMs || reqMs > lastMs)) return true;
+    if (syncAllReqMs && nowMs - syncAllReqMs <= 2 * 60 * 60 * 1000 && (!lastMs || syncAllReqMs > lastMs)) return true;
+    return false;
+  });
+  if (hasQueuedGroup) {
+    return await runScheduledSync(false);
+  }
+  const watchReqStr = data.settings && data.settings.watchlistForceRequestedAt;
+  if (watchReqStr) {
+    const stored = await chrome.storage.local.get(['processedRemoteWatchlistAt']);
+    const watchReqMs = Date.parse(watchReqStr);
+    if (
+      Number.isFinite(watchReqMs) &&
+      nowMs - watchReqMs <= 30 * 60 * 1000 &&
+      stored.processedRemoteWatchlistAt !== watchReqStr
+    ) {
+      await chrome.storage.local.set({ processedRemoteWatchlistAt: watchReqStr });
+      return await runWatchlistSync(false, null, null, false);
+    }
+  }
+  return { skipped: true };
 }
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === 'gplus-sync-alarm') {
     const cfg = await getConfig();
-    if (!cfg.autoEnabled) return;
-    // Always prioritize scheduled due group feed scans FIRST so new posts stay fresh and pinned posts never starve group cycles
+    // Always pick up explicit manual/Viewer single-post comment requests even if auto-sync is off or feed sync is running
+    try {
+      await runPendingPostSyncs();
+    } catch (_e) {}
+    if (!cfg.autoEnabled) {
+      try {
+        await runPendingRemoteQueueWhenAutoOff();
+      } catch (_e) {}
+      return;
+    }
+    // Always prioritize scheduled/queued group feed scans FIRST so new posts stay fresh and pinned posts never starve group cycles
     let schedAborted = false;
     try {
       const schedRes = await runScheduledSync(false);
       schedAborted = Boolean(schedRes && schedRes.aborted);
     } catch (_e) {}
     if (!schedAborted) {
-      try {
-        await runPendingPostSyncs();
-      } catch (_e) {}
       try {
         await runWatchlistSync(false, null, null, false);
       } catch (_e) {}
@@ -912,7 +955,7 @@ async function fetchViaOpenTabFrame(cfg, apiPath, options) {
   }
   if (sawTokenMismatch) {
     const tokenErr = new Error(
-      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.20 ใหม่'
+      'Extension Token ไม่ตรงกับเซิร์ฟเวอร์ กรุณารีเฟรชแท็บเว็บ G-PLUS (ที่ล็อกอินแล้ว) 1 ครั้ง หรือดาวน์โหลด Chrome Extension v2.2.21 ใหม่'
     );
     tokenErr.isHttpClientError = true;
     throw tokenErr;
@@ -1017,7 +1060,7 @@ async function isTabAlive(tabId) {
 async function ensureContentScript(tabId) {
   const check = await chrome.scripting.executeScript({
     target: { tabId },
-    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.20'
+    func: () => typeof window.__gplusExtractGroupPosts === 'function' && window.__gplusVersion === '2.2.21'
   });
   const ready = check && check[0] && check[0].result;
   if (!ready) {
@@ -2236,7 +2279,7 @@ async function fetchPostDeepComments(tabId, post, shouldAbort = null) {
       (finalCommentsList.length > 0 || (finalReturnedExpected === 0 && !stillHasUnexpanded)),
     replaceMediaVerified: matchedExactPost && verifiedMediaSet.size > 0,
     hasUnexpandedComments: stillHasUnexpanded || (finalReturnedExpected > 0 && finalCommentsList.length < finalReturnedExpected),
-    deepSyncedVersion: finalIsExhausted ? '2.2.20' : null,
+    deepSyncedVersion: finalIsExhausted ? '2.2.21' : null,
     deepSyncedCommentCount: finalIsExhausted ? finalReturnedExpected : null,
     metricsVerified: true,
     engagementMetrics: {
@@ -2937,7 +2980,7 @@ async function scrapeTabHistory(
           return true;
         });
       if (expected > 0 && expected <= 3 && captured >= expected && !reconciled.hasUnexpandedComments && allRealIds) {
-        reconciled.deepSyncedVersion = '2.2.20';
+        reconciled.deepSyncedVersion = '2.2.21';
         reconciled.deepSyncedCommentCount = expected;
       } else if (expected > 0 || reconciled.hasUnexpandedComments || !allRealIds) {
         reconciled.deepSyncedVersion = null;
@@ -2951,7 +2994,7 @@ async function scrapeTabHistory(
   const isServerPostAlreadyDeepSynced = (srv, srvCommentsCount, srvCaptured, feedHasUnexpanded = false) => {
     if (!srv || feedHasUnexpanded || srv.hasUnexpandedComments) return false;
     const ver = srv.deepSyncedVersion;
-    if (ver === '2.2.20') {
+    if (ver === '2.2.21') {
       if (srvCaptured >= srvCommentsCount) return true;
       if (
         srvCaptured > 0 &&
@@ -3049,7 +3092,7 @@ async function scrapeTabHistory(
     if (scannedTotalCount === 0) {
       if (!finalInspect) {
         throw new Error(
-          'ไม่สามารถอ่านหน้า Facebook ได้ (Content script ไม่ตอบสนอง) กรุณารีโหลด Extension v2.2.20 และลองใหม่'
+          'ไม่สามารถอ่านหน้า Facebook ได้ (Content script ไม่ตอบสนอง) กรุณารีโหลด Extension v2.2.21 และลองใหม่'
         );
       }
       if (finalInspect.isLoginWall) {
@@ -3064,7 +3107,7 @@ async function scrapeTabHistory(
         throw new Error(
           'ตรวจพบโพสต์บนหน้า Facebook (' +
             visibleDomPosts +
-            ' รายการ) แต่ระบบดึงโพสต์ไม่สำเร็จ กรุณารีโหลด Extension v2.2.20 และลองใหม่'
+            ' รายการ) แต่ระบบดึงโพสต์ไม่สำเร็จ กรุณารีโหลด Extension v2.2.21 และลองใหม่'
         );
       }
       if (!finalInspect.hasFeed) {
@@ -3713,7 +3756,7 @@ async function runDeepCommentPool(
             });
           }
           const entry = groupBuffers.get(bufKey);
-          if (reconciled.deepSyncedVersion === '2.2.20' && !reconciled.hasUnexpandedComments) {
+          if (reconciled.deepSyncedVersion === '2.2.21' && !reconciled.hasUnexpandedComments) {
             verifiedCompleteCount++;
             entry.verifiedCount++;
           } else {
@@ -3777,6 +3820,9 @@ async function runDeepCommentPool(
               ' โพสต์)' +
               (task.groupName ? ' · ' + task.groupName : '');
         if (!poolOptions || !poolOptions.skipDefaultProgressWrite) {
+          if (!poolOptions || !poolOptions.progressKey || poolOptions.progressKey === 'syncProgress') {
+            syncStartedAtMs = Date.now();
+          }
           await chrome.storage.local.set({
             [poolOptions && poolOptions.progressKey ? poolOptions.progressKey : 'syncProgress']: progressText
           });
@@ -3972,11 +4018,18 @@ async function executeScheduledSyncRun(myRunId, forceAll = false, targetGroupId 
     let finishedGroups = 0;
     let abortAllLogin = false;
     const workerStatuses = new Map();
+    const succeededGroupIds = new Set();
+    const failedGroupsMap = new Map();
     let lastProgressWriteMs = 0;
     const rawDeepTasks = [];
+    const perGroupTimeoutMs =
+      effectiveWindow.range === 'all' || (Number(effectiveWindow.days) || 0) > 30
+        ? 10 * 60 * 1000
+        : 5 * 60 * 1000;
 
     const publishWorkerProgress = async (workerIdx, text, force = false) => {
       if (shouldAbort()) return;
+      syncStartedAtMs = Date.now();
       if (text) {
         workerStatuses.set(workerIdx, text);
       } else {
@@ -3986,20 +4039,80 @@ async function executeScheduledSyncRun(myRunId, forceAll = false, targetGroupId 
       if (!force && nowTick - lastProgressWriteMs < 750) return;
       lastProgressWriteMs = nowTick;
       const activeList = Array.from(workerStatuses.values()).slice(0, 3);
+      const retryNote =
+        failedGroupsMap.size > 0 ? ' (รอซ้ำ ' + failedGroupsMap.size + ')' : '';
       const summary =
         dueGroups.length === 1
           ? activeList[0] || ''
           : 'ดึงฟีด (' +
             workerTabs.length +
             ' จอ) ' +
-            finishedGroups +
+            succeededGroupIds.size +
             '/' +
             dueGroups.length +
+            retryNote +
             ' [' +
             effectiveWindow.label +
             ']' +
             (activeList.length > 0 ? ' · ' + activeList.join(' | ') : '');
       await chrome.storage.local.set({ syncProgress: summary });
+    };
+
+    const runSingleGroupAttempt = async (group, workerIdx, currentTabId, attemptLabel = '') => {
+      const basePrefix =
+        dueGroups.length === 1 ? group.name + ' [' + effectiveWindow.label + ']' : group.name;
+      const prefix = attemptLabel ? basePrefix + ' ' + attemptLabel : basePrefix;
+      await publishWorkerProgress(workerIdx, prefix, true);
+
+      let tabId = currentTabId;
+      for (let tabRetry = 0; tabRetry < 2; tabRetry++) {
+        throwIfAborted(shouldAbort);
+        if (!tabId || !(await isTabAlive(tabId))) {
+          tabId = await scraperSession.replaceDeadTab(tabId);
+          if (!tabId) {
+            return { ok: false, tabId, error: 'ไม่สามารถเปิดแท็บดึงข้อมูลกลุ่ม ' + group.name + ' ได้' };
+          }
+        }
+        try {
+          const res = await withTimeout(
+            scrapeTabAndIngest(
+              cfg,
+              group,
+              effectiveWindow,
+              prefix,
+              tabId,
+              [],
+              (msgText) => publishWorkerProgress(workerIdx, msgText, false),
+              allGroups,
+              true,
+              shouldAbort
+            ),
+            perGroupTimeoutMs,
+            'หมดเวลาในการดึงฟีดกลุ่ม ' + group.name
+          );
+          totalInserted += Number(res && res.inserted) || 0;
+          totalUpdated += Number(res && res.updated) || 0;
+          const gId = (res && res.resolvedGroupId) || group.groupId;
+          const gName = (res && res.resolvedGroupName) || group.name;
+          const dTargets = Array.isArray(res && res.deepTargets) ? res.deepTargets : [];
+          for (const post of dTargets) {
+            rawDeepTasks.push({ groupId: gId, groupName: gName, post });
+          }
+          return { ok: true, tabId };
+        } catch (err) {
+          if (err && err.isSyncAborted) throw err;
+          const msg = (err && err.message) || 'Scrape failed';
+          if (msg.includes('ล็อกอิน')) {
+            return { ok: false, tabId, error: msg, isLoginWall: true };
+          }
+          if (tabRetry === 0 && (msg.includes('No tab with id') || msg.includes('Target closed'))) {
+            tabId = await scraperSession.replaceDeadTab(tabId);
+            continue;
+          }
+          return { ok: false, tabId, error: msg };
+        }
+      }
+      return { ok: false, tabId, error: 'ดึงข้อมูลกลุ่ม ' + group.name + ' ไม่สำเร็จ' };
     };
 
     // Phase 1: Parallel background feed scan with staggered launch (up to 15 concurrent windows)
@@ -4011,62 +4124,20 @@ async function executeScheduledSyncRun(myRunId, forceAll = false, targetGroupId 
       while (!abortAllLogin && !shouldAbort() && nextGroupIdx < dueGroups.length) {
         const i = nextGroupIdx++;
         const group = dueGroups[i];
-        const prefix = dueGroups.length === 1 ? group.name + ' [' + effectiveWindow.label + ']' : group.name;
-        await publishWorkerProgress(workerIdx, prefix, true);
-
-        let groupDone = false;
-        for (let tabRetry = 0; tabRetry < 2 && !groupDone; tabRetry++) {
-          throwIfAborted(shouldAbort);
-          if (!currentTabId || !(await isTabAlive(currentTabId))) {
-            currentTabId = await scraperSession.replaceDeadTab(currentTabId);
-            if (!currentTabId) break;
-          }
-
-          try {
-            const res = await withTimeout(
-              scrapeTabAndIngest(
-                cfg,
-                group,
-                effectiveWindow,
-                prefix,
-                currentTabId,
-                [],
-                (msgText) => publishWorkerProgress(workerIdx, msgText, false),
-                allGroups,
-                true,
-                shouldAbort
-              ),
-              1800000,
-              'หมดเวลาในการดึงฟีดกลุ่ม ' + group.name
-            );
-            totalInserted += Number(res && res.inserted) || 0;
-            totalUpdated += Number(res && res.updated) || 0;
-            syncedCount++;
-            groupDone = true;
-
-            const gId = (res && res.resolvedGroupId) || group.groupId;
-            const gName = (res && res.resolvedGroupName) || group.name;
-            const dTargets = Array.isArray(res && res.deepTargets) ? res.deepTargets : [];
-            for (const post of dTargets) {
-              rawDeepTasks.push({ groupId: gId, groupName: gName, post });
+        const outcome = await runSingleGroupAttempt(group, workerIdx, currentTabId, '');
+        currentTabId = outcome.tabId;
+        if (outcome.ok) {
+          syncedCount++;
+          succeededGroupIds.add(group.id || group.groupId);
+          failedGroupsMap.delete(group.id || group.groupId);
+        } else {
+          if (!firstError) firstError = outcome.error;
+          failedGroupsMap.set(group.id || group.groupId, { group, error: outcome.error });
+          if (outcome.isLoginWall) {
+            if (!shouldAbort()) {
+              await chrome.storage.local.set({ lastError: outcome.error });
             }
-          } catch (err) {
-            if (err && err.isSyncAborted) throw err;
-            const msg = (err && err.message) || 'Scrape failed';
-            if (tabRetry === 0 && msg.includes('No tab with id')) {
-              currentTabId = await scraperSession.replaceDeadTab(currentTabId);
-              if (!currentTabId) break;
-              continue;
-            }
-            if (!firstError) firstError = msg;
-            await reportFailure(cfg, group.groupId, group.name, msg);
-            if (msg.includes('ล็อกอิน')) {
-              if (!shouldAbort()) {
-                await chrome.storage.local.set({ lastError: msg });
-              }
-              abortAllLogin = true;
-            }
-            break;
+            abortAllLogin = true;
           }
         }
         finishedGroups++;
@@ -4080,6 +4151,72 @@ async function executeScheduledSyncRun(myRunId, forceAll = false, targetGroupId 
     await Promise.all(
       workerTabs.slice(0, feedWorkerCount).map((wTabId, idx) => runFeedWorker(idx, wTabId))
     );
+    throwIfAborted(shouldAbort);
+
+    // Phase 1.5: Gentle automatic retry passes (max 2 concurrent windows) for any failed/throttled groups
+    for (let retryRound = 1; retryRound <= 2 && !abortAllLogin && !shouldAbort() && failedGroupsMap.size > 0; retryRound++) {
+      const retryList = Array.from(failedGroupsMap.values()).map((entry) => entry.group);
+      await chrome.storage.local.set({
+        syncProgress:
+          'ดึงซ้ำอัตโนมัติรอบ ' +
+          retryRound +
+          ' สำหรับ ' +
+          retryList.length +
+          ' กลุ่มที่ยังไม่ครบ...'
+      });
+      await new Promise((r) => setTimeout(r, 2500));
+      throwIfAborted(shouldAbort);
+
+      const retryWorkerCount = Math.max(1, Math.min(2, retryList.length));
+      const retryTabs = await scraperSession.ensureTabs(retryWorkerCount);
+      let retryIdx = 0;
+
+      const runRetryWorker = async (wIdx, initialTabId) => {
+        let curTabId = initialTabId;
+        while (!abortAllLogin && !shouldAbort() && retryIdx < retryList.length) {
+          const grp = retryList[retryIdx++];
+          const key = grp.id || grp.groupId;
+          // Use a fresh tab on retry round 2 if round 1 still struggled
+          if (retryRound >= 2 && curTabId) {
+            curTabId = await scraperSession.replaceDeadTab(curTabId);
+          }
+          const outcome = await runSingleGroupAttempt(
+            grp,
+            wIdx,
+            curTabId,
+            '(ลองซ้ำ ' + retryRound + ')'
+          );
+          curTabId = outcome.tabId;
+          if (outcome.ok) {
+            syncedCount++;
+            succeededGroupIds.add(key);
+            failedGroupsMap.delete(key);
+          } else {
+            failedGroupsMap.set(key, { group: grp, error: outcome.error });
+            if (outcome.isLoginWall) {
+              abortAllLogin = true;
+              firstError = outcome.error;
+              if (!shouldAbort()) {
+                await chrome.storage.local.set({ lastError: outcome.error });
+              }
+            }
+          }
+          await publishWorkerProgress(wIdx, '', true);
+          if (!shouldAbort() && retryIdx < retryList.length) {
+            await new Promise((r) => setTimeout(r, 800));
+          }
+        }
+      };
+
+      await Promise.all(
+        retryTabs.slice(0, retryWorkerCount).map((tId, idx) => runRetryWorker(idx, tId))
+      );
+    }
+
+    // Report only permanently failed groups (after automatic retries) so UI stays truthful without false alarms
+    for (const entry of failedGroupsMap.values()) {
+      await reportFailure(cfg, entry.group.groupId, entry.group.name, entry.error);
+    }
     throwIfAborted(shouldAbort);
 
     // Prioritize 100% of IN-WINDOW deep tasks first, plus up to 100/50 newest/highest-gap out-of-window repairs
@@ -4098,35 +4235,71 @@ async function executeScheduledSyncRun(myRunId, forceAll = false, targetGroupId 
 
     // Phase 2: Run up to configured number of separate background windows concurrently for deep comment & media extraction
     if (!abortAllLogin && !shouldAbort() && allDeepTasks.length > 0) {
+      syncStartedAtMs = Date.now();
       const deepRes = await runDeepCommentPool(cfg, allDeepTasks, scraperSession, shouldAbort, scraperWindowCount);
       totalInserted += deepRes.inserted;
       totalUpdated += deepRes.updated;
     }
 
     throwIfAborted(shouldAbort);
+    const remainingFailed = Array.from(failedGroupsMap.values());
+    const missingNames = remainingFailed
+      .map((f) => f.group.name)
+      .slice(0, 5)
+      .join(', ');
+    const moreMissingText =
+      remainingFailed.length > 5 ? ' และอีก ' + (remainingFailed.length - 5) + ' กลุ่ม' : '';
+    const summaryText =
+      remainingFailed.length > 0
+        ? 'ซิงค์สำเร็จ ' +
+          syncedCount +
+          '/' +
+          dueGroups.length +
+          ' กลุ่ม (' +
+          effectiveWindow.label +
+          ': +ใหม่ ' +
+          totalInserted +
+          ' / อัปเดต ' +
+          totalUpdated +
+          ') · ค้าง ' +
+          remainingFailed.length +
+          ' กลุ่ม: ' +
+          missingNames +
+          moreMissingText +
+          ' (ระบบจะลองดึงซ้ำรอบถัดไปอัตโนมัติ)'
+        : 'ซิงค์ครบ ' +
+          syncedCount +
+          '/' +
+          dueGroups.length +
+          ' กลุ่ม (' +
+          effectiveWindow.label +
+          ': +ใหม่ ' +
+          totalInserted +
+          ' / อัปเดต ' +
+          totalUpdated +
+          ')';
+
     await chrome.storage.local.set({
       syncState: 'idle',
       syncProgress: '',
       lastSyncAt: new Date().toISOString(),
-      lastSyncSummary:
-        'ซิงค์แล้ว ' +
-        syncedCount +
-        ' กลุ่ม (' +
-        effectiveWindow.label +
-        ': +ใหม่ ' +
-        totalInserted +
-        ' / อัปเดต ' +
-        totalUpdated +
-        ')',
-      lastError: syncedCount === 0 && firstError ? firstError : '',
+      lastSyncSummary: summaryText,
+      lastError:
+        syncedCount === 0 && firstError
+          ? firstError
+          : remainingFailed.length > 0 && abortAllLogin
+            ? firstError
+            : '',
       nextSyncAt: computeNextScheduledSyncAt(activeGroups, cfg.frequencyMinutes)
     });
     return {
-      ok: syncedCount > 0 || !firstError,
+      ok: syncedCount > 0 || remainingFailed.length === 0,
       syncedCount,
+      totalGroups: dueGroups.length,
+      failedCount: remainingFailed.length,
       inserted: totalInserted,
       updated: totalUpdated,
-      error: firstError || undefined
+      error: remainingFailed.length > 0 ? firstError || summaryText : undefined
     };
   } catch (err) {
     if (err && err.isSyncAborted) {
@@ -4787,7 +4960,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         sendResponse({
           ok: true,
-          version: '2.2.20',
+          version: '2.2.21',
           serverUrl: cfg.serverUrl || '',
           hasToken: Boolean(tokenStr),
           tokenTail,
@@ -4833,7 +5006,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.20
+  const contentJs = `// G-PLUS Facebook Group & Page DOM Extractor v2.2.21
 (function () {
   function hashId(str) {
     let h1 = 0xdeadbeef ^ str.length;
@@ -8695,7 +8868,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         timestampPrecision: ts.precision,
         hasUnexpandedComments: metrics.hasUnexpandedComments || commentCount > comments.length,
         metricsVerified: true,
-        deepSyncedVersion: isPostCmtComplete ? '2.2.20' : null,
+        deepSyncedVersion: isPostCmtComplete ? '2.2.21' : null,
         deepSyncedCommentCount: isPostCmtComplete ? commentCount : null,
         feedOrder: domIdx,
         isPinned,
@@ -8908,7 +9081,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     };
   }
 
-  window.__gplusVersion = '2.2.20';
+  window.__gplusVersion = '2.2.21';
   window.__gplusHoverHydrate = hoverHydrateMetadata;
   window.__gplusEnsureNewestFeedSort = ensureNewestFeedSort;
   window.__gplusExpandComments = expandComments;
@@ -8966,7 +9139,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>G-PLUS Collector v2.2.20</h1>
+  <h1>G-PLUS Collector v2.2.21</h1>
   <p>ดึงโพสต์ โพสต์ขาย คอมเมนต์ รูปภาพ สติกเกอร์ และคำตอบย่อยครบทุกกลุ่มและเพจ (ตั้งค่าจำนวนจอเบื้องหลังได้ 1-15 จอ · ปิดจอเดิมอัตโนมัติ · ตรวจสอบความครบอัตโนมัติ)</p>
 
   <label>G-PLUS Server URL</label>
@@ -9025,7 +9198,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     <button id="syncAllBtn" class="secondary">ซิงค์ทุกกลุ่มที่เปิดใช้งาน</button>
   </div>
 
-  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.20</div>
+  <div id="status" class="status">พร้อมเชื่อมต่อระบบ G-PLUS v2.2.21</div>
   <div id="meta" class="meta"></div>
   <script src="popup.js"></script>
 </body>
@@ -9046,7 +9219,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const parts = [];
     const wCount = Math.max(1, Math.min(15, Math.round(Number(cfg.scraperWindowCount) || ${defaultWindowCount})));
     const fMin = Number(cfg.frequencyMinutes) || 15;
-    parts.push('v2.2.20 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน (ทุก ' + fMin + ' นาที)' : 'ปิด'));
+    parts.push('v2.2.21 · ' + wCount + ' จอ · Auto-Sync: ' + (cfg.autoEnabled !== false ? 'เปิดทำงาน (ทุก ' + fMin + ' นาที)' : 'ปิด'));
     if (cfg.lastSyncAt) {
       parts.push('ล่าสุด: ' + new Date(cfg.lastSyncAt).toLocaleString('th-TH'));
     }
@@ -9164,7 +9337,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 `;
 
-  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.20)
+  const bridgeJs = `// G-PLUS Web App <-> Extension Command Bridge (v2.2.21)
 (function () {
   if (
     window.location.hostname === 'aistudio.google.com' &&
@@ -9288,7 +9461,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (!chrome.runtime.lastError && diag && diag.ok) {
             emitBridgePayload({
               connected: true,
-              version: diag.version || '2.2.20',
+              version: diag.version || '2.2.21',
               serverUrl: diag.serverUrl || null,
               hasToken: Boolean(diag.hasToken),
               tokenTail: diag.tokenTail || null,
@@ -9332,7 +9505,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             .then((state) => {
               emitBridgePayload({
                 connected: true,
-                version: '2.2.20',
+                version: '2.2.21',
                 serverUrl: state.serverUrl || null,
                 syncState: state.syncState || 'idle',
                 syncProgress: state.syncProgress || '',
@@ -9645,19 +9818,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'manifest.json',
       language: 'json',
-      description: 'Manifest V3 permission and content-script configuration (v2.2.20)',
+      description: 'Manifest V3 permission and content-script configuration (v2.2.21)',
       content: manifestJson,
     },
     {
       filename: 'background.js',
       language: 'javascript',
-      description: 'Auto-Sync v2.2.20 with protected manual comment-only metadata, isolated parallel windows, post/comment completeness audits, and configurable 1-15 concurrent windows',
+      description: 'Auto-Sync v2.2.21 with protected manual comment-only metadata, isolated parallel windows, post/comment completeness audits, and configurable 1-15 concurrent windows',
       content: backgroundJs,
     },
     {
       filename: 'content.js',
       language: 'javascript',
-      description: 'v2.2.20 Facebook DOM extractor with private-group post fix, unhydrated nested reply capture, portal menu reuse cooldown, and completeness verification',
+      description: 'v2.2.21 Facebook DOM extractor with private-group post fix, unhydrated nested reply capture, portal menu reuse cooldown, and completeness verification',
       content: contentJs,
     },
     {
@@ -9675,7 +9848,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     {
       filename: 'bridge.js',
       language: 'javascript',
-      description: 'Web-to-Extension command bridge forwarding active filters, window count, parallel manual comment status & automatic token synchronization (v2.2.20)',
+      description: 'Web-to-Extension command bridge forwarding active filters, window count, parallel manual comment status & automatic token synchronization (v2.2.21)',
       content: bridgeJs,
     },
   ];

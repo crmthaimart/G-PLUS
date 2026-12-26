@@ -408,7 +408,7 @@ function computePostCompleteness(post: Pick<FbPost, 'engagementMetrics' | 'comme
   if (expected === 0 && captured === 0) {
     return 'complete';
   }
-  if (captured >= expected && post.deepSyncedVersion === '2.2.20') {
+  if (captured >= expected && post.deepSyncedVersion === '2.2.21') {
     return 'complete';
   }
   return 'unverified';
@@ -1000,7 +1000,7 @@ async function processIngestedBatch(
       if (postExpectedCmts > postCapturedCmts || existing.hasUnexpandedComments) {
         const syncedCnt = typeof existing.deepSyncedCommentCount === 'number' ? existing.deepSyncedCommentCount : -1;
         // Clear stale deepSyncedVersion whenever new comments arrive beyond deepSyncedCommentCount or on older versions
-        if (existing.deepSyncedVersion !== '2.2.20' || postExpectedCmts > syncedCnt || existing.hasUnexpandedComments) {
+        if (existing.deepSyncedVersion !== '2.2.21' || postExpectedCmts > syncedCnt || existing.hasUnexpandedComments) {
           existing.deepSyncedVersion = null;
         }
       }
@@ -2296,16 +2296,24 @@ app.patch('/api/posts/:id/watchlist', requireAnyEdit(['dashboard', 'watchlist'])
 app.post('/api/watchlist/force-check', requireAnyView(['dashboard', 'watchlist']), asyncHandler(async (req, res) => {
   const db = loadDb();
   const targetPostId = typeof req.body?.postId === 'string' ? req.body.postId.trim() : '';
+  const requestedAt = new Date().toISOString();
   let queuedCount = 0;
   for (const post of db.posts) {
     if (!post.isWatchlisted) continue;
     if (targetPostId && post.id !== targetPostId && post.postId !== targetPostId) continue;
     post.watchLastCheckedAt = null;
+    if (targetPostId && post.postUrl && /^https?:\/\//i.test(post.postUrl)) {
+      post.manualSyncRequestedAt = requestedAt;
+    }
     queuedCount++;
+  }
+  if (!targetPostId && queuedCount > 0) {
+    db.settings.watchlistForceRequestedAt = requestedAt;
   }
   await saveDbAsync(db);
   res.json({
     queuedCount,
+    requestedAt,
     scraperWindowCount: db.settings.scraperWindowCount ?? 3,
     targetPostId: targetPostId || undefined,
   });
@@ -2510,6 +2518,7 @@ app.post('/api/groups/:id/trigger', requirePermission('groups', 'view'), asyncHa
   res.json({
     group,
     queued: true,
+    requestedAt: now,
     syncWindow,
     scraperWindowCount: db.settings.scraperWindowCount ?? 3,
   });
@@ -2912,8 +2921,38 @@ app.get('/api/extension/status', requireAuth, (req, res) => {
     : '';
   const tokenTail = token ? token.slice(-4) : '';
   const latestRun = db.ingestionRuns[0] ?? null;
+  const nowMs = Date.now();
+  const maxGroupQueueAgeMs = 6 * 60 * 60 * 1000;
+  const maxPostQueueAgeMs = 24 * 60 * 60 * 1000;
+  const pendingGroupSyncs = db.groups
+    .filter((g) => {
+      if (g.status !== 'active' || !g.forceSyncRequestedAt) return false;
+      const reqMs = Date.parse(g.forceSyncRequestedAt);
+      if (!Number.isFinite(reqMs) || nowMs - reqMs > maxGroupQueueAgeMs) return false;
+      const lastMs = g.lastScrapedAt ? Date.parse(g.lastScrapedAt) : 0;
+      return !lastMs || Number.isNaN(lastMs) || reqMs > lastMs;
+    })
+    .map((g) => ({
+      id: g.id,
+      groupId: g.groupId,
+      name: g.name,
+      requestedAt: g.forceSyncRequestedAt as string,
+    }));
+  const pendingPostSyncs = db.posts
+    .filter((p) => {
+      if (!p.manualSyncRequestedAt || !p.postUrl || !/^https?:\/\//i.test(p.postUrl)) return false;
+      const reqMs = Date.parse(p.manualSyncRequestedAt);
+      return Number.isFinite(reqMs) && nowMs - reqMs <= maxPostQueueAgeMs;
+    })
+    .sort((a, b) => Date.parse(b.manualSyncRequestedAt || '') - Date.parse(a.manualSyncRequestedAt || ''))
+    .slice(0, 10)
+    .map((p) => ({
+      postId: p.postId,
+      groupName: p.groupName,
+      requestedAt: p.manualSyncRequestedAt as string,
+    }));
   res.json({
-    expectedVersion: '2.2.20',
+    expectedVersion: '2.2.21',
     minCompatibleVersion: '2.1.0',
     serverOrigin: origin,
     tokenFingerprint,
@@ -2922,6 +2961,11 @@ app.get('/api/extension/status', requireAuth, (req, res) => {
     latestRunAt: latestRun?.createdAt ?? null,
     latestRunStatus: latestRun?.status ?? null,
     latestRunError: latestRun?.errorMessage ?? null,
+    syncAllRequestedAt: db.settings.syncAllRequestedAt ?? null,
+    activeSyncWindow: db.settings.activeSyncWindow ?? null,
+    watchlistForceRequestedAt: db.settings.watchlistForceRequestedAt ?? null,
+    pendingGroupSyncs,
+    pendingPostSyncs,
   });
 });
 
@@ -2930,7 +2974,7 @@ app.options('/api/extension/verify', extensionCors);
 app.get('/api/extension/verify', extensionCors, requireExtensionToken, (_req, res) => {
   res.json({
     ok: true,
-    version: '2.2.20',
+    version: '2.2.21',
     serverTime: new Date().toISOString(),
   });
 });
@@ -2965,6 +3009,7 @@ app.get('/api/extension/groups', extensionCors, requireExtensionToken, (_req, re
       historyDays: db.settings.historyDays ?? 15,
       scraperWindowCount: db.settings.scraperWindowCount ?? 3,
       syncAllRequestedAt: db.settings.syncAllRequestedAt ?? null,
+      watchlistForceRequestedAt: db.settings.watchlistForceRequestedAt ?? null,
       activeSyncWindow: db.settings.activeSyncWindow ?? null,
     },
   });

@@ -294,6 +294,7 @@ export interface PipelineSettings {
   scraperWindowCount?: number;
   extensionToken: string;
   syncAllRequestedAt?: string | null;
+  watchlistForceRequestedAt?: string | null;
   activeSyncWindow?: ActiveSyncWindow | null;
 }
 

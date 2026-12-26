@@ -367,8 +367,8 @@ export function deleteGroup(id: string): Promise<{ ok: boolean }> {
 export function triggerGroupSync(
   id: string,
   filter?: SyncRangeFilter
-): Promise<{ group: FbGroup; queued?: boolean; syncWindow?: ActiveSyncWindow; scraperWindowCount?: number }> {
-  return apiRequest<{ group: FbGroup; queued?: boolean; syncWindow?: ActiveSyncWindow; scraperWindowCount?: number }>(
+): Promise<{ group: FbGroup; queued?: boolean; requestedAt?: string; syncWindow?: ActiveSyncWindow; scraperWindowCount?: number }> {
+  return apiRequest<{ group: FbGroup; queued?: boolean; requestedAt?: string; syncWindow?: ActiveSyncWindow; scraperWindowCount?: number }>(
     `/api/groups/${encodeURIComponent(id)}/trigger`,
     {
       method: 'POST',
@@ -495,6 +495,20 @@ export interface ExtensionStatusResponse {
   latestRunAt: string | null;
   latestRunStatus: 'success' | 'failed' | null;
   latestRunError: string | null;
+  syncAllRequestedAt?: string | null;
+  activeSyncWindow?: ActiveSyncWindow | null;
+  watchlistForceRequestedAt?: string | null;
+  pendingGroupSyncs?: Array<{
+    id: string;
+    groupId: string;
+    name: string;
+    requestedAt: string;
+  }>;
+  pendingPostSyncs?: Array<{
+    postId: string;
+    groupName: string;
+    requestedAt: string;
+  }>;
 }
 
 export function fetchExtensionStatus(): Promise<ExtensionStatusResponse> {
@@ -713,11 +727,13 @@ export function forceWatchlistCheck(postId?: string): Promise<{
   queuedCount: number;
   scraperWindowCount: number;
   targetPostId?: string;
+  requestedAt?: string;
 }> {
   return apiRequest<{
     queuedCount: number;
     scraperWindowCount: number;
     targetPostId?: string;
+    requestedAt?: string;
   }>('/api/watchlist/force-check', {
     method: 'POST',
     body: JSON.stringify(postId ? { postId } : {}),
@@ -730,6 +746,7 @@ export function triggerSinglePostSync(postIdOrDbId: string): Promise<{
   postId: string;
   groupName: string;
   postUrl: string;
+  requestedAt?: string;
   scraperWindowCount: number;
 }> {
   return apiRequest<{
