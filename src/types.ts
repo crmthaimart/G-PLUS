@@ -321,6 +321,7 @@ export interface SyncRequest {
   autoApproved?: boolean;
   reviewedByName?: string | null;
   reviewedAt?: string | null;
+  dispatchedAt?: string | null;
   rejectReason?: string | null;
   completedAt?: string | null;
   note?: string | null;

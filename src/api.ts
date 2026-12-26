@@ -850,8 +850,38 @@ export function rejectSyncRequest(id: string, reason?: string): Promise<{
   });
 }
 
-export function deleteSyncRequest(id: string): Promise<{ ok: boolean }> {
-  return apiRequest(`/api/sync-requests/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
+export function markSyncRequestsDispatched(payload: {
+  requestId?: string;
+  type?: 'all' | 'group' | 'watchlist' | 'post';
+  groupId?: string;
+  postId?: string;
+}): Promise<{ ok: boolean; updatedCount: number; dispatchedAt: string }> {
+  return apiRequest('/api/sync-requests/mark-dispatched', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteSyncRequest(id: string): Promise<{ ok: boolean; deletedId?: string }> {
+  const encoded = encodeURIComponent(id);
+  try {
+    return await apiRequest<{ ok: boolean; deletedId?: string }>(`/api/sync-requests/${encoded}`, {
+      method: 'DELETE',
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (/405|501|Method Not Allowed|Failed to fetch/i.test(msg)) {
+      return apiRequest<{ ok: boolean; deletedId?: string }>(`/api/sync-requests/${encoded}/delete`, {
+        method: 'POST',
+      });
+    }
+    throw err;
+  }
+}
+
+export function clearSyncRequests(scope: 'finished' | 'all' = 'finished'): Promise<{ ok: boolean; deletedCount: number }> {
+  return apiRequest('/api/sync-requests/clear', {
+    method: 'POST',
+    body: JSON.stringify({ scope }),
   });
 }

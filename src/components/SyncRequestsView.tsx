@@ -12,6 +12,7 @@ import {
 import {
   approveAllSyncRequests,
   approveSyncRequest,
+  clearSyncRequests,
   deleteSyncRequest,
   dispatchSyncRequest,
   fetchSyncRequests,
@@ -89,6 +90,8 @@ export function SyncRequestsView({
   const [approvingAll, setApprovingAll] = useState(false);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const [notice, setNotice] = useState<{ type: 'info' | 'error'; message: string } | null>(null);
 
   const loadRequests = useCallback(
@@ -125,7 +128,7 @@ export function SyncRequestsView({
   }, [syncCompletedTick, requestTick, loadRequests]);
 
   useEffect(() => {
-    const timer = window.setInterval(() => void loadRequests(true), 12000);
+    const timer = window.setInterval(() => void loadRequests(true), 4000);
     return () => window.clearInterval(timer);
   }, [loadRequests]);
 
@@ -275,8 +278,15 @@ export function SyncRequestsView({
 
   const handleDelete = async (id: string) => {
     setBusyId(id);
+    setNotice(null);
     try {
       await deleteSyncRequest(id);
+      setRequests((prev) => {
+        const next = prev.filter((r) => r.id !== id);
+        onPendingCountChange?.(next.filter((r) => r.status === 'pending').length);
+        return next;
+      });
+      setNotice({ type: 'info', message: 'ลบคำขอเรียบร้อยแล้ว' });
       await loadRequests(true);
     } catch (err) {
       setNotice({
@@ -285,6 +295,30 @@ export function SyncRequestsView({
       });
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleClear = async (scope: 'finished' | 'all') => {
+    setClearing(true);
+    setNotice(null);
+    try {
+      const res = await clearSyncRequests(scope);
+      setConfirmClearAll(false);
+      setNotice({
+        type: 'info',
+        message:
+          res.deletedCount > 0
+            ? `ลบรายการคำขอแล้ว ${res.deletedCount} รายการ`
+            : 'ไม่มีรายการคำขอที่ต้องลบในหมวดนี้',
+      });
+      await loadRequests(true);
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'ล้างรายการคำขอไม่สำเร็จ',
+      });
+    } finally {
+      setClearing(false);
     }
   };
 
@@ -451,9 +485,42 @@ export function SyncRequestsView({
               {canApprove ? 'รายการคำขอดึงข้อมูลจากผู้ใช้งาน' : 'ประวัติคำขอดึงข้อมูลของคุณ'}
             </h3>
           </div>
-          <span className="text-xs text-slate-500 font-mono tabular-nums">
-            {filteredRequests.length} รายการ
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {canApprove && requests.length > 0 && (
+              confirmClearAll ? (
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={clearing}
+                    onClick={() => void handleClear('all')}
+                    className="px-2.5 py-1 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-md cursor-pointer disabled:opacity-60"
+                  >
+                    {clearing ? 'กำลังลบ...' : 'ยืนยันล้างทั้งหมด'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAll(false)}
+                    className="px-2 py-1 text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    ยกเลิก
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={clearing}
+                  onClick={() => setConfirmClearAll(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-md cursor-pointer disabled:opacity-60"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>ล้างทั้งหมด</span>
+                </button>
+              )
+            )}
+            <span className="text-xs text-slate-500 font-mono tabular-nums">
+              {filteredRequests.length} รายการ
+            </span>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -512,14 +579,19 @@ export function SyncRequestsView({
                             className={`w-3 h-3 ${item.status === 'approved' ? 'animate-spin' : ''}`}
                           />
                           <span>
-                            {item.status === 'approved' && item.autoApproved
-                              ? 'อนุมัติอัตโนมัติ (รอดึง)'
+                            {item.status === 'approved'
+                              ? item.dispatchedAt
+                                ? 'กำลังดึงข้อมูล...'
+                                : item.autoApproved
+                                  ? 'อนุมัติอัตโนมัติ (รอส่งเข้า Extension)'
+                                  : meta.label
                               : meta.label}
                           </span>
                         </span>
                         {item.reviewedByName && (
                           <div className="text-[11px] text-slate-400 mt-1">
                             โดย {item.reviewedByName}
+                            {item.status === 'approved' && item.dispatchedAt ? ' · ส่งเข้า Extension แล้ว' : ''}
                           </div>
                         )}
                         {item.completedAt && (
@@ -563,7 +635,7 @@ export function SyncRequestsView({
                                 </button>
                               </div>
                             ) : (
-                              <div className="inline-flex items-center gap-2">
+                              <div className="inline-flex items-center gap-1.5 justify-end">
                                 <button
                                   type="button"
                                   disabled={isBusy}
@@ -585,27 +657,44 @@ export function SyncRequestsView({
                                   <XCircle className="w-3.5 h-3.5" />
                                   <span>ปฏิเสธ</span>
                                 </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleDelete(item.id)}
+                                  title="ลบคำขอนี้"
+                                  aria-label="ลบคำขอนี้"
+                                  className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
                               </div>
                             )
                           ) : (
                             <div className="inline-flex items-center gap-1.5 justify-end">
                               {item.status === 'approved' && (
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleDispatchNow(item)}
-                                  title="ส่งคำสั่งให้ Chrome Extension ดึงข้อมูลทันที"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer disabled:opacity-60"
-                                >
-                                  <Play className="w-3 h-3" />
-                                  <span>{isBusy ? 'กำลังส่ง...' : 'ดึงทันที'}</span>
-                                </button>
+                                item.dispatchedAt && extensionRunning ? (
+                                  <span className="text-[11px] font-medium text-blue-700 px-2 py-1">
+                                    กำลังทำงานอัตโนมัติ
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleDispatchNow(item)}
+                                    title="ส่งคำสั่งให้ Chrome Extension ดึงข้อมูลซ้ำอีกครั้ง"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg cursor-pointer disabled:opacity-60"
+                                  >
+                                    <Play className="w-3 h-3" />
+                                    <span>{isBusy ? 'กำลังส่ง...' : 'ดึงซ้ำ'}</span>
+                                  </button>
+                                )
                               )}
                               <button
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() => void handleDelete(item.id)}
-                                title="ลบประวัติคำขอนี้"
+                                title="ลบคำขอนี้"
+                                aria-label="ลบคำขอนี้"
                                 className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer disabled:opacity-50"
                               >
                                 <Trash2 className="w-4 h-4" />

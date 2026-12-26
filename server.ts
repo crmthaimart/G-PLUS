@@ -1160,6 +1160,7 @@ async function processIngestedBatch(
   }
 
   // Auto-mark matching approved Sync Requests as completed once data arrives
+  let completedAnySyncRequest = false;
   if (Array.isArray(db.syncRequests) && db.syncRequests.length > 0) {
     const completedAtIso = new Date().toISOString();
     const ingestedPostIds = new Set(
@@ -1173,13 +1174,16 @@ async function processIngestedBatch(
         if (sReq.groupId === targetGroup.groupId || sReq.groupDbId === targetGroup.id) {
           sReq.status = 'completed';
           sReq.completedAt = completedAtIso;
+          completedAnySyncRequest = true;
         }
       } else if (sReq.type === 'post' && sReq.postId && ingestedPostIds.has(sReq.postId)) {
         sReq.status = 'completed';
         sReq.completedAt = completedAtIso;
+        completedAnySyncRequest = true;
       } else if (sReq.type === 'watchlist' && processedPosts.some((p) => p.isWatchlisted)) {
         sReq.status = 'completed';
         sReq.completedAt = completedAtIso;
+        completedAnySyncRequest = true;
       } else if (sReq.type === 'all' && !skipGroupScrapedTimestamp && activeGroupsList.length > 0 && Number.isFinite(refMs)) {
         const allSyncedAfter = activeGroupsList.every((g) => {
           const lm = g.lastScrapedAt ? Date.parse(g.lastScrapedAt) : 0;
@@ -1188,9 +1192,13 @@ async function processIngestedBatch(
         if (allSyncedAfter) {
           sReq.status = 'completed';
           sReq.completedAt = completedAtIso;
+          completedAnySyncRequest = true;
         }
       }
     }
+  }
+  if (completedAnySyncRequest) {
+    broadcastSyncQueueEvent({ type: 'updated', requestedAt: new Date().toISOString() });
   }
 
   db.ingestionRuns.unshift({
@@ -2466,6 +2474,76 @@ function createOrQueueViewerSyncRequest(
   return { request: reqItem, autoApproved: autoApprove, queuedCount };
 }
 
+const syncQueueStreamClients = new Set<express.Response>();
+
+function broadcastSyncQueueEvent(event: {
+  type: 'auto_approved' | 'approved' | 'dispatched' | 'updated';
+  requestedAt: string;
+  request?: SyncRequest;
+}) {
+  if (syncQueueStreamClients.size === 0) return;
+  const payload = `event: sync_queue\ndata: ${JSON.stringify(event)}\n\n`;
+  for (const client of syncQueueStreamClients) {
+    try {
+      client.write(payload);
+    } catch {
+      syncQueueStreamClients.delete(client);
+    }
+  }
+}
+
+app.get('/api/sync-requests/stream', requirePermission('sync_requests', 'edit'), (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+  res.write(': connected\n\n');
+  syncQueueStreamClients.add(res);
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(heartbeat);
+      syncQueueStreamClients.delete(res);
+    }
+  }, 20000);
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    syncQueueStreamClients.delete(res);
+  });
+});
+
+app.post('/api/sync-requests/mark-dispatched', requirePermission('sync_requests', 'edit'), asyncHandler(async (req, res) => {
+  const db = loadDb();
+  const list = ensureSyncRequestsList(db);
+  const nowIso = new Date().toISOString();
+  const targetId = typeof req.body?.requestId === 'string' ? req.body.requestId.trim() : '';
+  const targetType = typeof req.body?.type === 'string' ? req.body.type.trim() : '';
+  const targetGroupId = typeof req.body?.groupId === 'string' ? req.body.groupId.trim() : '';
+  const targetPostId = typeof req.body?.postId === 'string' ? req.body.postId.trim() : '';
+  let updatedCount = 0;
+
+  for (const sReq of list) {
+    if (sReq.status !== 'approved') continue;
+    let matched = false;
+    if (targetId && sReq.id === targetId) matched = true;
+    else if (targetType === 'all' && sReq.type === 'all') matched = true;
+    else if (targetType === 'group' && sReq.type === 'group' && (!targetGroupId || sReq.groupId === targetGroupId)) matched = true;
+    else if (targetType === 'post' && sReq.type === 'post' && (!targetPostId || sReq.postId === targetPostId)) matched = true;
+    else if (targetType === 'watchlist' && sReq.type === 'watchlist') matched = true;
+    if (matched) {
+      sReq.dispatchedAt = nowIso;
+      updatedCount++;
+    }
+  }
+  if (updatedCount > 0) {
+    await saveDbAsync(db);
+    broadcastSyncQueueEvent({ type: 'dispatched', requestedAt: nowIso });
+  }
+  res.json({ ok: true, updatedCount, dispatchedAt: nowIso });
+}));
+
 app.get('/api/sync-requests/count', requirePermission('sync_requests', 'view'), (req: AuthenticatedRequest, res) => {
   const db = loadDb();
   const list = Array.isArray(db.syncRequests) ? db.syncRequests : [];
@@ -2514,6 +2592,13 @@ app.patch('/api/sync-requests/settings', requirePermission('sync_requests', 'edi
       autoApprovedPendingCount++;
     }
     await saveDbAsync(db);
+    if (autoApprovedPendingCount > 0) {
+      broadcastSyncQueueEvent({
+        type: 'auto_approved',
+        requestedAt: nowIso,
+        request: approvedRequests.length === 1 ? approvedRequests[0] : undefined,
+      });
+    }
     res.json({
       ok: true,
       autoApproveEnabled: enabled,
@@ -2550,6 +2635,13 @@ app.post('/api/sync-requests/approve-all', requirePermission('sync_requests', 'e
     approvedCount++;
   }
   await saveDbAsync(db);
+  if (approvedCount > 0) {
+    broadcastSyncQueueEvent({
+      type: 'approved',
+      requestedAt: nowIso,
+      request: approvedRequests.length === 1 ? approvedRequests[0] : undefined,
+    });
+  }
   res.json({
     ok: true,
     approvedCount,
@@ -2577,6 +2669,7 @@ app.post('/api/sync-requests/:id/approve', requirePermission('sync_requests', 'e
   sReq.reviewedAt = nowIso;
   const { queuedCount } = enqueueSyncRequestTarget(db, sReq, nowIso);
   await saveDbAsync(db);
+  broadcastSyncQueueEvent({ type: 'approved', requestedAt: nowIso, request: sReq });
   res.json({ ok: true, request: sReq, queuedCount, requestedAt: nowIso });
 }));
 
@@ -2593,8 +2686,10 @@ app.post('/api/sync-requests/:id/dispatch', requirePermission('sync_requests', '
     return;
   }
   const nowIso = new Date().toISOString();
+  sReq.dispatchedAt = null;
   const { queuedCount } = enqueueSyncRequestTarget(db, sReq, nowIso);
   await saveDbAsync(db);
+  broadcastSyncQueueEvent({ type: 'approved', requestedAt: nowIso, request: sReq });
   res.json({ ok: true, request: sReq, queuedCount, requestedAt: nowIso });
 }));
 
@@ -2619,17 +2714,83 @@ app.post('/api/sync-requests/:id/reject', requirePermission('sync_requests', 'ed
   res.json({ ok: true, request: sReq });
 }));
 
-app.delete('/api/sync-requests/:id', requirePermission('sync_requests', 'edit'), asyncHandler(async (req, res) => {
+function clearQueuedFlagsIfUnused(db: ReturnType<typeof loadDb>, removed: SyncRequest, remaining: SyncRequest[]) {
+  if (removed.status !== 'approved') return;
+  const hasOtherApproved = (pred: (r: SyncRequest) => boolean) =>
+    remaining.some((r) => r.status === 'approved' && pred(r));
+
+  if (removed.type === 'all') {
+    if (!hasOtherApproved((r) => r.type === 'all')) {
+      db.settings.syncAllRequestedAt = null;
+      db.settings.activeSyncWindow = null;
+      for (const grp of db.groups) {
+        if (grp.status !== 'active') continue;
+        if (!hasOtherApproved((r) => r.type === 'group' && (r.groupId === grp.groupId || r.groupDbId === grp.id))) {
+          grp.forceSyncRequestedAt = null;
+        }
+      }
+    }
+  } else if (removed.type === 'group') {
+    const grp = db.groups.find(
+      (g) => (removed.groupDbId && g.id === removed.groupDbId) || (removed.groupId && g.groupId === removed.groupId)
+    );
+    if (
+      grp &&
+      !hasOtherApproved((r) => r.type === 'all' || (r.type === 'group' && (r.groupId === grp.groupId || r.groupDbId === grp.id)))
+    ) {
+      grp.forceSyncRequestedAt = null;
+    }
+  } else if (removed.type === 'watchlist') {
+    if (!removed.postId && !hasOtherApproved((r) => r.type === 'watchlist' && !r.postId)) {
+      db.settings.watchlistForceRequestedAt = null;
+    }
+  } else if (removed.type === 'post' && removed.postId) {
+    if (!hasOtherApproved((r) => (r.type === 'post' || r.type === 'watchlist') && r.postId === removed.postId)) {
+      const post = db.posts.find((p) => p.postId === removed.postId || (removed.postDbId && p.id === removed.postDbId));
+      if (post) {
+        post.manualSyncRequestedAt = null;
+      }
+    }
+  }
+}
+
+async function handleDeleteSyncRequestById(req: express.Request, res: express.Response) {
   const db = loadDb();
   const list = ensureSyncRequestsList(db);
-  const idx = list.findIndex((r) => r.id === req.params.id);
+  const targetId = String(req.params.id || '').trim();
+  const idx = list.findIndex((r) => r.id === targetId);
   if (idx === -1) {
     res.status(404).json({ error: 'ไม่พบคำขอที่ต้องการลบ' });
     return;
   }
-  list.splice(idx, 1);
+  const [removed] = list.splice(idx, 1);
+  clearQueuedFlagsIfUnused(db, removed, list);
   await saveDbAsync(db);
-  res.json({ ok: true });
+  broadcastSyncQueueEvent({ type: 'updated', requestedAt: new Date().toISOString() });
+  res.json({ ok: true, deletedId: removed.id });
+}
+
+app.delete('/api/sync-requests/:id', requirePermission('sync_requests', 'edit'), asyncHandler(handleDeleteSyncRequestById));
+app.post('/api/sync-requests/:id/delete', requirePermission('sync_requests', 'edit'), asyncHandler(handleDeleteSyncRequestById));
+
+app.post('/api/sync-requests/clear', requirePermission('sync_requests', 'edit'), asyncHandler(async (req, res) => {
+  const db = loadDb();
+  const list = ensureSyncRequestsList(db);
+  const scope = req.body?.scope === 'all' ? 'all' : 'finished';
+  const before = list.length;
+  if (scope === 'all') {
+    const approvedRemoved = list.filter((r) => r.status === 'approved');
+    db.syncRequests = [];
+    for (const removed of approvedRemoved) {
+      clearQueuedFlagsIfUnused(db, removed, []);
+    }
+  } else {
+    db.syncRequests = list.filter((r) => r.status === 'pending' || r.status === 'approved');
+  }
+  const deletedCount = before - db.syncRequests.length;
+  await saveDbAsync(db);
+  broadcastSyncQueueEvent({ type: 'updated', requestedAt: new Date().toISOString() });
+  res.json({ ok: true, deletedCount });
 }));
 
 app.post('/api/watchlist/force-check', requireAnyView(['dashboard', 'watchlist']), asyncHandler(async (req: AuthenticatedRequest, res) => {
@@ -2661,6 +2822,11 @@ app.post('/api/watchlist/force-check', requireAnyView(['dashboard', 'watchlist']
       requestedAt
     );
     await saveDbAsync(db);
+    broadcastSyncQueueEvent({
+      type: result.autoApproved ? 'auto_approved' : 'updated',
+      requestedAt,
+      request: result.autoApproved ? result.request : undefined,
+    });
     res.json({
       queuedCount: result.autoApproved ? result.queuedCount : 0,
       requestedAt,
@@ -2725,6 +2891,11 @@ app.post('/api/posts/:id/sync', requireAnyView(['dashboard', 'watchlist']), asyn
       requestedAt
     );
     await saveDbAsync(db);
+    broadcastSyncQueueEvent({
+      type: result.autoApproved ? 'auto_approved' : 'updated',
+      requestedAt,
+      request: result.autoApproved ? result.request : undefined,
+    });
     res.json({
       ok: true,
       id: post.id,
@@ -2914,6 +3085,11 @@ app.post('/api/groups/trigger-all', requireAnyView(['groups', 'dashboard', 'exte
       now
     );
     await saveDbAsync(db);
+    broadcastSyncQueueEvent({
+      type: result.autoApproved ? 'auto_approved' : 'updated',
+      requestedAt: now,
+      request: result.autoApproved ? result.request : undefined,
+    });
     res.json({
       queuedCount: result.autoApproved ? result.queuedCount : matchingGroups.length,
       requestedAt: now,
@@ -2978,6 +3154,11 @@ app.post('/api/groups/:id/trigger', requirePermission('groups', 'view'), asyncHa
       now
     );
     await saveDbAsync(db);
+    broadcastSyncQueueEvent({
+      type: result.autoApproved ? 'auto_approved' : 'updated',
+      requestedAt: now,
+      request: result.autoApproved ? result.request : undefined,
+    });
     res.json({
       group,
       queued: result.autoApproved,

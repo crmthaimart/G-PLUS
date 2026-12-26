@@ -4,6 +4,8 @@ import {
   fetchExtensionConfig,
   fetchExtensionStatus,
   forceWatchlistCheck,
+  getAuthToken,
+  markSyncRequestsDispatched,
   triggerAllGroupsSync,
   triggerGroupSync,
   triggerSinglePostSync,
@@ -933,6 +935,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
 
       if (cmdRes.delivered && cmdRes.ok) {
         dispatchRetryStateRef.current.set(`syncAll:${stamp}`, { lastTryMs: Date.now(), retries: 0 });
+        void markSyncRequestsDispatched({ requestId: reqItem.id }).catch(() => {});
         setRequestTick((t) => t + 1);
         setActionNotice({
           type: 'info',
@@ -1059,6 +1062,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
             scraperWindowCount: 1,
           });
           if (cmdRes.delivered && cmdRes.ok) {
+            void markSyncRequestsDispatched({ type: 'post', postId: pItem.postId }).catch(() => {});
             setRequestTick((t) => t + 1);
             setActionNotice({
               type: 'info',
@@ -1108,6 +1112,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
               scraperWindowCount: usedWindowCount,
             });
             if (cmdRes.delivered && cmdRes.ok) {
+              void markSyncRequestsDispatched({ type: 'all' }).catch(() => {});
               setRequestTick((t) => t + 1);
               setActionNotice({
                 type: 'info',
@@ -1152,6 +1157,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
               scraperWindowCount: usedWindowCount,
             });
             if (cmdRes.delivered && cmdRes.ok) {
+              void markSyncRequestsDispatched({ type: 'group', groupId: g.groupId }).catch(() => {});
               setRequestTick((t) => t + 1);
               setActionNotice({
                 type: 'info',
@@ -1174,6 +1180,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
             scraperWindowCount: usedWindowCount,
           });
           if (cmdRes.delivered && cmdRes.ok) {
+            void markSyncRequestsDispatched({ type: 'all' }).catch(() => {});
             setRequestTick((t) => t + 1);
             setActionNotice({
               type: 'info',
@@ -1204,6 +1211,7 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
               scraperWindowCount: usedWindowCount,
             });
             if (cmdRes.delivered && cmdRes.ok) {
+              void markSyncRequestsDispatched({ type: 'watchlist' }).catch(() => {});
               setRequestTick((t) => t + 1);
               setActionNotice({
                 type: 'info',
@@ -1229,16 +1237,90 @@ export function useExtensionSync(options?: { canSyncConfig?: boolean; enabled?: 
     remotePollTriggerRef.current = (opts) => {
       void pollRemoteQueue(opts);
     };
-    const timer = window.setInterval(() => void pollRemoteQueue(), 10000);
+    const timer = window.setInterval(() => void pollRemoteQueue(), 3000);
     const onFocus = () => void pollRemoteQueue();
     const onVisible = () => {
       if (document.visibilityState === 'visible') void pollRemoteQueue();
     };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisible);
-    const initTimer = window.setTimeout(() => void pollRemoteQueue(), 350);
+    const initTimer = window.setTimeout(() => void pollRemoteQueue(), 250);
+
+    // Real-time SSE stream for instant (<0.5s) Auto-Approve dispatch on Admin browser
+    let streamDisposed = false;
+    let streamAbort: AbortController | null = null;
+    let reconnectTimer: number | null = null;
+    const connectStream = async () => {
+      if (streamDisposed) return;
+      const token = getAuthToken();
+      if (!token) return;
+      streamAbort = new AbortController();
+      try {
+        const res = await fetch('/api/sync-requests/stream', {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
+          signal: streamAbort.signal,
+        });
+        if (!res.ok || !res.body) {
+          throw new Error(`stream_${res.status}`);
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (!streamDisposed) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const chunks = buffer.split('\n\n');
+          buffer = chunks.pop() || '';
+          for (const chunk of chunks) {
+            const dataLine = chunk
+              .split('\n')
+              .find((l) => l.startsWith('data:'));
+            if (!dataLine) continue;
+            try {
+              const evt = JSON.parse(dataLine.slice(5).trim()) as {
+                type?: string;
+                requestedAt?: string;
+                request?: SyncRequest;
+              };
+              if (evt.type === 'auto_approved' || evt.type === 'approved') {
+                const stamp = evt.requestedAt || evt.request?.reviewedAt || evt.request?.requestedAt || '';
+                const d = dispatchedRemoteRef.current;
+                const alreadySent =
+                  (evt.request?.type === 'all' && stamp && d.syncAllAt === stamp) ||
+                  (evt.request?.type === 'group' && evt.request.groupId && stamp && d.groups[evt.request.groupId] === stamp) ||
+                  (evt.request?.type === 'post' && evt.request.postId && stamp && d.posts[evt.request.postId] === stamp);
+                if (!alreadySent) {
+                  setRequestTick((t) => t + 1);
+                  if (evt.request) {
+                    void pollRemoteQueue({ force: true, request: evt.request, requestedAt: stamp || undefined });
+                  } else {
+                    void pollRemoteQueue({ force: false });
+                  }
+                }
+              } else {
+                setRequestTick((t) => t + 1);
+              }
+            } catch {
+              // ignore malformed event payload
+            }
+          }
+        }
+      } catch {
+        // silent reconnect below
+      } finally {
+        if (!streamDisposed) {
+          reconnectTimer = window.setTimeout(() => void connectStream(), 4000);
+        }
+      }
+    };
+    void connectStream();
 
     return () => {
+      streamDisposed = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      streamAbort?.abort();
       remotePollTriggerRef.current = null;
       window.clearTimeout(initTimer);
       window.clearInterval(timer);
