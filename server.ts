@@ -746,7 +746,7 @@ async function processIngestedBatch(
           ? 2
           : 0;
 
-    // Never store newly incoming posts older than the 14-day retention window
+    // Never store newly incoming posts older than the 7-day retention window
     if (!existing && parsedIncomingPostedAt && isPostExpiredByRetention(parsedIncomingPostedAt)) {
       continue;
     }
@@ -1778,7 +1778,7 @@ app.put('/api/permissions', requirePermission('users', 'edit'), asyncHandler(asy
 // ---------- Competitor & Topic Insight ----------
 app.get('/api/insights', requirePermission('insights', 'view'), (req, res) => {
   const db = loadDb();
-  const range = String(req.query.range || '30d').trim();
+  const range = String(req.query.range || '7d').trim();
   const groupType = String(req.query.groupType || 'all').trim();
   const insights = computeInsights(db.posts, db.groups, db.keywords, {
     range,
@@ -1789,7 +1789,7 @@ app.get('/api/insights', requirePermission('insights', 'view'), (req, res) => {
 
 app.get('/api/insights/patterns', requirePermission('insights', 'view'), (req, res) => {
   const db = loadDb();
-  const range = String(req.query.range || '14d').trim();
+  const range = String(req.query.range || '7d').trim();
   const groupType = String(req.query.groupType || 'all').trim();
   const rawMin = Number(req.query.minRepeats);
   const minRepeats = Number.isFinite(rawMin) ? rawMin : 2;
@@ -1804,7 +1804,7 @@ app.get('/api/insights/patterns', requirePermission('insights', 'view'), (req, r
 // ---------- Monitor Center (Coverage, Heatmap, Fast-Rising) ----------
 app.get('/api/monitor/overview', requirePermission('monitor', 'view'), (req, res) => {
   const db = loadDb();
-  const range = String(req.query.range || '14d').trim();
+  const range = String(req.query.range || '7d').trim();
   const groupType = String(req.query.groupType || 'all').trim();
   const rawHours = Number(req.query.windowHours);
   const windowHours = Number.isFinite(rawHours) ? rawHours : 48;
@@ -4254,7 +4254,7 @@ async function startServer() {
     }, 5000).unref();
   }
 
-  // Periodically prune expired posts (> 14 days) even when no new ingest runs
+  // Periodically prune expired posts (> 7 days) even when no new ingest runs
   setInterval(() => {
     try {
       const db = loadDb();
@@ -4267,7 +4267,7 @@ async function startServer() {
     } catch {
       // Ignore transient cleanup errors
     }
-  }, 6 * 60 * 60 * 1000).unref();
+  }, 60 * 60 * 1000).unref();
 
   // Periodically check 24h vs baseline Spike Alerts every 30 minutes
   setInterval(() => {

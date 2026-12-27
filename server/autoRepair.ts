@@ -157,7 +157,7 @@ function computeRepairCandidates(
   const cooldowns = getCooldownMap(db, nowMs);
 
   const overview = computeMonitorOverview(db.groups, db.posts, db.ingestionRuns, {
-    range: '14d',
+    range: '7d',
     groupType,
     windowHours: 72,
     nowMs,
@@ -217,7 +217,7 @@ function computeRepairCandidates(
       if (groupType !== 'all' && p.groupType !== groupType) continue;
       if (!isSafeHttpUrl(p.postUrl)) continue;
       const postedMs = Date.parse(p.postedAt);
-      if (Number.isNaN(postedMs) || nowMs - postedMs > 14 * DAY_MS) continue;
+      if (Number.isNaN(postedMs) || nowMs - postedMs > 7 * DAY_MS) continue;
 
       const check = isPostMissingComments(p);
       if (!check.missing) continue;

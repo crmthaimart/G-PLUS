@@ -126,7 +126,8 @@ export function computeRepeatAndRecurring(
   allPosts: FbPost[],
   options: ComputePatternsOptions = {}
 ): PatternsResponse {
-  const range = (options.range || '14d').trim();
+  const rawRange = (options.range || '7d').trim();
+  const range = rawRange === '3d' ? '3d' : rawRange === '1d' ? '1d' : '7d';
   const groupTypeFilter =
     options.groupType === 'company' ||
     options.groupType === 'competitor' ||
@@ -137,9 +138,9 @@ export function computeRepeatAndRecurring(
   const nowMs = options.nowMs ?? Date.now();
 
   let cutoffMs = 0;
-  if (range === '3d') cutoffMs = nowMs - 3 * 24 * 3600 * 1000;
-  else if (range === '7d') cutoffMs = nowMs - 7 * 24 * 3600 * 1000;
-  else cutoffMs = nowMs - 14 * 24 * 3600 * 1000;
+  if (range === '1d') cutoffMs = nowMs - 1 * 24 * 3600 * 1000;
+  else if (range === '3d') cutoffMs = nowMs - 3 * 24 * 3600 * 1000;
+  else cutoffMs = nowMs - 7 * 24 * 3600 * 1000;
 
   const scopedPosts = allPosts.filter((p) => {
     const t = Date.parse(p.postedAt);

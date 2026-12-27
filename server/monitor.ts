@@ -85,7 +85,7 @@ export function computeMonitorOverview(
   options: ComputeMonitorOptions = {}
 ): MonitorOverviewResponse {
   const nowMs = options.nowMs ?? Date.now();
-  const range = options.range === '7d' ? '7d' : '14d';
+  const range = options.range === '3d' ? '3d' : '7d';
   const groupTypeFilter: GroupType | 'all' =
     options.groupType === 'company' ||
     options.groupType === 'competitor' ||
@@ -99,7 +99,7 @@ export function computeMonitorOverview(
       : 48;
 
   const last24hMs = nowMs - DAY_MS;
-  const heatmapCutoffMs = nowMs - (range === '7d' ? 7 : 14) * DAY_MS;
+  const heatmapCutoffMs = nowMs - (range === '3d' ? 3 : 7) * DAY_MS;
 
   // ---------- 1. Group Coverage & Health ----------
   const latestRunByGroup = new Map<string, IngestionRun>();

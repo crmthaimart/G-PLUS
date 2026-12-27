@@ -91,7 +91,7 @@ const DEFAULT_CONFIG = {
   serverUrl: ${JSON.stringify(cleanOrigin)},
   extensionToken: ${JSON.stringify(extensionToken)},
   frequencyMinutes: 15,
-  historyDays: 15,
+  historyDays: 7,
   scraperWindowCount: ${defaultWindowCount},
   autoEnabled: true
 };
@@ -389,7 +389,7 @@ async function getConfig() {
     serverUrl: (stored.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\\/+$/, ''),
     extensionToken: stored.extensionToken || DEFAULT_CONFIG.extensionToken,
     frequencyMinutes: Number(stored.frequencyMinutes) || DEFAULT_CONFIG.frequencyMinutes,
-    historyDays: Math.max(1, Math.min(3650, Number(stored.historyDays) || DEFAULT_CONFIG.historyDays)),
+    historyDays: Math.max(1, Math.min(7, Number(stored.historyDays) || DEFAULT_CONFIG.historyDays)),
     scraperWindowCount: normalizeScraperWindowCount(stored.scraperWindowCount, DEFAULT_CONFIG.scraperWindowCount),
     autoEnabled: stored.autoEnabled !== undefined ? Boolean(stored.autoEnabled) : DEFAULT_CONFIG.autoEnabled
   };
@@ -540,7 +540,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
     serverUrl: DEFAULT_CONFIG.serverUrl,
     extensionToken: DEFAULT_CONFIG.extensionToken,
     frequencyMinutes: Number(stored.frequencyMinutes) || DEFAULT_CONFIG.frequencyMinutes,
-    historyDays: Math.max(1, Math.min(3650, Number(stored.historyDays) || DEFAULT_CONFIG.historyDays)),
+    historyDays: Math.max(1, Math.min(7, Number(stored.historyDays) || DEFAULT_CONFIG.historyDays)),
     autoEnabled: stored.autoEnabled !== undefined ? Boolean(stored.autoEnabled) : true,
     syncState: 'idle',
     syncProgress: ''
@@ -3906,7 +3906,7 @@ async function executeScheduledSyncRun(myRunId, forceAll = false, targetGroupId 
     }
     const historyDays = Math.max(
       1,
-      Math.min(3650, Number(data.settings && data.settings.historyDays) || cfg.historyDays || 15)
+      Math.min(7, Number(data.settings && data.settings.historyDays) || cfg.historyDays || 7)
     );
     const scraperWindowCount = normalizeScraperWindowCount(
       overrideWindowCount || (data.settings && data.settings.scraperWindowCount),
@@ -4758,7 +4758,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (shouldAbort()) return;
 
       const cfg = await getConfig();
-      let days = Math.max(1, Math.min(3650, Number(cfg.historyDays) || 15));
+      let days = Math.max(1, Math.min(7, Number(cfg.historyDays) || 7));
       let scraperWindowCount = normalizeScraperWindowCount(
         msg.scraperWindowCount,
         cfg.scraperWindowCount || 3
@@ -4773,7 +4773,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
           if (settingsRes && settingsRes.settings) {
             if (settingsRes.settings.historyDays) {
-              days = Math.max(1, Math.min(3650, Number(settingsRes.settings.historyDays) || days));
+              days = Math.max(1, Math.min(7, Number(settingsRes.settings.historyDays) || days));
               await chrome.storage.local.set({ historyDays: days });
             }
             if (!msg.scraperWindowCount && settingsRes.settings.scraperWindowCount) {

@@ -131,7 +131,7 @@ export function MonitorView({
 }: MonitorViewProps) {
   const [activeTab, setActiveTab] = useState<'coverage' | 'rising' | 'heatmap'>('coverage');
   const [groupType, setGroupType] = useState<GroupType | 'all'>('all');
-  const [heatmapRange, setHeatmapRange] = useState<'7d' | '14d'>('14d');
+  const [heatmapRange, setHeatmapRange] = useState<'3d' | '7d'>('7d');
   const [heatmapMode, setHeatmapMode] = useState<'all' | 'negative'>('all');
   const [windowHours, setWindowHours] = useState<number>(48);
   const [healthFilter, setHealthFilter] = useState<'all' | 'attention' | GroupHealthStatus>('all');
@@ -652,7 +652,7 @@ export function MonitorView({
                     <th className="px-5 py-3 font-medium">กลุ่ม / เพจ</th>
                     <th className="px-4 py-3 font-medium">สถานะสุขภาพ</th>
                     <th className="px-4 py-3 font-medium">อัปเดตล่าสุด</th>
-                    <th className="px-4 py-3 font-medium text-right">โพสต์ 24 ชม. / 14 วัน</th>
+                    <th className="px-4 py-3 font-medium text-right">โพสต์ 24 ชม. / 7 วัน</th>
                     <th className="px-4 py-3 font-medium text-right">คอมเมนต์ไม่ครบ</th>
                     <th className="px-4 py-3 font-medium">หมายเหตุ / ปัญหา</th>
                     <th className="px-5 py-3 font-medium text-right">จัดการ</th>
@@ -954,7 +954,7 @@ export function MonitorView({
               <div className="text-xl font-semibold text-blue-700 font-mono tabular-nums">
                 {(data?.heatmap.totalPosts ?? 0).toLocaleString()}
               </div>
-              <div className="text-xs text-slate-500">ช่วง {heatmapRange === '7d' ? '7 วัน' : '14 วัน'} ล่าสุด (เวลาไทย)</div>
+              <div className="text-xs text-slate-500">ช่วง {heatmapRange === '3d' ? '3 วัน' : '7 วัน'} ล่าสุด (เวลาไทย)</div>
             </div>
 
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
@@ -1000,7 +1000,7 @@ export function MonitorView({
                 </div>
 
                 <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg text-xs">
-                  {(['7d', '14d'] as const).map((r) => (
+                  {(['3d', '7d'] as const).map((r) => (
                     <button
                       key={r}
                       type="button"
@@ -1009,7 +1009,7 @@ export function MonitorView({
                         heatmapRange === r ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
                       }`}
                     >
-                      {r === '7d' ? '7 วัน' : '14 วัน'}
+                      {r === '3d' ? '3 วัน' : '7 วัน'}
                     </button>
                   ))}
                 </div>

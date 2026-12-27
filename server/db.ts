@@ -124,7 +124,7 @@ const KV_STATE_KEY = 'gplus:app_state:main';
 const KV_VER_KEY = 'gplus:app_state:ver';
 const GZIP_PAYLOAD_PREFIX = 'gz:';
 
-export const POST_RETENTION_DAYS = 14;
+export const POST_RETENTION_DAYS = 7;
 export const POST_RETENTION_MS = POST_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
 export function isPostExpiredByRetention(

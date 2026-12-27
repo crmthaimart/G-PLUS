@@ -16,9 +16,9 @@ import { RepeatIssuesPanel } from './RepeatIssuesPanel';
 import type { GroupType, InsightsResponse, PatternsResponse, SpikeStatusResponse, TopicInsight, TopicSamplePost } from '../types';
 
 const RANGES = [
+  { id: '1d', label: '1 วัน' },
   { id: '3d', label: '3 วัน' },
   { id: '7d', label: '7 วัน' },
-  { id: '14d', label: '14 วัน' },
 ];
 
 const SEGMENT_FILTERS: Array<{ id: GroupType | 'all'; label: string }> = [
@@ -130,7 +130,7 @@ export function InsightsView({ syncCompletedTick = 0 }: { syncCompletedTick?: nu
   const [spikeStatus, setSpikeStatus] = useState<SpikeStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [range, setRange] = useState('14d');
+  const [range, setRange] = useState('7d');
   const [groupType, setGroupType] = useState<GroupType | 'all'>('all');
   const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null);
   const [sampleTab, setSampleTab] = useState<'complaint' | 'praise'>('complaint');
@@ -225,7 +225,7 @@ export function InsightsView({ syncCompletedTick = 0 }: { syncCompletedTick?: nu
             </h2>
           </div>
           <p className="text-xs text-slate-500">
-            วิเคราะห์สัดส่วนการพูดถึง (Share of Voice) เทียบแบรนด์เรา คู่แข่ง และชุมชน พร้อมเจาะลึกหัวข้อคำชมและข้อร้องเรียน (เก็บข้อมูลย้อนหลังสูงสุด 14 วัน)
+            วิเคราะห์สัดส่วนการพูดถึง (Share of Voice) เทียบแบรนด์เรา คู่แข่ง และชุมชน พร้อมเจาะลึกหัวข้อคำชมและข้อร้องเรียน (เก็บข้อมูลย้อนหลังสูงสุด 7 วัน)
           </p>
         </div>
 

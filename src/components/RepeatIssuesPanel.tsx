@@ -253,7 +253,7 @@ export function RepeatIssuesPanel({ data }: { data: PatternsResponse | null }) {
                 </h3>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                ตรวจจับผู้โพสต์เดิมที่ร้องเรียน ≥ 2 ครั้งในช่วง 14 วัน เพื่อติดตามดูแลเฉพาะราย
+                ตรวจจับผู้โพสต์เดิมที่ร้องเรียน ≥ 2 ครั้งในช่วง 7 วัน เพื่อติดตามดูแลเฉพาะราย
               </p>
             </div>
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg text-[11px]">

@@ -94,7 +94,7 @@ export function detectSpikes(
 ): SpikeStatusResponse {
   const settings = normalizeSpikeSettings(rawSettings);
   const last24hStart = nowMs - DAY_MS;
-  const maxBaselineStart = nowMs - 14 * DAY_MS;
+  const maxBaselineStart = nowMs - 7 * DAY_MS;
 
   let earliestBaselineMs = Infinity;
   const recentPosts: FbPost[] = [];
@@ -111,11 +111,11 @@ export function detectSpikes(
     }
   }
 
-  // Elapsed days before the last 24h window (1..13)
+  // Elapsed days before the last 24h window (1..6 within 7-day retention)
   const baselineDays =
     baselinePosts.length === 0 || !Number.isFinite(earliestBaselineMs)
       ? 0
-      : Math.max(1, Math.min(13, Math.ceil((last24hStart - earliestBaselineMs) / DAY_MS)));
+      : Math.max(1, Math.min(6, Math.ceil((last24hStart - earliestBaselineMs) / DAY_MS)));
 
   const recentNegative = recentPosts.filter((p) => p.sentiment === 'Negative');
   const baselineNegative = baselinePosts.filter((p) => p.sentiment === 'Negative');

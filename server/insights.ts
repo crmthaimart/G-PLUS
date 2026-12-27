@@ -149,7 +149,8 @@ export function computeInsights(
   allKeywords: KeywordRule[],
   options: ComputeInsightsOptions = {}
 ): InsightsResponse {
-  const range = (options.range || '30d').trim();
+  const rawRange = (options.range || '7d').trim();
+  const range = rawRange === '1d' ? '1d' : rawRange === '3d' ? '3d' : '7d';
   const groupTypeFilter =
     options.groupType === 'company' ||
     options.groupType === 'competitor' ||
@@ -158,11 +159,9 @@ export function computeInsights(
       : 'all';
   const nowMs = options.nowMs ?? Date.now();
 
-  let cutoffMs = 0;
-  if (range === '7d') cutoffMs = nowMs - 7 * 24 * 3600 * 1000;
-  else if (range === '15d') cutoffMs = nowMs - 15 * 24 * 3600 * 1000;
-  else if (range === '30d') cutoffMs = nowMs - 30 * 24 * 3600 * 1000;
-  else if (range === '90d') cutoffMs = nowMs - 90 * 24 * 3600 * 1000;
+  let cutoffMs = nowMs - 7 * 24 * 3600 * 1000;
+  if (range === '1d') cutoffMs = nowMs - 1 * 24 * 3600 * 1000;
+  else if (range === '3d') cutoffMs = nowMs - 3 * 24 * 3600 * 1000;
 
   const timePosts = allPosts.filter((p) => {
     if (!cutoffMs) return true;

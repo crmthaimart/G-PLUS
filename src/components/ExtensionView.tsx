@@ -124,7 +124,7 @@ export function ExtensionView({
       );
       const res = await updateExtensionSettings({
         globalFrequencyMinutes: settings.globalFrequencyMinutes,
-        historyDays: Math.min(14, settings.historyDays ?? 14),
+        historyDays: Math.min(7, settings.historyDays ?? 7),
         engagementUpdateWindowHours: settings.engagementUpdateWindowHours,
         maxRetries: settings.maxRetries,
         scraperWindowCount: windowCount,
@@ -304,7 +304,7 @@ export function ExtensionView({
               </label>
               <select
                 disabled={!canEdit || !settings}
-                value={Math.min(14, settings?.historyDays ?? 14)}
+                value={Math.min(7, settings?.historyDays ?? 7)}
                 onChange={(e) =>
                   setSettings((s) => (s ? { ...s, historyDays: Number(e.target.value) } : s))
                 }
@@ -312,11 +312,10 @@ export function ExtensionView({
               >
                 <option value={1}>24 ชั่วโมงล่าสุด (1 วัน)</option>
                 <option value={3}>ย้อนหลัง 3 วัน</option>
-                <option value={7}>ย้อนหลัง 7 วัน</option>
-                <option value={14}>ย้อนหลัง 14 วัน (สูงสุด)</option>
+                <option value={7}>ย้อนหลัง 7 วัน (สูงสุด)</option>
               </select>
               <p className="text-[11px] text-slate-500 mt-1">
-                ระบบจะไม่บันทึกและลบโพสต์ที่อายุเกิน 14 วันออกอัตโนมัติ
+                ระบบจะไม่บันทึกและลบโพสต์ที่อายุเกิน 7 วันออกอัตโนมัติ
               </p>
             </div>
 

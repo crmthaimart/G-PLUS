@@ -37,7 +37,7 @@ export function parseBangkokDateEndMs(dateStr: string): number {
 
 export function resolveSyncWindow(
   input: SyncFilterInput | undefined,
-  defaultHistoryDays = 14,
+  defaultHistoryDays = 7,
   nowMs = Date.now()
 ): ResolvedSyncWindow {
   const rawRange = String(input?.range || '').trim();
@@ -48,7 +48,9 @@ export function resolveSyncWindow(
     ? String(input?.toDate).trim()
     : '';
   const groupId = String(input?.groupId || '').trim();
-  const fallbackDays = Math.max(1, Math.min(14, Math.round(Number(input?.historyDays ?? defaultHistoryDays) || 14)));
+  const maxRetentionMs = 7 * 86400 * 1000;
+  const minAllowedCutoffMs = Math.max(0, nowMs - maxRetentionMs);
+  const fallbackDays = Math.max(1, Math.min(7, Math.round(Number(input?.historyDays ?? defaultHistoryDays) || 7)));
   const requestedAt = new Date(nowMs).toISOString();
 
   if (fromDate || toDate) {
@@ -57,10 +59,11 @@ export function resolveSyncWindow(
     if (!cutoffMs && untilMs > 0) {
       cutoffMs = Math.max(0, untilMs - fallbackDays * 86400 * 1000);
     }
-    const days =
-      cutoffMs > 0
-        ? Math.max(1, Math.ceil((Math.max(nowMs, untilMs || nowMs) - cutoffMs) / 86400000))
-        : 3650;
+    cutoffMs = Math.max(cutoffMs, minAllowedCutoffMs);
+    const days = Math.min(
+      7,
+      Math.max(1, Math.ceil((Math.max(nowMs, untilMs || nowMs) - cutoffMs) / 86400000))
+    );
     const label =
       fromDate && toDate
         ? `ช่วง ${fromDate} ถึง ${toDate}`
@@ -122,52 +125,18 @@ export function resolveSyncWindow(
         requestedAt,
       };
     case '15d':
-      return {
-        range: '15d',
-        fromDate: '',
-        toDate: '',
-        groupId,
-        cutoffMs: nowMs - 15 * 86400 * 1000,
-        untilMs: 0,
-        days: 15,
-        label: '15 วันล่าสุด',
-        requestedAt,
-      };
     case '30d':
-      return {
-        range: '30d',
-        fromDate: '',
-        toDate: '',
-        groupId,
-        cutoffMs: nowMs - 30 * 86400 * 1000,
-        untilMs: 0,
-        days: 30,
-        label: '30 วันล่าสุด',
-        requestedAt,
-      };
     case 'all':
-      return {
-        range: 'all',
-        fromDate: '',
-        toDate: '',
-        groupId,
-        cutoffMs: 0,
-        untilMs: 0,
-        days: 3650,
-        label: 'ทั้งหมดทุกช่วงเวลา',
-        requestedAt,
-      };
     default: {
-      const isAll = fallbackDays >= 3650;
       return {
-        range: isAll ? 'all' : `${fallbackDays}d`,
+        range: `${fallbackDays}d`,
         fromDate: '',
         toDate: '',
         groupId,
-        cutoffMs: isAll ? 0 : nowMs - fallbackDays * 86400 * 1000,
+        cutoffMs: nowMs - fallbackDays * 86400 * 1000,
         untilMs: 0,
         days: fallbackDays,
-        label: isAll ? 'ทั้งหมดทุกช่วงเวลา' : `ย้อนหลัง ${fallbackDays} วัน`,
+        label: `ย้อนหลัง ${fallbackDays} วัน (สูงสุด 7 วัน)`,
         requestedAt,
       };
     }
