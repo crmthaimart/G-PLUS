@@ -865,9 +865,11 @@ export default function App() {
               {activeMenu === 'insights' && <InsightsView syncCompletedTick={syncCompletedTick} />}
               {activeMenu === 'monitor' && (
                 <MonitorView
+                  canEdit={canEdit}
                   syncCompletedTick={syncCompletedTick}
                   onTriggerSingleGroup={canTriggerAnySync ? triggerSingleGroupSync : undefined}
                   onTriggerPostSync={canTriggerAnySync ? triggerPostSync : undefined}
+                  onQueueUpdated={triggerRemoteQueuePoll}
                   isSyncRunning={isSyncRunning}
                   isSyncTriggering={triggering}
                 />

@@ -302,6 +302,62 @@ export interface PipelineSettings {
   autoApproveSyncRequests?: boolean;
   spikeAlertSettings?: SpikeAlertSettings;
   spikeCooldowns?: Record<string, string>;
+  autoRepairSettings?: AutoRepairSettings;
+  autoRepairCooldowns?: Record<string, string>;
+}
+
+export interface AutoRepairSettings {
+  enabled: boolean;
+  intervalMinutes: number;
+  cooldownMinutes: number;
+  repairFailed: boolean;
+  repairStale: boolean;
+  repairIncompleteGroups: boolean;
+  repairIncompleteComments: boolean;
+  maxGroupsPerCycle: number;
+  maxPostsPerCycle: number;
+  lastRunAt: string | null;
+  lastRunSummary: string | null;
+  lastQueuedGroupsCount: number;
+  lastQueuedPostsCount: number;
+  lastTriggeredAiCount: number;
+}
+
+export interface AutoRepairQueuedGroup {
+  dbId: string;
+  groupId: string;
+  name: string;
+  reason: 'failed' | 'stale' | 'incomplete';
+}
+
+export interface AutoRepairQueuedPost {
+  id: string;
+  postId: string;
+  groupId: string;
+  groupName: string;
+  missingComments: number;
+}
+
+export interface AutoRepairStatusResponse {
+  settings: AutoRepairSettings;
+  readyGroupsCount: number;
+  readyPostsCount: number;
+  pendingAiCount: number;
+  alreadyQueuedGroupsCount: number;
+  alreadyQueuedPostsCount: number;
+}
+
+export interface AutoRepairRunResult {
+  ok: boolean;
+  queuedGroups: AutoRepairQueuedGroup[];
+  queuedPosts: AutoRepairQueuedPost[];
+  triggeredAiCount: number;
+  skippedCooldownGroups: number;
+  skippedCooldownPosts: number;
+  alreadyQueuedGroups: number;
+  alreadyQueuedPosts: number;
+  summary: string;
+  status: AutoRepairStatusResponse;
 }
 
 export type SyncRequestType = 'all' | 'group' | 'watchlist' | 'post';

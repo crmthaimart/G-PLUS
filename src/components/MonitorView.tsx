@@ -9,11 +9,20 @@ import {
   MessageSquare,
   Radar,
   RefreshCw,
+  Settings2,
   ShieldAlert,
+  Sparkles,
   Wrench,
 } from 'lucide-react';
-import { fetchMonitorOverview } from '../api';
+import {
+  fetchAutoRepairStatus,
+  fetchMonitorOverview,
+  runAutoRepairNow,
+  updateAutoRepairSettings,
+} from '../api';
 import type {
+  AutoRepairSettings,
+  AutoRepairStatusResponse,
   FastRisingPostItem,
   GroupCoverageRow,
   GroupHealthStatus,
@@ -24,6 +33,7 @@ import type {
 } from '../types';
 
 interface MonitorViewProps {
+  canEdit?: boolean;
   syncCompletedTick?: number;
   onTriggerSingleGroup?: (
     dbId: string,
@@ -32,6 +42,7 @@ interface MonitorViewProps {
     filter?: SyncRangeFilter
   ) => Promise<void>;
   onTriggerPostSync?: (postIdOrDbId: string, label?: string) => Promise<void>;
+  onQueueUpdated?: () => void;
   isSyncRunning?: boolean;
   isSyncTriggering?: boolean;
 }
@@ -110,9 +121,11 @@ function getHeatColor(value: number, max: number, mode: 'all' | 'negative'): str
 }
 
 export function MonitorView({
+  canEdit = false,
   syncCompletedTick = 0,
   onTriggerSingleGroup,
   onTriggerPostSync,
+  onQueueUpdated,
   isSyncRunning = false,
   isSyncTriggering = false,
 }: MonitorViewProps) {
@@ -127,6 +140,13 @@ export function MonitorView({
   const [busyPostId, setBusyPostId] = useState<string | null>(null);
 
   const [data, setData] = useState<MonitorOverviewResponse | null>(null);
+  const [autoRepair, setAutoRepair] = useState<AutoRepairStatusResponse | null>(null);
+  const [showRepairSettings, setShowRepairSettings] = useState(false);
+  const [repairSaving, setRepairSaving] = useState(false);
+  const [repairRunning, setRepairRunning] = useState(false);
+  const [repairNotice, setRepairNotice] = useState<{ type: 'ok' | 'error'; text: string } | null>(
+    null
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -134,13 +154,17 @@ export function MonitorView({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchMonitorOverview({
-        range: heatmapRange,
-        groupType,
-        windowHours,
-        signal,
-      });
+      const [res, repairRes] = await Promise.all([
+        fetchMonitorOverview({
+          range: heatmapRange,
+          groupType,
+          windowHours,
+          signal,
+        }),
+        fetchAutoRepairStatus({ groupType, signal }).catch(() => null),
+      ]);
       setData(res);
+      if (repairRes) setAutoRepair(repairRes);
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
       setError(err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูล Monitor Center ได้');
@@ -189,6 +213,54 @@ export function MonitorView({
       await onTriggerPostSync(item.id, item.groupName);
     } finally {
       setBusyPostId(null);
+    }
+  };
+
+  const handleToggleOrUpdateRepair = async (patch: Partial<AutoRepairSettings>) => {
+    if (!canEdit || repairSaving) return;
+    setRepairSaving(true);
+    setRepairNotice(null);
+    try {
+      const updated = await updateAutoRepairSettings(patch);
+      setAutoRepair(updated);
+      setRepairNotice({
+        type: 'ok',
+        text:
+          typeof patch.enabled === 'boolean'
+            ? patch.enabled
+              ? 'เปิดโหมดดึงซ่อมอัตโนมัติแล้ว'
+              : 'ปิดโหมดดึงซ่อมอัตโนมัติแล้ว'
+            : 'บันทึกตั้งค่าดึงซ่อมอัตโนมัติเรียบร้อยแล้ว',
+      });
+    } catch (err) {
+      setRepairNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'บันทึกตั้งค่าไม่สำเร็จ',
+      });
+    } finally {
+      setRepairSaving(false);
+    }
+  };
+
+  const handleRunAutoRepairNow = async () => {
+    if (!canEdit || repairRunning) return;
+    setRepairRunning(true);
+    setRepairNotice(null);
+    try {
+      const res = await runAutoRepairNow({ force: false, groupType });
+      setAutoRepair(res.status);
+      setRepairNotice({ type: 'ok', text: res.summary });
+      if (res.queuedGroups.length > 0 || res.queuedPosts.length > 0) {
+        onQueueUpdated?.();
+      }
+      await loadData();
+    } catch (err) {
+      setRepairNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'สั่งดึงซ่อมรายการที่ขาดไม่สำเร็จ',
+      });
+    } finally {
+      setRepairRunning(false);
     }
   };
 
@@ -299,6 +371,208 @@ export function MonitorView({
       {/* TAB 1: Group Coverage & Health */}
       {activeTab === 'coverage' && (
         <div className="space-y-5">
+          {/* Auto-Repair Banner */}
+          {autoRepair && (
+            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1 min-w-[240px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-blue-600" />
+                    <span className="text-sm font-semibold text-slate-900">
+                      ดึงซ่อมรายการที่ไม่ครบอัตโนมัติ (Auto-Repair)
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                        autoRepair.settings.enabled
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-slate-100 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      {autoRepair.settings.enabled
+                        ? `เปิดอยู่ · ตรวจทุก ${autoRepair.settings.intervalMinutes} นาที`
+                        : 'ปิดอยู่'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    พร้อมส่งซ่อมตอนนี้{' '}
+                    <span className="font-mono tabular-nums font-semibold text-slate-800">
+                      {autoRepair.readyGroupsCount}
+                    </span>{' '}
+                    กลุ่ม · คอมเมนต์ขาด{' '}
+                    <span className="font-mono tabular-nums font-semibold text-slate-800">
+                      {autoRepair.readyPostsCount}
+                    </span>{' '}
+                    โพสต์
+                    {(autoRepair.alreadyQueuedGroupsCount > 0 ||
+                      autoRepair.alreadyQueuedPostsCount > 0) && (
+                      <span className="text-blue-700">
+                        {' '}
+                        (กำลังอยู่ในคิว {autoRepair.alreadyQueuedGroupsCount} กลุ่ม /{' '}
+                        {autoRepair.alreadyQueuedPostsCount} โพสต์)
+                      </span>
+                    )}
+                    {autoRepair.settings.lastRunAt && (
+                      <span className="text-slate-400">
+                        {' '}
+                        · ล่าสุด {formatDateTime(autoRepair.settings.lastRunAt)}
+                      </span>
+                    )}
+                  </p>
+                </div>
+
+                {canEdit && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={repairSaving}
+                      onClick={() =>
+                        void handleToggleOrUpdateRepair({
+                          enabled: !autoRepair.settings.enabled,
+                        })
+                      }
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                        autoRepair.settings.enabled
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                          : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {autoRepair.settings.enabled ? 'ปิดอัตโนมัติ' : 'เปิดอัตโนมัติ'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowRepairSettings((v) => !v)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 text-xs font-medium cursor-pointer"
+                    >
+                      <Settings2 className="w-3.5 h-3.5" />
+                      <span>ตั้งค่า</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={repairRunning}
+                      onClick={() => void handleRunAutoRepairNow()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white hover:bg-slate-800 text-xs font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      <Wrench className={`w-3.5 h-3.5 ${repairRunning ? 'animate-pulse' : ''}`} />
+                      <span>
+                        {repairRunning ? 'กำลังส่งคิว...' : 'ดึงซ่อมทั้งหมดที่ขาดตอนนี้'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {(repairNotice || autoRepair.settings.lastRunSummary) && (
+                <div
+                  className={`px-3 py-2 rounded-lg text-xs border ${
+                    repairNotice?.type === 'error'
+                      ? 'bg-red-50 border-red-200 text-red-700'
+                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  {repairNotice ? repairNotice.text : `ผลรอบล่าสุด: ${autoRepair.settings.lastRunSummary}`}
+                </div>
+              )}
+
+              {showRepairSettings && canEdit && (
+                <div className="pt-3 border-t border-slate-100 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                  <div className="space-y-2">
+                    <div className="font-medium text-slate-700">เงื่อนไขที่ให้ระบบดึงซ่อมเอง</div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-2">
+                      {(
+                        [
+                          { key: 'repairFailed', label: 'กลุ่มดึงไม่สำเร็จ (Failed)' },
+                          { key: 'repairStale', label: 'กลุ่มเงียบผิดปกติ (Stale)' },
+                          { key: 'repairIncompleteGroups', label: 'กลุ่มข้อมูลไม่ครบ' },
+                          { key: 'repairIncompleteComments', label: 'โพสต์คอมเมนต์ยังไม่ครบ' },
+                        ] as const
+                      ).map((opt) => (
+                        <label
+                          key={opt.key}
+                          className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={autoRepair.settings[opt.key]}
+                            disabled={repairSaving}
+                            onChange={(e) =>
+                              void handleToggleOrUpdateRepair({ [opt.key]: e.target.checked })
+                            }
+                            className="rounded border-slate-300"
+                          />
+                          <span>{opt.label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="space-y-1">
+                      <div className="text-slate-500">รอบตรวจอัตโนมัติ</div>
+                      <select
+                        value={autoRepair.settings.intervalMinutes}
+                        disabled={repairSaving}
+                        onChange={(e) =>
+                          void handleToggleOrUpdateRepair({
+                            intervalMinutes: Number(e.target.value),
+                          })
+                        }
+                        className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-xs"
+                      >
+                        <option value={15}>ทุก 15 นาที</option>
+                        <option value={30}>ทุก 30 นาที</option>
+                        <option value={60}>ทุก 1 ชั่วโมง</option>
+                        <option value={120}>ทุก 2 ชั่วโมง</option>
+                      </select>
+                    </label>
+
+                    <label className="space-y-1">
+                      <div className="text-slate-500">พักกันดึงซ้ำ (Cooldown)</div>
+                      <select
+                        value={autoRepair.settings.cooldownMinutes}
+                        disabled={repairSaving}
+                        onChange={(e) =>
+                          void handleToggleOrUpdateRepair({
+                            cooldownMinutes: Number(e.target.value),
+                          })
+                        }
+                        className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-xs"
+                      >
+                        <option value={15}>15 นาที</option>
+                        <option value={30}>30 นาที</option>
+                        <option value={45}>45 นาที</option>
+                        <option value={60}>60 นาที</option>
+                        <option value={120}>120 นาที</option>
+                      </select>
+                    </label>
+
+                    <label className="space-y-1">
+                      <div className="text-slate-500">สูงสุดต่อรอบ (กลุ่ม/โพสต์)</div>
+                      <select
+                        value={autoRepair.settings.maxGroupsPerCycle}
+                        disabled={repairSaving}
+                        onChange={(e) => {
+                          const n = Number(e.target.value);
+                          void handleToggleOrUpdateRepair({
+                            maxGroupsPerCycle: n,
+                            maxPostsPerCycle: Math.min(10, n),
+                          });
+                        }}
+                        className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-xs"
+                      >
+                        <option value={3}>3 กลุ่ม / 3 โพสต์</option>
+                        <option value={5}>5 กลุ่ม / 5 โพสต์</option>
+                        <option value={8}>8 กลุ่ม / 8 โพสต์</option>
+                        <option value={10}>10 กลุ่ม / 10 โพสต์</option>
+                      </select>
+                    </label>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1.5">
               <div className="text-xs font-medium text-slate-500">กลุ่มที่เปิดใช้งาน / ปกติ</div>

@@ -20,6 +20,7 @@ import {
   UserAccount,
   UserRole,
 } from '../src/types.js';
+import { DEFAULT_AUTO_REPAIR_SETTINGS, normalizeAutoRepairSettings } from './autoRepair.js';
 
 type SqliteConstructor = typeof Database;
 let sqliteChecked = false;
@@ -1307,6 +1308,8 @@ function createInitialDatabase(): GPlusDatabase {
       historyDays: POST_RETENTION_DAYS,
       scraperWindowCount: 3,
       autoApproveSyncRequests: false,
+      autoRepairSettings: { ...DEFAULT_AUTO_REPAIR_SETTINGS },
+      autoRepairCooldowns: {},
       extensionToken:
         envExtensionToken && envExtensionToken.length >= 16
           ? envExtensionToken
@@ -1340,6 +1343,11 @@ function hydrateParsedDb(parsed: Partial<GPlusDatabase>): GPlusDatabase {
       spikeCooldowns:
         parsed.settings?.spikeCooldowns && typeof parsed.settings.spikeCooldowns === 'object'
           ? parsed.settings.spikeCooldowns
+          : {},
+      autoRepairSettings: normalizeAutoRepairSettings(parsed.settings?.autoRepairSettings),
+      autoRepairCooldowns:
+        parsed.settings?.autoRepairCooldowns && typeof parsed.settings.autoRepairCooldowns === 'object'
+          ? parsed.settings.autoRepairCooldowns
           : {},
       ...(envExtensionToken && envExtensionToken.length >= 16
         ? { extensionToken: envExtensionToken }

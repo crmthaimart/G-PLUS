@@ -3,6 +3,9 @@ import type {
   AlertChannelConfig,
   AlertLog,
   AuthState,
+  AutoRepairRunResult,
+  AutoRepairSettings,
+  AutoRepairStatusResponse,
   DashboardMetrics,
   FbGroup,
   FbPost,
@@ -971,5 +974,39 @@ export function fetchMonitorOverview(params: {
   const query = qs.toString();
   return apiRequest<MonitorOverviewResponse>(`/api/monitor/overview${query ? `?${query}` : ''}`, {
     signal: params.signal,
+  });
+}
+
+export function fetchAutoRepairStatus(params?: {
+  groupType?: string;
+  signal?: AbortSignal;
+}): Promise<AutoRepairStatusResponse> {
+  const qs = new URLSearchParams();
+  if (params?.groupType && params.groupType !== 'all') qs.set('groupType', params.groupType);
+  const query = qs.toString();
+  return apiRequest<AutoRepairStatusResponse>(`/api/monitor/auto-repair${query ? `?${query}` : ''}`, {
+    signal: params?.signal,
+  });
+}
+
+export function updateAutoRepairSettings(
+  settings: Partial<AutoRepairSettings>
+): Promise<AutoRepairStatusResponse> {
+  return apiRequest<AutoRepairStatusResponse>('/api/monitor/auto-repair', {
+    method: 'PUT',
+    body: JSON.stringify(settings),
+  });
+}
+
+export function runAutoRepairNow(params?: {
+  force?: boolean;
+  groupType?: string;
+}): Promise<AutoRepairRunResult> {
+  return apiRequest<AutoRepairRunResult>('/api/monitor/auto-repair/run', {
+    method: 'POST',
+    body: JSON.stringify({
+      force: Boolean(params?.force),
+      groupType: params?.groupType || 'all',
+    }),
   });
 }

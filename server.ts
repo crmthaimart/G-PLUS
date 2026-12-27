@@ -78,6 +78,12 @@ import {
 } from './server/db.js';
 import { buildExtensionZipBuffer, getExtensionFiles } from './server/extensionBuilder.js';
 import { computeInsights } from './server/insights.js';
+import {
+  buildAutoRepairStatus,
+  isAutoRepairDue,
+  normalizeAutoRepairSettings,
+  queueIncompleteRepairs,
+} from './server/autoRepair.js';
 import { computeMonitorOverview } from './server/monitor.js';
 import { computeRepeatAndRecurring } from './server/patterns.js';
 import { detectSpikes, normalizeSpikeSettings } from './server/spikeDetector.js';
@@ -1809,6 +1815,110 @@ app.get('/api/monitor/overview', requirePermission('monitor', 'view'), (req, res
   });
   res.json(overview);
 });
+
+let autoRepairInFlight = false;
+let lastAutoRepairAttemptMs = 0;
+
+async function runAutoRepairCycle(options: {
+  force?: boolean;
+  groupType?: string;
+  source?: 'auto' | 'manual';
+}) {
+  if (autoRepairInFlight) {
+    const db = loadDb();
+    return {
+      ok: true,
+      queuedGroups: [],
+      queuedPosts: [],
+      triggeredAiCount: 0,
+      skippedCooldownGroups: 0,
+      skippedCooldownPosts: 0,
+      alreadyQueuedGroups: 0,
+      alreadyQueuedPosts: 0,
+      summary: 'กำลังประมวลผลรอบซ่อมข้อมูลอยู่ กรุณารอสักครู่',
+      status: buildAutoRepairStatus(db, { groupType: options.groupType }),
+    };
+  }
+  autoRepairInFlight = true;
+  try {
+    const nowMs = Date.now();
+    lastAutoRepairAttemptMs = nowMs;
+    const db = loadDb();
+    const res = queueIncompleteRepairs(db, {
+      force: options.force,
+      groupType: options.groupType,
+      nowMs,
+    });
+    if (res.changed || options.force) {
+      await saveDbAsync(db);
+    }
+    if (res.changed) {
+      broadcastSyncQueueEvent({
+        type: 'updated',
+        requestedAt: new Date(nowMs).toISOString(),
+      });
+    }
+    if (res.triggeredAiCount > 0) {
+      scheduleBackgroundAiQueue();
+    }
+    if (options.source === 'auto' && res.changed) {
+      console.log(`[G-PLUS] Auto-repair queued: ${res.summary}`);
+    }
+    return {
+      ok: true,
+      queuedGroups: res.queuedGroups,
+      queuedPosts: res.queuedPosts,
+      triggeredAiCount: res.triggeredAiCount,
+      skippedCooldownGroups: res.skippedCooldownGroups,
+      skippedCooldownPosts: res.skippedCooldownPosts,
+      alreadyQueuedGroups: res.alreadyQueuedGroups,
+      alreadyQueuedPosts: res.alreadyQueuedPosts,
+      summary: res.summary,
+      status: res.status,
+    };
+  } finally {
+    autoRepairInFlight = false;
+  }
+}
+
+app.get('/api/monitor/auto-repair', requirePermission('monitor', 'view'), (req, res) => {
+  const db = loadDb();
+  const groupType = String(req.query.groupType || 'all').trim();
+  res.json(buildAutoRepairStatus(db, { groupType }));
+});
+
+app.put('/api/monitor/auto-repair', requirePermission('monitor', 'edit'), asyncHandler(async (req, res) => {
+  const db = loadDb();
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const nextSettings = normalizeAutoRepairSettings(
+    {
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+      intervalMinutes: body.intervalMinutes,
+      cooldownMinutes: body.cooldownMinutes,
+      repairFailed: typeof body.repairFailed === 'boolean' ? body.repairFailed : undefined,
+      repairStale: typeof body.repairStale === 'boolean' ? body.repairStale : undefined,
+      repairIncompleteGroups:
+        typeof body.repairIncompleteGroups === 'boolean' ? body.repairIncompleteGroups : undefined,
+      repairIncompleteComments:
+        typeof body.repairIncompleteComments === 'boolean'
+          ? body.repairIncompleteComments
+          : undefined,
+      maxGroupsPerCycle: body.maxGroupsPerCycle,
+      maxPostsPerCycle: body.maxPostsPerCycle,
+    },
+    db.settings.autoRepairSettings
+  );
+  db.settings.autoRepairSettings = nextSettings;
+  await saveDbAsync(db);
+  res.json(buildAutoRepairStatus(db));
+}));
+
+app.post('/api/monitor/auto-repair/run', requirePermission('monitor', 'edit'), asyncHandler(async (req, res) => {
+  const force = Boolean(req.body?.force);
+  const groupType = typeof req.body?.groupType === 'string' ? req.body.groupType.trim() : 'all';
+  const result = await runAutoRepairCycle({ force, groupType, source: 'manual' });
+  res.json(result);
+}));
 
 // ---------- Dashboard & Live Feed ----------
 app.get('/api/dashboard', requirePermission('dashboard', 'view'), (req, res) => {
@@ -4163,6 +4273,25 @@ async function startServer() {
   setInterval(() => {
     void runSpikeAlertCheck().catch(() => {});
   }, 30 * 60 * 1000).unref();
+
+  // Periodically auto-queue failed/stale/incomplete groups and posts for repair
+  const checkScheduledAutoRepair = () => {
+    try {
+      const db = loadDb();
+      const nowMs = Date.now();
+      const settings = normalizeAutoRepairSettings(db.settings.autoRepairSettings);
+      if (!settings.enabled) return;
+      if (lastAutoRepairAttemptMs > 0 && nowMs - lastAutoRepairAttemptMs < settings.intervalMinutes * 60 * 1000) {
+        return;
+      }
+      if (!isAutoRepairDue(db, nowMs)) return;
+      void runAutoRepairCycle({ force: false, source: 'auto' }).catch(() => {});
+    } catch {
+      // Ignore transient auto-repair scheduling errors
+    }
+  };
+  setTimeout(checkScheduledAutoRepair, 30 * 1000).unref();
+  setInterval(checkScheduledAutoRepair, 5 * 60 * 1000).unref();
 
   if (process.env.NODE_ENV !== 'production') {
     const viteModuleName = 'vite';
