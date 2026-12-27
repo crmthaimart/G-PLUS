@@ -15,6 +15,7 @@ export type MenuKey =
   | 'sync_requests'
   | 'trends'
   | 'insights'
+  | 'monitor'
   | 'groups'
   | 'keywords'
   | 'alerts'
@@ -589,4 +590,108 @@ export interface SpikeStatusResponse {
   negative: SpikeMetricSnapshot;
   crisis: SpikeMetricSnapshot;
   events: SpikeEvent[];
+}
+
+export type GroupHealthStatus = 'healthy' | 'incomplete' | 'stale' | 'failed' | 'inactive';
+
+export interface GroupCoverageRow {
+  dbId: string;
+  groupId: string;
+  name: string;
+  url: string;
+  type: GroupType;
+  status: GroupStatus;
+  sourceKind: SourceKind;
+  frequencyMinutes: FrequencyMinutes;
+  healthStatus: GroupHealthStatus;
+  lastScrapedAt: string | null;
+  minutesSinceLastScrape: number | null;
+  staleThresholdMinutes: number;
+  latestPostAt: string | null;
+  lastRunStatus: 'success' | 'failed' | 'idle';
+  lastError: string | null;
+  lastPostsExpectedDom: number | null;
+  lastUncapturedDomCards: number;
+  lastCompletenessNote: string | null;
+  postsCount14d: number;
+  postsCount24h: number;
+  negativeCount24h: number;
+  crisisCount24h: number;
+  incompleteCommentsCount: number;
+  unverifiedCommentsCount: number;
+  pendingAiCount: number;
+  issues: string[];
+}
+
+export interface HeatmapCell {
+  dayIndex: number;
+  dayLabel: string;
+  hour: number;
+  totalCount: number;
+  negativeCount: number;
+  crisisCount: number;
+  positiveCount: number;
+}
+
+export interface FastRisingPostItem {
+  id: string;
+  postId: string;
+  groupId: string;
+  groupName: string;
+  groupType: GroupType;
+  authorName: string;
+  postedAt: string;
+  postUrl: string;
+  snippet: string;
+  sentiment: SentimentLabel | null;
+  isCrisis: boolean;
+  matchedTags: string[];
+  likes: number;
+  comments: number;
+  shares: number;
+  capturedComments: number;
+  engagementTotal: number;
+  ageMinutes: number;
+  velocityPerHour: number;
+  recentDelta: number | null;
+  isEarlyWindow: boolean;
+  heatLevel: 'critical' | 'hot' | 'rising' | 'watch';
+  commentCompleteness: 'complete' | 'incomplete' | 'unverified';
+}
+
+export interface MonitorOverviewResponse {
+  range: string;
+  groupType: GroupType | 'all';
+  windowHours: number;
+  generatedAt: string;
+  coverageSummary: {
+    totalGroups: number;
+    activeGroups: number;
+    healthyCount: number;
+    failedCount: number;
+    staleCount: number;
+    incompleteCount: number;
+    attentionCount: number;
+    totalIncompleteComments: number;
+    totalPendingAi: number;
+  };
+  coverageRows: GroupCoverageRow[];
+  heatmap: {
+    totalPosts: number;
+    negativePosts: number;
+    maxTotal: number;
+    maxNegative: number;
+    peakAll: { dayIndex: number; dayLabel: string; hour: number; count: number } | null;
+    peakNegative: { dayIndex: number; dayLabel: string; hour: number; count: number } | null;
+    cells: HeatmapCell[];
+    hourlyTotals: Array<{ hour: number; totalCount: number; negativeCount: number }>;
+    dailyTotals: Array<{ dayIndex: number; dayLabel: string; totalCount: number; negativeCount: number }>;
+  };
+  fastRisingSummary: {
+    totalTracked: number;
+    criticalCount: number;
+    hotCount: number;
+    earlyWindowCount: number;
+  };
+  fastRising: FastRisingPostItem[];
 }

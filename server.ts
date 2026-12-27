@@ -78,6 +78,7 @@ import {
 } from './server/db.js';
 import { buildExtensionZipBuffer, getExtensionFiles } from './server/extensionBuilder.js';
 import { computeInsights } from './server/insights.js';
+import { computeMonitorOverview } from './server/monitor.js';
 import { computeRepeatAndRecurring } from './server/patterns.js';
 import { detectSpikes, normalizeSpikeSettings } from './server/spikeDetector.js';
 import {
@@ -1739,6 +1740,7 @@ app.put('/api/permissions', requirePermission('users', 'edit'), asyncHandler(asy
     'sync_requests',
     'trends',
     'insights',
+    'monitor',
     'groups',
     'keywords',
     'alerts',
@@ -1791,6 +1793,21 @@ app.get('/api/insights/patterns', requirePermission('insights', 'view'), (req, r
     minRepeats,
   });
   res.json(patterns);
+});
+
+// ---------- Monitor Center (Coverage, Heatmap, Fast-Rising) ----------
+app.get('/api/monitor/overview', requirePermission('monitor', 'view'), (req, res) => {
+  const db = loadDb();
+  const range = String(req.query.range || '14d').trim();
+  const groupType = String(req.query.groupType || 'all').trim();
+  const rawHours = Number(req.query.windowHours);
+  const windowHours = Number.isFinite(rawHours) ? rawHours : 48;
+  const overview = computeMonitorOverview(db.groups, db.posts, db.ingestionRuns, {
+    range,
+    groupType,
+    windowHours,
+  });
+  res.json(overview);
 });
 
 // ---------- Dashboard & Live Feed ----------

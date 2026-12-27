@@ -13,6 +13,7 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  Radar,
   RefreshCw,
   Scale,
   ShieldCheck,
@@ -37,6 +38,7 @@ import { ExtensionView } from './components/ExtensionView';
 import { GroupsView } from './components/GroupsView';
 import { InsightsView } from './components/InsightsView';
 import { KeywordsView } from './components/KeywordsView';
+import { MonitorView } from './components/MonitorView';
 import { NewCommentsView } from './components/NewCommentsView';
 import { SyncRequestsView } from './components/SyncRequestsView';
 import { TrendsView } from './components/TrendsView';
@@ -60,6 +62,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'sync_requests', label: 'คำขอดึงข้อมูล', icon: Inbox },
   { key: 'trends', label: 'Trend Analytics', icon: TrendingUp },
   { key: 'insights', label: 'คู่แข่ง & คำชม-บ่น', icon: Scale },
+  { key: 'monitor', label: 'ศูนย์ Monitor', icon: Radar },
   { key: 'groups', label: 'กลุ่มเป้าหมาย', icon: FolderKanban },
   { key: 'keywords', label: 'คำสำคัญ & AI', icon: Tag },
   { key: 'alerts', label: 'แจ้งเตือน', icon: Bell },
@@ -860,6 +863,15 @@ export default function App() {
               )}
               {activeMenu === 'trends' && <TrendsView syncCompletedTick={syncCompletedTick} />}
               {activeMenu === 'insights' && <InsightsView syncCompletedTick={syncCompletedTick} />}
+              {activeMenu === 'monitor' && (
+                <MonitorView
+                  syncCompletedTick={syncCompletedTick}
+                  onTriggerSingleGroup={canTriggerAnySync ? triggerSingleGroupSync : undefined}
+                  onTriggerPostSync={canTriggerAnySync ? triggerPostSync : undefined}
+                  isSyncRunning={isSyncRunning}
+                  isSyncTriggering={triggering}
+                />
+              )}
               {activeMenu === 'groups' && (
                 <GroupsView
                   canEdit={canEdit}

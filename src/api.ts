@@ -14,6 +14,7 @@ import type {
   InsightsResponse,
   KeywordCategory,
   KeywordRule,
+  MonitorOverviewResponse,
   NewCommentItem,
   PatternsResponse,
   PipelineSettings,
@@ -954,5 +955,21 @@ export function runSpikeCheck(force = false): Promise<{
   return apiRequest('/api/alerts/spike-check', {
     method: 'POST',
     body: JSON.stringify({ force }),
+  });
+}
+
+export function fetchMonitorOverview(params: {
+  range?: string;
+  groupType?: string;
+  windowHours?: number;
+  signal?: AbortSignal;
+}): Promise<MonitorOverviewResponse> {
+  const qs = new URLSearchParams();
+  if (params.range) qs.set('range', params.range);
+  if (params.groupType && params.groupType !== 'all') qs.set('groupType', params.groupType);
+  if (typeof params.windowHours === 'number') qs.set('windowHours', String(params.windowHours));
+  const query = qs.toString();
+  return apiRequest<MonitorOverviewResponse>(`/api/monitor/overview${query ? `?${query}` : ''}`, {
+    signal: params.signal,
   });
 }

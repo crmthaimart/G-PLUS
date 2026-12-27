@@ -44,6 +44,7 @@ const MENU_ROWS: Array<{ key: MenuKey; label: string; description: string }> = [
   { key: 'sync_requests', label: 'คำขอดึงข้อมูล (Sync Requests)', description: 'รับคำขอดึงข้อมูลจากบัญชี Viewer ให้ Admin กดอนุมัติหรือเปิดโหมด Auto-Approve อัตโนมัติ' },
   { key: 'trends', label: 'Trend Analytics', description: 'วิเคราะห์แนวโน้ม Sentiment, Crisis Timeline และกลุ่มยอดนิยม' },
   { key: 'insights', label: 'คู่แข่ง & คำชม-คำบ่น (Insight)', description: 'เปรียบเทียบแบรนด์เรา vs คู่แข่ง vs ชุมชน และเจาะลึกหัวข้อคำชม-คำบ่นพร้อมตัวอย่างโพสต์จริง' },
+  { key: 'monitor', label: 'ศูนย์ Monitor & สุขภาพกลุ่ม', description: 'ตรวจความครบถ้วนรายกลุ่ม เรดาร์โพสต์พุ่งแรงเร็ว และแผนที่ความร้อนช่วงเวลาโพสต์' },
   { key: 'groups', label: 'จัดการกลุ่มเป้าหมาย', description: 'เพิ่ม แก้ไข ลบ และเปิด-ปิดการดึงข้อมูลกลุ่ม Facebook' },
   { key: 'keywords', label: 'คำสำคัญและกฎ AI', description: 'กำหนดคำสำคัญสำหรับติดแท็กและตรวจจับวิกฤต' },
   { key: 'alerts', label: 'ระบบแจ้งเตือน (Alerts)', description: 'ตั้งค่า LINE OA, Slack, Email Webhook และดู Log' },
